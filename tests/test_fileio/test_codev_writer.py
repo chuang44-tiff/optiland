@@ -2224,4 +2224,3 @@ class TestFullPrecisionNumbers:
             lines = _encode(_lens_with_materials(IdealMaterial(1.5)))
         wl_lines = [line for line in lines if line.startswith("WL ")]
         assert wl_lines == ["WL 656.3 587.6 486.1"]
-
