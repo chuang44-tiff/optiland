@@ -1583,6 +1583,38 @@ class TestThicknessFromGlobalZ:
         # the solved value, not the thickness the surface was created with
         assert abs(written[1] - 5.0) > 1.0
 
+    def test_float32_relative_lens_writes_exact_thicknesses(self):
+        torch = pytest.importorskip("torch")
+        import optiland.backend as be
+
+        be.set_backend("torch")
+        be.set_device("cpu")
+        be.set_precision("float32")
+        try:
+            optic = Optic()
+            optic.surfaces.add(index=0, thickness=float("inf"))
+            for i, t in enumerate([0.3, 10.1, 0.7, 123.456, 0.1], start=1):
+                optic.surfaces.add(
+                    index=i, radius=50.0 * (-1) ** i, thickness=t, is_stop=(i == 1)
+                )
+            optic.surfaces.add(index=6)
+            self._finish(optic)
+            assert optic.surfaces.global_z_positions.dtype == torch.float32
+            written = _thi(_encode(optic))
+        finally:
+            be.set_precision("float64")
+            be.set_backend("numpy")
+        # the attributes, not the float32 cumulative-sum differences
+        assert written == [1e10, 0.3, 10.1, 0.7, 123.456, 0.1, 0.0]
+
+    def test_thickness_attribute_preferred_only_within_tolerance(
+        self, set_test_backend
+    ):
+        optic = _make_lens()
+        # the vertex moved by 1e-3 while the attribute stayed at 5.0
+        optic.surfaces[2].geometry.cs.z = optic.surfaces[2].geometry.cs.z + 1e-3
+        assert _thi(_encode(optic))[1] == 5.001
+
     def test_relative_lens_unchanged(self, set_test_backend):
         assert _thi(_encode(_make_lens())) == [1e10, 5.0, 45.0, 0.0]
 

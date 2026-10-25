@@ -328,15 +328,29 @@ class OpticToCodeVConverter:
 
         The spacing is the difference of the global z positions of consecutive
         vertices, so absolute ``z`` positions and solved thicknesses are written
-        as they are in the system, not as the ``thickness`` attribute. It is the
-        CODE V ``THI`` only because decenters and tilts are refused.
+        as they are in the system, not as a stale ``thickness`` attribute. Where
+        the attribute agrees with the spacing to 1e-6 (relative), the attribute
+        is written, because the global z of a float32 lens is a cumulative sum.
+        It is the CODE V ``THI`` only because decenters and tilts are refused.
 
         Returns:
             One value per surface but the last; ``+inf`` after an object at
             infinity. Spacings below 1e-12 are returned as 0.0.
         """
         z = be.to_numpy(self._optic.surfaces.global_z_positions).ravel()
-        return [0.0 if abs(t) < 1e-12 else float(t) for t in np.diff(z)]
+        z = z.astype(np.float64)
+        spacings = []
+        for i, d in enumerate(np.diff(z)):
+            # A relative lens keeps its exact attribute (global z of a float32
+            # lens is a cumulative sum); absolute z and solves differ from it.
+            t = self._optic.surfaces[i].thickness
+            # a plain number is exact; _scalar would round it to the backend dtype
+            t = float(t) if isinstance(t, int | float) else _scalar(t)
+            scale = max(1.0, abs(t), abs(z[i + 1]))
+            if math.isfinite(t) and abs(d - t) <= 1e-6 * scale:
+                d = t
+            spacings.append(0.0 if abs(d) < 1e-12 else float(d))
+        return spacings
 
     def _convert_real_surface(
         self, surface: Any, output_idx: int, thickness: float
