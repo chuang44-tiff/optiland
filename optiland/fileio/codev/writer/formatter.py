@@ -21,7 +21,10 @@ from optiland.fileio.codev.surfaces import (
     get_handler_for_optiland_type,
 )
 from optiland.fileio.codev.writer.encoder import wavelength_write_order
-from optiland.fileio.codev.writer.glass_names import codev_glass_name
+from optiland.fileio.codev.writer.glass_names import (
+    codev_glass_name,
+    wavelength_outside_range,
+)
 from optiland.fileio.common import (
     FIELD_CLASS_TO_TYPE,
     field_type_string,
@@ -609,10 +612,32 @@ class OpticToCodeVConverter:
         # Catalog glass with a verified CODE V name
         named = codev_glass_name(mat)
         if named is not None:
-            return {"name": named[0], "catalog": named[1]}
+            outside = self._range_violation(mat, surf_idx)
+            if not outside:
+                return {"name": named[0], "catalog": named[1]}
 
         # Everything else -> private glass with the exact indices
         return {"private": self._register_private_glass(mat, surf_idx)}
+
+    def _range_violation(self, mat: Any, surf_idx: int) -> bool:
+        """Warn and return True if a system wavelength is outside the glass range."""
+        wl_data = self._private_model.wavelengths
+        data = wl_data.get("data", [])
+        found = wavelength_outside_range(
+            mat, [data[i] for i in wavelength_write_order(wl_data)]
+        )
+        if found is None:
+            return False
+        wavelength, low, high = found
+        warnings.warn(
+            f"Surface {surf_idx}: glass '{getattr(mat, 'name', type(mat).__name__)}' "
+            f"has data only from {low:.8g} to {high:.8g} um, but the system "
+            f"wavelength {wavelength:.8g} um is outside it and CODE V would "
+            "abort the load; written as a private glass instead.",
+            UserWarning,
+            stacklevel=5,
+        )
+        return True
 
     def _register_private_glass(self, mat: Any, surf_idx: int) -> str:
         """Add a material to the private glass catalog and return its name.

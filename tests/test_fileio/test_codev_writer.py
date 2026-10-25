@@ -2392,3 +2392,72 @@ class TestImageFnoFiniteObject:
         lines = _encode(_make_lens(object_thickness=300.0))
         assert "EPD 10" in lines
         assert not [w for w in recwarn if "imageFNO" in str(w.message)]
+
+
+# ---------------------------------------------------------------------------
+# A catalog glass is named only if every system wavelength is in its range
+# ---------------------------------------------------------------------------
+
+
+class TestGlassWavelengthRange:
+    @staticmethod
+    def _lens(*wavelengths: float) -> Optic:
+        optic = _make_lens()
+        optic.wavelengths.wavelengths.clear()
+        for i, wavelength in enumerate(wavelengths):
+            optic.wavelengths.add(value=wavelength, is_primary=i == 0)
+        return optic
+
+    @staticmethod
+    def _s1(lines: list[str]) -> str:
+        return next(line for line in lines if line.startswith("S ") and "BK7" in line)
+
+    def test_range_comes_from_the_material(self, set_test_backend):
+        from optiland.materials import Material
+
+        data = Material("N-BK7", "schott").material_data
+        assert (data["min_wavelength"], data["max_wavelength"]) == (0.3, 2.5)
+
+    @pytest.mark.parametrize("wavelength", [0.3, 0.5876, 2.5])
+    def test_inside_the_range_is_named(self, wavelength, set_test_backend, recwarn):
+        lines = _encode(self._lens(wavelength))
+        assert self._s1(lines).endswith("NBK7_SCHOTT")
+        assert "PRV" not in lines
+        assert not [w for w in recwarn if "private glass" in str(w.message)]
+
+    @pytest.mark.parametrize("wavelength", [10.6, 0.25, 2.5000001, 0.2999999])
+    def test_outside_the_range_is_written_private(self, wavelength, set_test_backend):
+        import optiland.backend as be
+        from optiland.materials import Material
+
+        optic = self._lens(0.5876, wavelength)
+        with pytest.warns(UserWarning) as record:
+            lines = _encode(optic)
+        messages = [str(w.message) for w in record]
+        assert any(
+            "N-BK7" in m and f"{wavelength:.8g} um" in m and "abort" in m
+            for m in messages
+        )
+        assert any("private glass 'OPT1'" in m for m in messages)
+        assert "BK7" not in " ".join(line for line in lines if line.startswith("S "))
+        assert _glass_token(_surface_lines(lines)[0]) == "'OPT1'"
+        n = [
+            float(be.to_numpy(Material("N-BK7", "schott").n(w)))
+            for w in sorted((0.5876, wavelength), reverse=True)
+        ]
+        row = next(line for line in lines if line.startswith("  'OPT1'"))
+        assert_allclose([float(v) for v in row.split()[1:]], n, rtol=1e-9)
+
+    def test_only_the_glass_out_of_range_becomes_private(self, set_test_backend):
+        from optiland.materials import Material
+
+        # 0.31 um: inside N-BK7 (0.3 to 2.5) and outside N-LAK9 (0.32 to 2.5)
+        optic = _make_lens()
+        optic.wavelengths.add(value=0.31)
+        optic.surfaces[2].material_post = Material("N-LAK9", "schott")
+        with pytest.warns(UserWarning, match="N-LAK9") as record:
+            lines = _encode(optic)
+        assert not [w for w in record if "'N-BK7'" in str(w.message)]
+        tokens = [_glass_token(line) for line in _surface_lines(lines)]
+        assert tokens[0] == "NBK7_SCHOTT"
+        assert tokens[1] == "'OPT1'"
