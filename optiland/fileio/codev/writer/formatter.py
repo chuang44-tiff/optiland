@@ -159,7 +159,7 @@ class OpticToCodeVConverter:
         """Refuse a system CODE V cannot load: missing data or an unusable object.
 
         An optic with no real surface (no more than an object and an image) is
-        only checked for the object distance.
+        only checked for ``objectNA`` and the object distance.
 
         Raises:
             ValueError: If an optic with a real surface has no aperture, no
@@ -168,15 +168,15 @@ class OpticToCodeVConverter:
                 object would coincide with the entrance pupil).
         """
         optic = self._optic
+        ap = optic.aperture
+        if len(optic.surfaces) > 2 and ap is None:
+            raise ValueError("The optic has no aperture set; CODE V needs one")
+        if ap is not None and ap.ap_type == "objectNA" and float(ap.value) >= 1.0:
+            raise ValueError(
+                f"objectNA {float(ap.value):.8g} is not below 1 in air; "
+                "CODE V rejects it (NAO impossibly large)"
+            )
         if len(optic.surfaces) > 2:
-            ap = optic.aperture
-            if ap is None:
-                raise ValueError("The optic has no aperture set; CODE V needs one")
-            if ap.ap_type == "objectNA" and float(ap.value) >= 1.0:
-                raise ValueError(
-                    f"objectNA {float(ap.value):.8g} is not below 1 in air; "
-                    "CODE V rejects it (NAO impossibly large)"
-                )
             if optic.fields.num_fields == 0:
                 raise ValueError("The optic has no fields; CODE V needs at least one")
             if len(optic.wavelengths) == 0:

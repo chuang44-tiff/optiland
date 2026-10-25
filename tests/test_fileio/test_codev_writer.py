@@ -2843,6 +2843,16 @@ class TestSystemSanity:
         optic.set_aperture(aperture_type="objectNA", value=0.99)
         assert "NAO 0.99" in _encode(optic)
 
+    @pytest.mark.parametrize("value", [1.0, 1.5])
+    def test_object_na_refused_without_a_real_surface(
+        self, value, tmp_path, set_test_backend
+    ):
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=12.0)
+        optic.surfaces.add(index=1)
+        optic.set_aperture(aperture_type="objectNA", value=value)
+        self._refused(optic, r"objectNA .* not below 1 in air", tmp_path)
+
     def test_object_distance_zero_refused(self, tmp_path, set_test_backend):
         self._refused(
             _make_lens(object_thickness=0.0),
