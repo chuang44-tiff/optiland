@@ -87,6 +87,7 @@ class OpticToCodeVConverter:
             A populated CodeVDataModel ready for CodeVFileEncoder.
         """
         validate_material_propagation(self._optic)
+        self._check_object_medium()
         model = CodeVDataModel()
         model.name = self._optic.name
         model.radius_mode = True  # always write radii
@@ -98,6 +99,14 @@ class OpticToCodeVConverter:
         self._warn_pickups_solves()
         self._convert_surfaces(model)
         return model
+
+    def _check_object_medium(self) -> None:
+        """Refuse a non-air medium in object space (``SO`` has no glass here)."""
+        surfaces = list(self._optic.surfaces)
+        if surfaces and not is_air(surfaces[0].material_post):
+            raise NotImplementedError(
+                "Surface 0: an object-space medium cannot be exported to CODE V yet"
+            )
 
     # ------------------------------------------------------------------
     # Aperture
