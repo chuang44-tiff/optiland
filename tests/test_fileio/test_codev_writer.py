@@ -2485,3 +2485,99 @@ class TestTelecentricRefusal:
         optic = _make_lens()
         assert optic.obj_space_telecentric is False
         assert any(line.startswith("SO ") for line in _encode(optic))
+
+
+# ---------------------------------------------------------------------------
+# A vertex spacing must agree with the light direction set by the mirrors
+# ---------------------------------------------------------------------------
+
+
+class TestSpacingDirection:
+    @staticmethod
+    def _finish(optic: Optic) -> Optic:
+        optic.set_aperture(aperture_type="EPD", value=10.0)
+        optic.fields.set_type("angle")
+        optic.fields.add(y=0.0)
+        optic.wavelengths.add(value=0.5876, is_primary=True)
+        return optic
+
+    def _backwards_lens(self) -> Optic:
+        """Absolute-z lens whose vertices descend with no mirror (H8)."""
+        from optiland.materials import IdealMaterial
+
+        optic = Optic()
+        optic.surfaces.add(index=0, z=10.0)
+        optic.surfaces.add(
+            index=1, radius=50.0, z=0.0, material=IdealMaterial(1.5), is_stop=True
+        )
+        optic.surfaces.add(index=2, radius=-50.0, z=-5.0)
+        optic.surfaces.add(index=3, z=-60.0)
+        return self._finish(optic)
+
+    def test_negative_spacing_without_a_mirror_refused(
+        self, tmp_path, set_test_backend
+    ):
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(
+            NotImplementedError,
+            match=r"Surface 0: a negative vertex spacing \(-10\) disagrees",
+        ):
+            save_codev_file(self._backwards_lens(), str(path))
+        assert path.read_bytes() == b"previous design"
+
+    def test_negative_gap_inside_a_lens_refused(self, set_test_backend):
+        from optiland.materials import IdealMaterial
+
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        optic.surfaces.add(
+            index=1,
+            radius=50.0,
+            thickness=5.0,
+            material=IdealMaterial(1.5),
+            is_stop=True,
+        )
+        optic.surfaces.add(index=2, radius=-50.0, thickness=-45.0)
+        optic.surfaces.add(index=3)
+        with pytest.raises(NotImplementedError, match="Surface 2: a negative vertex"):
+            _encode(self._finish(optic))
+
+    def test_positive_spacing_after_a_mirror_refused(self, set_test_backend):
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        optic.surfaces.add(
+            index=1, radius=-100.0, thickness=50.0, material="mirror", is_stop=True
+        )
+        optic.surfaces.add(index=2)
+        with pytest.raises(NotImplementedError, match="Surface 1: a positive vertex"):
+            _encode(self._finish(optic))
+
+    def test_negative_spacing_after_two_mirrors_refused(self, set_test_backend):
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        optic.surfaces.add(
+            index=1, radius=-100.0, thickness=-50.0, material="mirror", is_stop=True
+        )
+        optic.surfaces.add(index=2, radius=100.0, thickness=-50.0, material="mirror")
+        optic.surfaces.add(index=3)
+        with pytest.raises(NotImplementedError, match="Surface 2: a negative vertex"):
+            _encode(self._finish(optic))
+
+    def test_mirror_systems_and_zero_gaps_still_export(self, set_test_backend):
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        optic.surfaces.add(
+            index=1, radius=-100.0, thickness=-50.0, material="mirror", is_stop=True
+        )
+        optic.surfaces.add(index=2, radius=100.0, thickness=50.0, material="mirror")
+        optic.surfaces.add(index=3, thickness=0.0)
+        optic.surfaces.add(index=4)
+        assert _thi(_encode(self._finish(optic))) == [1e10, -50.0, 50.0, 0.0, 0.0]
+
+    def test_negative_object_distance_refused(self, set_test_backend):
+        with pytest.raises(NotImplementedError, match="Surface 0: a negative vertex"):
+            _encode(_make_lens(object_thickness=-20.0))
+
+    def test_infinite_object_distance_is_not_checked(self, set_test_backend):
+        assert _thi(_encode(_make_lens()))[0] == 1e10

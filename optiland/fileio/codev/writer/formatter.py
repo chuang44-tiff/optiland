@@ -113,6 +113,7 @@ class OpticToCodeVConverter:
         self._check_counts()
         self._check_telecentric()
         self._check_stop()
+        self._check_spacing_directions()
         model = CodeVDataModel()
         model.name = self._optic.name
         model.radius_mode = True  # always write radii
@@ -187,6 +188,35 @@ class OpticToCodeVConverter:
                 "cannot be exported to CODE V"
             )
         self._stop_index = index
+
+    def _check_spacing_directions(self) -> None:
+        """Refuse a vertex spacing that runs against the direction of the light.
+
+        The light travels towards +z until the first mirror and flips direction
+        at every mirror, so a spacing is negative exactly after an odd number of
+        mirrors. A negative spacing with no mirror (an absolute-z lens authored
+        backwards) or a positive one after a mirror is not what CODE V's ``THI``
+        means, so it is not written. Zero and infinite spacings are not checked.
+
+        Raises:
+            NotImplementedError: If the sign of a spacing disagrees with the
+                propagation direction implied by the mirrors before it.
+        """
+        surfaces = list(self._optic.surfaces)
+        mirrors = 0
+        for i, spacing in enumerate(self._vertex_spacings()):
+            interaction = getattr(surfaces[i], "interaction_model", None)
+            if i > 0 and getattr(interaction, "is_reflective", False):
+                mirrors += 1
+            if spacing == 0.0 or not math.isfinite(spacing):
+                continue
+            if (spacing < 0.0) != (mirrors % 2 == 1):
+                kind = "negative" if spacing < 0.0 else "positive"
+                raise NotImplementedError(
+                    f"Surface {i}: a {kind} vertex spacing ({spacing:g}) "
+                    f"disagrees with the light direction after {mirrors} "
+                    "mirror(s); this cannot be exported to CODE V"
+                )
 
     def _check_offsets(self) -> None:
         """Refuse decentered, tilted or chained surfaces.
