@@ -39,6 +39,11 @@ _GEOM_STR_TO_TYPE: dict[str, str] = {
 _INFINITE_OBJECT_DISTANCE = 1e10
 
 
+# Coordinate system entries that move or tilt a surface (z is its axial position).
+_OFFSET_KEYS = ("x", "y", "rx", "ry", "rz")
+_OFFSET_TOLERANCE = 1e-12
+
+
 def _object_distance(thickness: float) -> float:
     """Map an Optiland object distance to a value CODE V can read.
 
@@ -88,6 +93,7 @@ class OpticToCodeVConverter:
         """
         validate_material_propagation(self._optic)
         self._check_object_medium()
+        self._check_offsets()
         model = CodeVDataModel()
         model.name = self._optic.name
         model.radius_mode = True  # always write radii
@@ -107,6 +113,37 @@ class OpticToCodeVConverter:
             raise NotImplementedError(
                 "Surface 0: an object-space medium cannot be exported to CODE V yet"
             )
+
+    def _check_offsets(self) -> None:
+        """Refuse decentered, tilted or chained surfaces.
+
+        The writer emits no ``XDE``/``YDE``/``ADE``... lines, and a basic
+        decenter in CODE V would carry to the later surfaces, so an offset can
+        not be written faithfully yet. ``z`` is the axial position, not an
+        offset, and is not checked.
+
+        Raises:
+            NotImplementedError: If a coordinate system has a non-zero ``x``,
+                ``y``, ``rx``, ``ry`` or ``rz`` or a reference coordinate system.
+            ValueError: If one of those values is not finite.
+        """
+        for i, surface in enumerate(self._optic.surfaces):
+            cs = surface.geometry.cs
+            if cs.reference_cs is not None:
+                raise NotImplementedError(
+                    f"Surface {i}: chained coordinate systems (decenters and "
+                    "tilts) cannot be exported to CODE V yet"
+                )
+            offsets = {k: _scalar(getattr(cs, k)) for k in _OFFSET_KEYS}
+            for key, value in offsets.items():
+                if not math.isfinite(value):
+                    raise ValueError(f"Surface {i}: non-finite {key} ({value!r})")
+            moved = [k for k, v in offsets.items() if abs(v) > _OFFSET_TOLERANCE]
+            if moved:
+                raise NotImplementedError(
+                    f"Surface {i}: decenters and tilts cannot be exported to CODE V "
+                    f"yet (non-zero {', '.join(moved)})"
+                )
 
     # ------------------------------------------------------------------
     # Aperture
