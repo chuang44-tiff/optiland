@@ -253,36 +253,32 @@ class OpticToCodeVConverter:
         self._stop_index = index
 
     def _check_spacing_directions(self) -> None:
-        """Refuse a system authored backwards: light starting out towards -z.
+        """Refuse a system whose light Optiland starts out towards -z.
 
-        CODE V's ``THI`` is the signed distance along the light, which runs
-        towards +z until the first mirror. A negative first finite spacing
-        after the object with no mirror before it means the light starts out
-        travelling in -z, which is not what the written ``THI`` would mean. A
-        negative object distance (a virtual object) and a negative gap later
-        in a lens (a cover glass) are the same system in CODE V and are
-        written. Zero and infinite spacings are skipped.
+        CODE V always starts propagating along +z, and ``THI`` is the signed
+        distance along the light. The entry direction is the one Optiland's own
+        paraxial trace uses (``ParaxialPath.entry_direction``, including its
+        virtual-object override), so a virtual object, a negative gap later in
+        a lens (a cover glass) and a stop placed behind the lens are written
+        when Optiland itself travels +z, and refused when it does not.
 
         Raises:
-            NotImplementedError: If the first finite non-zero spacing after the
-                object, before any mirror, is negative.
+            NotImplementedError: If Optiland's entry direction points towards -z.
         """
-        surfaces = list(self._optic.surfaces)
-        spacings = self._vertex_spacings()
-        for i in range(1, len(spacings)):
-            interaction = getattr(surfaces[i], "interaction_model", None)
-            if getattr(interaction, "is_reflective", False):
-                return
-            spacing = spacings[i]
-            if spacing == 0.0 or not math.isfinite(spacing):
-                continue
-            if spacing < 0.0:
-                raise NotImplementedError(
-                    f"Surface {i}: a negative vertex spacing ({spacing:g}) "
-                    "before any mirror means the light starts out travelling "
-                    "towards -z; this cannot be exported to CODE V"
-                )
+        surfaces = self._optic.surfaces
+        if len(surfaces) < 2:
             return
+        object_thickness = _scalar(surfaces[0].thickness)
+        if math.isnan(object_thickness) or object_thickness == -math.inf:
+            return  # no direction to decide; the object distance is refused later
+        path = surfaces.build_paraxial_path()
+        if _scalar(path.entry_direction[2]) < 0.0:
+            raise NotImplementedError(
+                "Surface 1: Optiland starts the light out travelling in -z "
+                "(the leg from the object to the first surface runs towards "
+                "-z); CODE V always starts along +z, so this cannot be "
+                "exported to CODE V"
+            )
 
     def _check_offsets(self) -> None:
         """Refuse decentered, tilted or chained surfaces.
