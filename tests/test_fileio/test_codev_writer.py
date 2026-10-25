@@ -2547,12 +2547,32 @@ class TestSpacingDirection:
         path.write_bytes(b"previous design")
         with pytest.raises(
             NotImplementedError,
-            match=r"Surface 0: a negative vertex spacing \(-10\) disagrees",
+            match=r"Surface 0: a negative vertex spacing \(-10\) means the light starts",
         ):
             save_codev_file(self._backwards_lens(), str(path))
         assert path.read_bytes() == b"previous design"
 
-    def test_negative_gap_inside_a_lens_refused(self, set_test_backend):
+    def test_first_spacing_after_an_infinite_object_negative_refused(
+        self, set_test_backend
+    ):
+        from optiland.materials import IdealMaterial
+
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        optic.surfaces.add(
+            index=1,
+            radius=50.0,
+            thickness=-5.0,
+            material=IdealMaterial(1.5),
+            is_stop=True,
+        )
+        optic.surfaces.add(index=2, radius=-50.0, thickness=-45.0)
+        optic.surfaces.add(index=3)
+        with pytest.raises(NotImplementedError, match="Surface 1: a negative vertex"):
+            _encode(self._finish(optic))
+
+    def test_negative_gap_after_the_first_spacing_exports(self, set_test_backend):
+        """A negative gap inside a lens (Microscope20x cover glass) is written."""
         from optiland.materials import IdealMaterial
 
         optic = Optic()
@@ -2564,31 +2584,39 @@ class TestSpacingDirection:
             material=IdealMaterial(1.5),
             is_stop=True,
         )
-        optic.surfaces.add(index=2, radius=-50.0, thickness=-45.0)
-        optic.surfaces.add(index=3)
-        with pytest.raises(NotImplementedError, match="Surface 2: a negative vertex"):
-            _encode(self._finish(optic))
+        optic.surfaces.add(index=2, radius=-50.0, thickness=-1.0)
+        optic.surfaces.add(index=3, thickness=46.0)
+        optic.surfaces.add(index=4)
+        assert _thi(_encode(self._finish(optic))) == [1e10, 5.0, -1.0, 46.0, 0.0]
 
-    def test_positive_spacing_after_a_mirror_refused(self, set_test_backend):
-        optic = Optic()
-        optic.surfaces.add(index=0, thickness=float("inf"))
-        optic.surfaces.add(
-            index=1, radius=-100.0, thickness=50.0, material="mirror", is_stop=True
-        )
-        optic.surfaces.add(index=2)
-        with pytest.raises(NotImplementedError, match="Surface 1: a positive vertex"):
-            _encode(self._finish(optic))
+    def test_microscope20x_exports_with_global_z_spacings(
+        self, tmp_path, set_test_backend
+    ):
+        import warnings
 
-    def test_negative_spacing_after_two_mirrors_refused(self, set_test_backend):
-        optic = Optic()
-        optic.surfaces.add(index=0, thickness=float("inf"))
-        optic.surfaces.add(
-            index=1, radius=-100.0, thickness=-50.0, material="mirror", is_stop=True
-        )
-        optic.surfaces.add(index=2, radius=100.0, thickness=-50.0, material="mirror")
-        optic.surfaces.add(index=3)
-        with pytest.raises(NotImplementedError, match="Surface 2: a negative vertex"):
-            _encode(self._finish(optic))
+        from optiland.samples.microscopes import Microscope20x
+
+        optic = Microscope20x()
+        path = tmp_path / "m.seq"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            save_codev_file(optic, str(path))
+        thi = _thi(path.read_text().splitlines())
+        z = _gcs_z(optic)
+        assert any(t < 0 for t in thi[1:])
+        for t, z0, z1 in zip(thi[1:], z[1:], z[2:], strict=False):
+            assert t == pytest.approx(z1 - z0, abs=1e-9)
+
+    def test_hubble_telescope_still_exports(self, tmp_path, set_test_backend):
+        import warnings
+
+        from optiland.samples.telescopes import HubbleTelescope
+
+        path = tmp_path / "h.seq"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            save_codev_file(HubbleTelescope(), str(path))
+        assert any(t < 0 for t in _thi(path.read_text().splitlines()))
 
     def test_mirror_systems_and_zero_gaps_still_export(self, set_test_backend):
         optic = Optic()
