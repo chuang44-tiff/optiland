@@ -12,6 +12,8 @@ import math
 import warnings
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 import optiland.backend as be
 from optiland.fileio.codev.model import CodeVDataModel
 from optiland.fileio.codev.surfaces import get_handler_for_optiland_type
@@ -256,6 +258,8 @@ class OpticToCodeVConverter:
         if not all_surfaces:
             return
 
+        spacings = self._vertex_spacings()
+
         # Split: object surface (first), real surfaces (middle), image (last)
         obj_surface = all_surfaces[0]
         real_surfaces = all_surfaces[1:-1] if len(all_surfaces) > 2 else []
@@ -264,7 +268,7 @@ class OpticToCodeVConverter:
 
         # Object surface (SO)
         obj_thickness = _object_distance(
-            float(be.atleast_1d(be.array(obj_surface.thickness)).ravel()[0])
+            spacings[0] if spacings else _scalar(obj_surface.thickness)
         )
         model.surfaces[output_idx] = {
             "type": "object",
@@ -274,7 +278,9 @@ class OpticToCodeVConverter:
         output_idx += 1
 
         for surface in real_surfaces:
-            model.surfaces[output_idx] = self._convert_real_surface(surface, output_idx)
+            model.surfaces[output_idx] = self._convert_real_surface(
+                surface, output_idx, spacings[output_idx]
+            )
             output_idx += 1
 
         # Image surface
@@ -284,8 +290,31 @@ class OpticToCodeVConverter:
             "thickness": 0.0,
         }
 
-    def _convert_real_surface(self, surface: Any, output_idx: int) -> dict[str, Any]:
-        """Build the raw CODE V surface dict for a single non-object/image surface."""
+    def _vertex_spacings(self) -> list[float]:
+        """Return the axial vertex spacing after each surface.
+
+        The spacing is the difference of the global z positions of consecutive
+        vertices, so absolute ``z`` positions and solved thicknesses are written
+        as they are in the system, not as the ``thickness`` attribute. It is the
+        CODE V ``THI`` only because decenters and tilts are refused.
+
+        Returns:
+            One value per surface but the last; ``+inf`` after an object at
+            infinity. Spacings below 1e-12 are returned as 0.0.
+        """
+        z = be.to_numpy(self._optic.surfaces.global_z_positions).ravel()
+        return [0.0 if abs(t) < 1e-12 else float(t) for t in np.diff(z)]
+
+    def _convert_real_surface(
+        self, surface: Any, output_idx: int, thickness: float
+    ) -> dict[str, Any]:
+        """Build the raw CODE V surface dict for a single non-object/image surface.
+
+        Args:
+            surface: The Optiland surface.
+            output_idx: Output surface index (used in messages).
+            thickness: Axial vertex spacing after the surface.
+        """
         geom = surface.geometry
         geom_str = str(geom)
         optiland_type = _GEOM_STR_TO_TYPE.get(geom_str)
@@ -310,7 +339,6 @@ class OpticToCodeVConverter:
         except NotImplementedError as exc:
             raise NotImplementedError(f"Surface {output_idx}: {exc}") from None
 
-        thickness = float(be.atleast_1d(be.array(surface.thickness)).ravel()[0])
         raw["thickness"] = thickness
         raw["type"] = "standard"
 

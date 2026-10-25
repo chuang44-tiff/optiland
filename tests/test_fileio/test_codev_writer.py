@@ -1505,3 +1505,162 @@ class TestOffsetRefusal:
                         assert "chained" not in str(exc), cls.__name__
                     checked += 1
         assert checked >= 25
+
+
+# ---------------------------------------------------------------------------
+# Thickness is the global z spacing of the vertices
+# ---------------------------------------------------------------------------
+
+
+def _thi_lines(lines: list[str]) -> list[str]:
+    return [line for line in lines if line.startswith(("SO ", "S ", "SI "))]
+
+
+def _thi(lines: list[str]) -> list[float]:
+    """The thickness token of each SO / S / SI line, in file order."""
+    return [float(line.split()[2]) for line in _thi_lines(lines)]
+
+
+def _gcs_z(optic: Optic) -> list[float]:
+    return [float(s.geometry.cs.position_in_gcs[2]) for s in optic.surfaces]
+
+
+class TestThicknessFromGlobalZ:
+    @staticmethod
+    def _finish(optic: Optic) -> Optic:
+        optic.set_aperture(aperture_type="EPD", value=10.0)
+        optic.fields.set_type("angle")
+        optic.fields.add(y=0.0)
+        optic.wavelengths.add(value=0.5876, is_primary=True)
+        return optic
+
+    def test_absolute_z_lens(self, set_test_backend):
+        from optiland.materials import IdealMaterial
+
+        optic = Optic()
+        optic.surfaces.add(index=0, z=-100.0)
+        optic.surfaces.add(
+            index=1,
+            radius=50.0,
+            z=0.0,
+            material=IdealMaterial(1.5),
+            is_stop=True,
+        )
+        optic.surfaces.add(index=2, radius=-50.0, z=5.0)
+        optic.surfaces.add(index=3, z=45.0)
+        self._finish(optic)
+        # nothing is stored as a thickness
+        assert all(float(s.thickness) == 0.0 for s in optic.surfaces)
+        assert _thi(_encode(optic)) == [100.0, 5.0, 40.0, 0.0]
+
+    def test_absolute_z_with_object_at_infinity(self, set_test_backend):
+        from optiland.materials import IdealMaterial
+
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        optic.surfaces.add(
+            index=1,
+            radius=50.0,
+            z=0.0,
+            material=IdealMaterial(1.5),
+            is_stop=True,
+        )
+        optic.surfaces.add(index=2, radius=-50.0, z=5.0)
+        optic.surfaces.add(index=3, z=45.0)
+        self._finish(optic)
+        assert _thi(_encode(optic)) == [1e10, 5.0, 40.0, 0.0]
+
+    def test_thickness_solve_exported(self, set_test_backend):
+        optic = _make_lens()
+        optic.solves.add("marginal_ray_height", 2, height=0.0)
+        optic.solves.apply()
+        z = _gcs_z(optic)
+        with pytest.warns(UserWarning, match="solve"):
+            lines = _encode(optic)
+        written = _thi(lines)
+        assert_allclose(written[1], z[2] - z[1], rtol=1e-7)
+        assert_allclose(written[2], z[3] - z[2], rtol=1e-7)
+        # the solved value, not the thickness the surface was created with
+        assert abs(written[1] - 5.0) > 1.0
+
+    def test_relative_lens_unchanged(self, set_test_backend):
+        assert _thi(_encode(_make_lens())) == [1e10, 5.0, 45.0, 0.0]
+
+    def test_axial_mirror_negative_thickness(self, set_test_backend):
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        optic.surfaces.add(
+            index=1, radius=-100.0, thickness=-50.0, material="mirror", is_stop=True
+        )
+        optic.surfaces.add(index=2)
+        self._finish(optic)
+        z = _gcs_z(optic)
+        written = _thi(_encode(optic))
+        assert written[1] < 0
+        assert_allclose(written[1], z[2] - z[1], rtol=1e-7)
+
+    def test_mirror_then_lens_follows_the_fold_back(self, set_test_backend):
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        optic.surfaces.add(
+            index=1, radius=-100.0, thickness=-20.0, material="mirror", is_stop=True
+        )
+        optic.surfaces.add(index=2, thickness=-30.0)
+        optic.surfaces.add(index=3)
+        self._finish(optic)
+        z = _gcs_z(optic)
+        written = _thi(_encode(optic))
+        assert_allclose(written[1:3], [z[2] - z[1], z[3] - z[2]], rtol=1e-7)
+        assert written[1:3] == [-20.0, -30.0]
+
+    def test_no_negative_zero(self, set_test_backend):
+        optic = _make_lens()
+        optic.surfaces[2].geometry.cs.z = optic.surfaces[1].geometry.cs.z - 1e-14
+        lines = _thi_lines(_encode(optic))
+        assert all("-0 " not in line + " " for line in lines)
+        assert lines[1].split()[2] == "0"
+
+    def test_empty_and_object_only_optics(self, set_test_backend):
+        assert OpticToCodeVConverter(Optic()).convert().surfaces == {}
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=7.0)
+        assert OpticToCodeVConverter(optic).convert().surfaces[0]["thickness"] == 7.0
+
+    def test_object_and_image_only(self, set_test_backend):
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=12.0)
+        optic.surfaces.add(index=1)
+        assert _thi(_encode(optic)) == [12.0, 0.0]
+
+    def test_samples_unchanged(self, set_test_backend):
+        import inspect
+        import math
+        import warnings
+
+        from optiland import samples
+
+        checked = 0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for module in vars(samples).values():
+                if not inspect.ismodule(module):
+                    continue
+                for cls in vars(module).values():
+                    if not (
+                        inspect.isclass(cls)
+                        and issubclass(cls, Optic)
+                        and cls.__module__ == module.__name__
+                    ):
+                        continue
+                    optic = cls()
+                    try:
+                        written = _thi(_encode(optic))
+                    except NotImplementedError:
+                        continue  # refused for another reason (asphere, ...)
+                    attributes = [float(s.thickness) for s in optic.surfaces]
+                    expected = [
+                        1e10 if math.isinf(t) else t for t in attributes[:-1]
+                    ] + [0.0]
+                    assert_allclose(written, expected, rtol=1e-6, atol=1e-9)
+                    checked += 1
+        assert checked >= 20
