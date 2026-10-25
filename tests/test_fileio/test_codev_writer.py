@@ -1386,3 +1386,144 @@ class TestObjectMediumRefusal:
         optic = Optic()
         optic.surfaces.add(index=0, thickness=1.0)
         assert 0 in OpticToCodeVConverter(optic).convert().surfaces
+
+
+# ---------------------------------------------------------------------------
+# Decenters, tilts and chained coordinate systems are refused
+# ---------------------------------------------------------------------------
+
+
+def _decenter_lines(lines: list[str]) -> list[str]:
+    """Lines that set a decenter or tilt (``XDE``, ``ADE``, ...)."""
+    return [
+        line for line in lines if line.split() and line.split()[0] in _DECENTER_KEYS
+    ]
+
+
+_DECENTER_KEYS = ("XDE", "YDE", "ADE", "BDE", "CDE", "ZDE")
+
+
+class TestOffsetRefusal:
+    @staticmethod
+    def _converter(optic: Optic) -> OpticToCodeVConverter:
+        return OpticToCodeVConverter(optic)
+
+    @pytest.mark.parametrize("key", ["x", "y", "rx", "ry", "rz"])
+    def test_lens_surface_offset_refused_and_file_untouched(
+        self, key, tmp_path, set_test_backend
+    ):
+        optic = _make_lens()
+        setattr(optic.surfaces[1].geometry.cs, key, 0.01)
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(
+            NotImplementedError,
+            match=rf"^Surface 1: decenters and tilts cannot be exported to CODE V "
+            rf"yet \(non-zero {key}\)$",
+        ):
+            save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
+    def test_decenter_through_the_public_api_refused(self, set_test_backend):
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        optic.surfaces.add(index=1, radius=50.0, thickness=5.0, dy=1.0, is_stop=True)
+        optic.surfaces.add(index=2)
+        with pytest.raises(NotImplementedError, match=r"Surface 1: .*non-zero y"):
+            self._converter(optic).convert()
+
+    def test_all_offending_keys_named(self, set_test_backend):
+        optic = _make_lens()
+        cs = optic.surfaces[2].geometry.cs
+        cs.x = 0.5
+        cs.rz = 0.1
+        with pytest.raises(NotImplementedError, match=r"Surface 2: .*non-zero x, rz"):
+            self._converter(optic).convert()
+
+    def test_object_offset_refused(self, set_test_backend):
+        optic = _make_lens()
+        optic.surfaces[0].geometry.cs.y = 1.0
+        with pytest.raises(NotImplementedError, match=r"Surface 0: decenters"):
+            self._converter(optic).convert()
+
+    def test_image_offset_refused(self, set_test_backend):
+        optic = _make_lens()
+        optic.surfaces[3].geometry.cs.rx = 0.1
+        with pytest.raises(NotImplementedError, match=r"Surface 3: decenters"):
+            self._converter(optic).convert()
+
+    def test_chained_cs_refused(self, set_test_backend):
+        optic = _make_lens()
+        optic.surfaces[2].geometry.cs.reference_cs = optic.surfaces[1].geometry.cs
+        with pytest.raises(
+            NotImplementedError, match=r"Surface 2: chained coordinate systems"
+        ):
+            self._converter(optic).convert()
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+    def test_nonfinite_offset_value_error(self, value, tmp_path, set_test_backend):
+        optic = _make_lens()
+        optic.surfaces[1].geometry.cs.ry = value
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(ValueError, match=r"Surface 1: non-finite ry"):
+            save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
+    def test_offset_below_threshold_not_refused(self, set_test_backend):
+        optic = _make_lens()
+        optic.surfaces[1].geometry.cs.x = 1e-13
+        self._converter(optic).convert()
+
+    @pytest.mark.parametrize("key", ["x", "y", "rx", "ry", "rz"])
+    def test_offset_at_the_threshold_writes_no_decenter_line(
+        self, key, set_test_backend
+    ):
+        optic = _make_lens()
+        setattr(optic.surfaces[1].geometry.cs, key, 1e-12)
+        assert not _decenter_lines(_encode(optic))
+
+    def test_axial_position_is_not_an_offset(self, set_test_backend):
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        optic.surfaces.add(index=1, radius=50.0, z=0.0, is_stop=True)
+        optic.surfaces.add(index=2, z=30.0)
+        self._converter(optic).convert()
+
+    def test_empty_and_object_only_optics_not_refused(self, set_test_backend):
+        assert self._converter(Optic()).convert().surfaces == {}
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=1.0)
+        assert 0 in self._converter(optic).convert().surfaces
+
+    def test_all_samples_pass_offset_check(self, set_test_backend):
+        import inspect
+        import warnings
+
+        from optiland import samples
+
+        checked = 0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for module in vars(samples).values():
+                if not inspect.ismodule(module):
+                    continue
+                for cls in vars(module).values():
+                    if not (
+                        inspect.isclass(cls)
+                        and issubclass(cls, Optic)
+                        and cls.__module__ == module.__name__
+                    ):
+                        continue
+                    try:
+                        lines = CodeVFileEncoder(
+                            self._converter(cls()).convert()
+                        ).encode()
+                    except NotImplementedError as exc:
+                        # other refusals (asphere, ...) are not the offset guard
+                        assert "decenters and tilts" not in str(exc), cls.__name__
+                        assert "chained" not in str(exc), cls.__name__
+                    else:
+                        assert not _decenter_lines(lines), cls.__name__
+                    checked += 1
+        assert checked >= 25
