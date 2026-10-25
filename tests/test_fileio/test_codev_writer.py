@@ -1674,6 +1674,35 @@ class TestThicknessFromGlobalZ:
         optic.surfaces[2].geometry.cs.z = optic.surfaces[2].geometry.cs.z + 1e-3
         assert _thi(_encode(optic))[1] == 5.001
 
+    @staticmethod
+    def _far_lens() -> Optic:
+        """Relative lens whose third vertex sits at z ~ 200 mm."""
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        for i, t in enumerate([200.0, 0.1, 3.0], start=1):
+            optic.surfaces.add(index=i, radius=50.0 * (-1) ** i, thickness=t)
+        optic.surfaces.add(index=4)
+        return optic
+
+    @pytest.mark.parametrize("dz", [1e-3, 2e-4, 1e-5, 1e-6])
+    def test_small_vertex_shift_at_z200_is_written(self, dz, set_test_backend):
+        optic = self._far_lens()
+        optic.surfaces[3].geometry.cs.z = optic.surfaces[3].geometry.cs.z + dz
+        spacings = OpticToCodeVConverter(optic)._vertex_spacings()
+        assert spacings[2] == pytest.approx(0.1 + dz, rel=0, abs=1e-10)
+        assert spacings[3] == pytest.approx(3.0 - dz, rel=0, abs=1e-10)
+
+    @pytest.mark.parametrize("gap", [1e-3, 2e-4, 1e-4, 1e-5])
+    def test_small_absolute_z_gap_at_z200_is_not_zeroed(self, gap, set_test_backend):
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        optic.surfaces.add(index=1, radius=50.0, z=200.0, is_stop=True)
+        optic.surfaces.add(index=2, radius=-50.0, z=200.0 + gap)
+        optic.surfaces.add(index=3, z=210.0)
+        assert all(float(s.thickness) == 0.0 for s in optic.surfaces[1:])
+        spacings = OpticToCodeVConverter(optic)._vertex_spacings()
+        assert spacings[1] == pytest.approx(gap, rel=0, abs=1e-10)
+
     def test_relative_lens_unchanged(self, set_test_backend):
         assert _thi(_encode(_make_lens())) == [1e10, 5.0, 45.0, 0.0]
 
