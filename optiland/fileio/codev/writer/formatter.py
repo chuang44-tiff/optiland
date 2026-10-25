@@ -216,6 +216,8 @@ class OpticToCodeVConverter:
     # ------------------------------------------------------------------
 
     def _convert_aperture(self, model: CodeVDataModel) -> None:
+        if self._optic.obj_space_telecentric:
+            model.aperture["TEL"] = "Y"  # object-space telecentric pupil
         ap = self._optic.aperture
         if ap is None:
             return
