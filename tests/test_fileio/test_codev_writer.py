@@ -1272,6 +1272,21 @@ class TestPrivateGlass:
             save_codev_file(optic, str(path))
         assert path.read_bytes() == b"previous design"
 
+    def test_converter_reuse_does_not_carry_private_glasses(self, set_test_backend):
+        import warnings
+
+        from optiland.materials import IdealMaterial
+
+        converter = OpticToCodeVConverter(_lens_with_materials(IdealMaterial(1.5)))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            first = converter.convert()
+            converter._optic = _lens_with_materials(IdealMaterial(1.5))
+            second = converter.convert()
+        assert first.private_glasses == {"OPT1": [1.5, 1.5, 1.5]}
+        assert second.private_glasses == {"OPT1": [1.5, 1.5, 1.5]}
+        assert second.private_glasses is not first.private_glasses
+
 
 # ---------------------------------------------------------------------------
 # A non-air object-space medium is refused
