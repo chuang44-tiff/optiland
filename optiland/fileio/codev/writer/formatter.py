@@ -202,6 +202,19 @@ class OpticToCodeVConverter:
 
         weights = [float(f.weight) for f in fields]
 
+        vignetted = [
+            i
+            for i, f in enumerate(fields)
+            if _scalar(f.vx) != 0.0 or _scalar(f.vy) != 0.0
+        ]
+        if vignetted:
+            warnings.warn(
+                "Field vignetting factors (vx, vy) are not exported yet; "
+                f"non-zero at field(s) {', '.join(map(str, vignetted))}.",
+                UserWarning,
+                stacklevel=3,
+            )
+
         model.fields = {
             "num_fields": n,
             "type": field_type,
