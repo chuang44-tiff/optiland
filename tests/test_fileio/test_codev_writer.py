@@ -429,6 +429,45 @@ def _encode(optic: Optic) -> list[str]:
     return CodeVFileEncoder(OpticToCodeVConverter(optic).convert()).encode()
 
 
+class TestProfileKeyword:
+    def test_conic_writes_con_before_k(self, set_test_backend):
+        lines = _encode(_make_lens(conic=-1.0))
+        k = lines.index("  K -1")
+        assert lines[k - 1] == "  CON"
+        assert lines.count("  CON") == 1
+
+    def test_sphere_no_profile_keyword(self, set_test_backend):
+        lines = _encode(_make_lens())
+        assert "  CON" not in lines
+        assert "  ASP" not in lines
+        assert not any(line.strip().startswith("K ") for line in lines)
+
+    def test_profile_keyword_per_surface(self, set_test_backend):
+        from optiland.materials import Material
+
+        optic = _make_lens()
+        optic.surfaces.add(
+            index=2,
+            radius=80.0,
+            thickness=2.0,
+            conic=-0.5,
+            material=Material("N-BK7", "schott"),
+        )
+        lines = _encode(optic)
+        s_idx = [i for i, line in enumerate(lines) if line.startswith("S ")]
+        assert len(s_idx) == 3
+        # CON follows only the conic surface (second S line), directly before K
+        con = lines.index("  CON")
+        assert s_idx[1] < con < s_idx[2]
+        assert lines[con + 1] == "  K -0.5"
+        assert lines.count("  CON") == 1
+
+    def test_tiny_conic_below_threshold_writes_nothing(self, set_test_backend):
+        lines = _encode(_make_lens(conic=1e-18))
+        assert "  CON" not in lines
+        assert not any(line.strip().startswith("K ") for line in lines)
+
+
 class TestNonFinite:
     def test_infinite_object_written_as_1e10(self, set_test_backend):
         lines = _encode(_make_lens())

@@ -192,6 +192,7 @@ class CodeVFileEncoder:
         if raw.get("is_stop"):
             lines.append("  STO")
 
+        self._encode_profile(lines, raw)
         self._encode_conic(lines, raw)
         self._encode_asphere_coeffs(lines, raw)
         self._encode_decenters_tilts(lines, raw)
@@ -215,10 +216,23 @@ class CodeVFileEncoder:
             line += f"  {glass_str}"
         return line
 
-    def _encode_conic(self, lines: list[str], raw: dict[str, Any]) -> None:
+    @staticmethod
+    def _conic(raw: dict[str, Any]) -> float:
+        """Return the surface conic constant, or 0.0 if it is below the threshold."""
         conic = raw.get("conic", 0.0)
-        if conic is not None and abs(float(conic)) > 1e-16:
-            lines.append(f"  K {_fmt(float(conic))}")
+        if conic is None or not abs(float(conic)) > 1e-16:
+            return 0.0
+        return float(conic)
+
+    def _encode_profile(self, lines: list[str], raw: dict[str, Any]) -> None:
+        """Write the profile keyword CODE V needs before ``K`` (``CON``)."""
+        if self._conic(raw) != 0.0:
+            lines.append("  CON")
+
+    def _encode_conic(self, lines: list[str], raw: dict[str, Any]) -> None:
+        conic = self._conic(raw)
+        if conic != 0.0:
+            lines.append(f"  K {_fmt(conic)}")
 
     def _encode_asphere_coeffs(self, lines: list[str], raw: dict[str, Any]) -> None:
         if raw.get("profile", "SPH") != "ASP":
