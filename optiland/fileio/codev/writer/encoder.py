@@ -82,6 +82,10 @@ def _check_finite(model: CodeVDataModel) -> None:
         glass = raw.get("glass")
         if isinstance(glass, dict):
             _check_numbers(where, glass)
+        r_max = getattr(raw.get("aperture"), "r_max", None)
+        if r_max is not None and (math.isnan(r_max) or r_max == -math.inf):
+            # +inf means "no limit" and is written as no CIR line
+            raise ValueError(f"{where}: non-finite aperture r_max ({float(r_max)!r})")
 
 
 def _fmt_list(values: list[float]) -> str:

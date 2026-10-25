@@ -650,6 +650,19 @@ class TestNonFinite:
                 save_codev_file(optic, str(path))
         assert path.read_bytes() == b"previous design"
 
+    @pytest.mark.parametrize("r_max", [float("nan"), float("-inf")])
+    def test_nonfinite_aperture_names_surface_and_leaves_file(
+        self, r_max, tmp_path, set_test_backend
+    ):
+        from optiland.physical_apertures import RadialAperture
+
+        optic = _lens_with_aperture(RadialAperture(r_max=r_max))
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(ValueError, match=r"Surface 1: non-finite aperture r_max"):
+            save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
     def test_fmt_rejects_nonfinite(self):
         from optiland.fileio.codev.writer.encoder import _fmt, _fmt_list
 
