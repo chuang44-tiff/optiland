@@ -418,6 +418,13 @@ def _make_lens(
     return optic
 
 
+def _lens_with_aperture(aperture) -> Optic:
+    """Singlet whose first surface carries ``aperture``."""
+    optic = _make_lens()
+    optic.surfaces[1].aperture = aperture
+    return optic
+
+
 def _encode(optic: Optic) -> list[str]:
     return CodeVFileEncoder(OpticToCodeVConverter(optic).convert()).encode()
 
@@ -462,6 +469,26 @@ class TestNonFinite:
         assert "inf" not in text
         s1 = next(line for line in lines if line.startswith("S "))
         assert s1.split()[1] == "0"
+
+    def test_infinite_aperture_writes_no_cir(self, set_test_backend):
+        from optiland.physical_apertures import RadialAperture
+
+        lines = _encode(_lens_with_aperture(RadialAperture(r_max=float("inf"))))
+        text = "\n".join(lines)
+        assert "CIR" not in text
+        assert "inf" not in text.lower()
+
+    def test_finite_aperture_written(self, set_test_backend):
+        from optiland.physical_apertures import RadialAperture
+
+        lines = _encode(_lens_with_aperture(RadialAperture(5.0)))
+        assert lines.count("  CIR CLR 5") == 1
+
+    def test_nan_aperture_raises(self, set_test_backend):
+        from optiland.physical_apertures import RadialAperture
+
+        with pytest.raises(ValueError, match="non-finite"):
+            _encode(_lens_with_aperture(RadialAperture(r_max=float("nan"))))
 
     def test_fmt_rejects_nonfinite(self):
         from optiland.fileio.codev.writer.encoder import _fmt, _fmt_list
