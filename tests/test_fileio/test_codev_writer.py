@@ -2547,7 +2547,7 @@ class TestSpacingDirection:
         path.write_bytes(b"previous design")
         with pytest.raises(
             NotImplementedError,
-            match=r"Surface 0: a negative vertex spacing \(-10\) means the light starts",
+            match=r"Surface 1: a negative vertex spacing \(-5\) before any mirror",
         ):
             save_codev_file(self._backwards_lens(), str(path))
         assert path.read_bytes() == b"previous design"
@@ -2629,9 +2629,27 @@ class TestSpacingDirection:
         optic.surfaces.add(index=4)
         assert _thi(_encode(self._finish(optic))) == [1e10, -50.0, 50.0, 0.0, 0.0]
 
-    def test_negative_object_distance_refused(self, set_test_backend):
-        with pytest.raises(NotImplementedError, match="Surface 0: a negative vertex"):
-            _encode(_make_lens(object_thickness=-20.0))
+    def test_virtual_object_exports(self, set_test_backend):
+        """Object past surface 1, light still travelling +z (CODE V: SO 0 -10)."""
+        from optiland.materials import IdealMaterial
+
+        optic = Optic()
+        optic.surfaces.add(index=0, z=10.0)
+        optic.surfaces.add(
+            index=1, radius=50.0, z=0.0, material=IdealMaterial(1.5), is_stop=True
+        )
+        optic.surfaces.add(index=2, radius=-50.0, z=5.0)
+        optic.surfaces.add(index=3, z=50.0)
+        lines = _encode(self._finish(optic))
+        assert "SO 0 -10" in lines
+        assert _thi(lines) == [-10.0, 5.0, 45.0, 0.0]
+
+    def test_virtual_object_then_backwards_spacing_still_refused(
+        self, set_test_backend
+    ):
+        optic = self._backwards_lens()
+        with pytest.raises(NotImplementedError, match="Surface 1: a negative vertex"):
+            _encode(optic)
 
     def test_infinite_object_distance_is_not_checked(self, set_test_backend):
         assert _thi(_encode(_make_lens()))[0] == 1e10

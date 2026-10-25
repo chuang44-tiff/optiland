@@ -256,25 +256,19 @@ class OpticToCodeVConverter:
         """Refuse a system authored backwards: light starting out towards -z.
 
         CODE V's ``THI`` is the signed distance along the light, which runs
-        towards +z until the first mirror. A negative object distance, or a
-        negative first finite spacing after the object with no mirror before
-        it, means the light starts out travelling in -z, which is not what the
-        written ``THI`` would mean. A negative gap later in a lens (a cover
-        glass) is the same lens in CODE V and is written. Zero and infinite
-        spacings are skipped.
+        towards +z until the first mirror. A negative first finite spacing
+        after the object with no mirror before it means the light starts out
+        travelling in -z, which is not what the written ``THI`` would mean. A
+        negative object distance (a virtual object) and a negative gap later
+        in a lens (a cover glass) are the same system in CODE V and are
+        written. Zero and infinite spacings are skipped.
 
         Raises:
-            NotImplementedError: If the object distance, or the first finite
-                spacing after the object before any mirror, is negative.
+            NotImplementedError: If the first finite non-zero spacing after the
+                object, before any mirror, is negative.
         """
         surfaces = list(self._optic.surfaces)
         spacings = self._vertex_spacings()
-        if spacings and math.isfinite(spacings[0]) and spacings[0] < 0.0:
-            raise NotImplementedError(
-                f"Surface 0: a negative vertex spacing ({spacings[0]:g}) means "
-                "the light starts out travelling towards -z; this cannot be "
-                "exported to CODE V"
-            )
         for i in range(1, len(spacings)):
             interaction = getattr(surfaces[i], "interaction_model", None)
             if getattr(interaction, "is_reflective", False):
