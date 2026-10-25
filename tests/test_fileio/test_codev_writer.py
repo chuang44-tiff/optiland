@@ -1393,6 +1393,16 @@ class TestObjectMediumRefusal:
 # ---------------------------------------------------------------------------
 
 
+def _decenter_lines(lines: list[str]) -> list[str]:
+    """Lines that set a decenter or tilt (``XDE``, ``ADE``, ...)."""
+    return [
+        line for line in lines if line.split() and line.split()[0] in _DECENTER_KEYS
+    ]
+
+
+_DECENTER_KEYS = ("XDE", "YDE", "ADE", "BDE", "CDE", "ZDE")
+
+
 class TestOffsetRefusal:
     @staticmethod
     def _converter(optic: Optic) -> OpticToCodeVConverter:
@@ -1465,6 +1475,14 @@ class TestOffsetRefusal:
         optic.surfaces[1].geometry.cs.x = 1e-13
         self._converter(optic).convert()
 
+    @pytest.mark.parametrize("key", ["x", "y", "rx", "ry", "rz"])
+    def test_offset_at_the_threshold_writes_no_decenter_line(
+        self, key, set_test_backend
+    ):
+        optic = _make_lens()
+        setattr(optic.surfaces[1].geometry.cs, key, 1e-12)
+        assert not _decenter_lines(_encode(optic))
+
     def test_axial_position_is_not_an_offset(self, set_test_backend):
         optic = Optic()
         optic.surfaces.add(index=0, thickness=float("inf"))
@@ -1498,11 +1516,15 @@ class TestOffsetRefusal:
                     ):
                         continue
                     try:
-                        self._converter(cls()).convert()
+                        lines = CodeVFileEncoder(
+                            self._converter(cls()).convert()
+                        ).encode()
                     except NotImplementedError as exc:
                         # other refusals (asphere, ...) are not the offset guard
                         assert "decenters and tilts" not in str(exc), cls.__name__
                         assert "chained" not in str(exc), cls.__name__
+                    else:
+                        assert not _decenter_lines(lines), cls.__name__
                     checked += 1
         assert checked >= 25
 

@@ -406,19 +406,7 @@ class OpticToCodeVConverter:
         if glass_entry is not None:
             raw["glass"] = glass_entry
 
-        raw.update(self._encode_decenters_tilts(geom.cs))
         return raw
-
-    def _encode_decenters_tilts(self, cs: Any) -> dict[str, float]:
-        """Encode a coordinate system's decenters/tilts as CODE V raw keys."""
-        values = {
-            "xde": float(getattr(cs, "x", 0.0)),
-            "yde": float(getattr(cs, "y", 0.0)),
-            "ade": math.degrees(float(getattr(cs, "rx", 0.0))),
-            "bde": math.degrees(float(getattr(cs, "ry", 0.0))),
-            "cde": math.degrees(float(getattr(cs, "rz", 0.0))),
-        }
-        return {k: v for k, v in values.items() if abs(v) > 1e-12}
 
     def _format_glass(
         self,
