@@ -23,6 +23,7 @@ from optiland.fileio.codev.surfaces import (
 from optiland.fileio.codev.writer.encoder import wavelength_write_order
 from optiland.fileio.codev.writer.glass_names import codev_glass_name
 from optiland.fileio.common import (
+    FIELD_CLASS_TO_TYPE,
     field_type_string,
     is_air,
     reject_unsupported_ideal_absorption,
@@ -183,17 +184,23 @@ class OpticToCodeVConverter:
     # ------------------------------------------------------------------
 
     def _convert_fields(self, model: CodeVDataModel) -> None:
-        field_type = field_type_string(self._optic)
         fields = self._optic.fields
+        definition = fields.field_definition
+        if (
+            definition is not None
+            and type(definition).__name__ not in FIELD_CLASS_TO_TYPE
+        ):
+            raise NotImplementedError(
+                f"field definition '{type(definition).__name__}' has no CODE V "
+                "equivalent"
+            )
+        field_type = field_type_string(self._optic)
         n = fields.num_fields
 
         x_vals = [float(f.x) for f in fields]
         y_vals = [float(f.y) for f in fields]
 
-        try:
-            weights = [float(f.weight) for f in fields]
-        except AttributeError:
-            weights = [1.0] * n
+        weights = [float(f.weight) for f in fields]
 
         model.fields = {
             "num_fields": n,
