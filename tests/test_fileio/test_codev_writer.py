@@ -2912,3 +2912,34 @@ class TestSystemSanity:
         optic.surfaces.add(index=0, thickness=12.0)
         optic.surfaces.add(index=1)
         assert _thi(_encode(optic)) == [12.0, 0.0]
+
+
+# ---------------------------------------------------------------------------
+# TITLE: a quote or a line break must not cut the title
+# ---------------------------------------------------------------------------
+
+
+class TestTitleQuoting:
+    @pytest.mark.parametrize(
+        ("name", "title"),
+        [
+            ("Cooke triplet", "Cooke triplet"),
+            ("Smith's doublet", 'Smith"s doublet'),
+            ("'quoted'", '"quoted"'),
+            ("line one\nline two", "line one line two"),
+            ("a\r\nb\rc", "a b c"),
+        ],
+    )
+    def test_title_survives(self, name, title, set_test_backend):
+        optic = _make_lens()
+        optic.name = name
+        lines = _encode(optic)
+        assert f"TITLE '{title}'" in lines
+        title_line = next(line for line in lines if line.startswith("TITLE"))
+        assert title_line.count("'") == 2
+
+    @pytest.mark.parametrize("name", [None, "", "\n"])
+    def test_no_title_line_without_a_name(self, name, set_test_backend):
+        optic = _make_lens()
+        optic.name = name
+        assert not any(line.startswith("TITLE") for line in _encode(optic))
