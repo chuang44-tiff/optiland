@@ -1931,3 +1931,106 @@ class TestImageSurface:
             warnings.simplefilter("ignore")
             lines = _encode(getattr(samples, name)())
         assert [line for line in lines if line.startswith("SI")] == [expected]
+
+
+# ---------------------------------------------------------------------------
+# Surface apertures (B8)
+# ---------------------------------------------------------------------------
+
+
+def _ap_lines(lines: list[str]) -> list[str]:
+    return [line for line in lines if "CIR" in line]
+
+
+class TestSurfaceApertures:
+    @pytest.mark.parametrize(
+        ("r_max", "r_min", "expected"),
+        [
+            (5.0, 0.0, ["  CIR CLR 5"]),
+            (5.0, 2.0, ["  CIR CLR 5", "  CIR OBS 2"]),
+            (float("inf"), 2.0, ["  CIR OBS 2"]),
+            (float("inf"), 0.0, []),
+        ],
+    )
+    def test_radial_aperture_lines(self, r_max, r_min, expected, set_test_backend):
+        from optiland.physical_apertures import RadialAperture
+
+        lines = _encode(_lens_with_aperture(RadialAperture(r_max, r_min)))
+        assert _ap_lines(lines) == expected
+
+    @pytest.mark.parametrize(
+        ("r_max", "r_min"),
+        [
+            (2.0, 2.0),
+            (2.0, 3.0),
+            (-1.0, 0.0),
+            (5.0, -1.0),
+            (5.0, float("nan")),
+            (5.0, float("inf")),
+        ],
+    )
+    def test_invalid_radial_aperture_raises_and_leaves_file(
+        self, r_max, r_min, tmp_path, set_test_backend
+    ):
+        from optiland.physical_apertures import RadialAperture
+
+        optic = _lens_with_aperture(RadialAperture(r_max, r_min))
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(ValueError, match=r"Surface 1: invalid aperture"):
+            save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
+    @pytest.mark.parametrize(
+        "make",
+        [
+            lambda m: m.OffsetRadialAperture(5.0, 0.0, 1.0, -2.0),
+            lambda m: m.RectangularAperture(-3, 3, -2, 2),
+            lambda m: m.EllipticalAperture(4, 2),
+            lambda m: m.PolygonAperture([0, 1, 1], [0, 0, 1]),
+            lambda m: m.UnionAperture(m.RadialAperture(5.0), m.RadialAperture(3.0)),
+            lambda m: m.RotatedAperture(m.RadialAperture(5.0), 10.0),
+        ],
+    )
+    def test_other_apertures_warn_and_write_nothing(self, make, set_test_backend):
+        import optiland.physical_apertures as m
+
+        aperture = make(m)
+        name = type(aperture).__name__
+        with pytest.warns(UserWarning, match=f"aperture {name} has no verified CODE V"):
+            lines = _encode(_lens_with_aperture(aperture))
+        assert _ap_lines(lines) == []
+
+    def test_unclipped_aperture_is_silent(self, set_test_backend):
+        import warnings
+
+        from optiland.physical_apertures import RadialAperture, UnclippedAperture
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            lines = _encode(_lens_with_aperture(UnclippedAperture(RadialAperture(5.0))))
+        assert _ap_lines(lines) == []
+
+    @pytest.mark.parametrize("index", [0, 3])
+    def test_end_surface_aperture_warns_and_writes_nothing(
+        self, index, set_test_backend
+    ):
+        from optiland.physical_apertures import RadialAperture
+
+        optic = _make_lens()
+        optic.surfaces[index].aperture = RadialAperture(5.0, 1.0)
+        kind = "object" if index == 0 else "image"
+        with pytest.warns(
+            UserWarning,
+            match=rf"Surface {index}: an aperture on the {kind} surface is not "
+            "exported to CODE V",
+        ) as record:
+            lines = _encode(optic)
+        assert not any("no verified" in str(w.message) for w in record)
+        assert _ap_lines(lines) == []
+
+    def test_empty_and_one_surface_optics_do_not_raise(self, set_test_backend):
+        assert OpticToCodeVConverter(Optic()).convert().surfaces == {}
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        OpticToCodeVConverter(optic).convert()

@@ -29,6 +29,7 @@ from optiland.fileio.common import (
     validate_material_propagation,
 )
 from optiland.materials.data import DataMaterial
+from optiland.physical_apertures import RadialAperture, UnclippedAperture
 
 if TYPE_CHECKING:
     from optiland.optic import Optic
@@ -270,6 +271,7 @@ class OpticToCodeVConverter:
         output_idx = 0
 
         # Object surface (SO)
+        self._warn_end_surface_aperture(obj_surface, 0)
         obj_thickness = _object_distance(
             spacings[0] if spacings else _scalar(obj_surface.thickness)
         )
@@ -290,11 +292,70 @@ class OpticToCodeVConverter:
         radius = 0.0
         if len(all_surfaces) > 1:
             radius = self._image_radius(all_surfaces[-1], output_idx)
+            self._warn_end_surface_aperture(all_surfaces[-1], output_idx)
         model.surfaces[output_idx] = {
             "type": "image",
             "radius": radius,
             "thickness": 0.0,
         }
+
+    @staticmethod
+    def _warn_not_exported(aperture: Any, surf_idx: int) -> None:
+        """Warn that an aperture class has no verified CODE V equivalent."""
+        warnings.warn(
+            f"Surface {surf_idx}: aperture {type(aperture).__name__} has no "
+            "verified CODE V equivalent yet; not exported",
+            UserWarning,
+            stacklevel=4,
+        )
+
+    def _warn_end_surface_aperture(self, surface: Any, surf_idx: int) -> None:
+        """Warn about an aperture on the object or image surface (not written)."""
+        aperture = surface.aperture
+        if aperture is None or isinstance(aperture, UnclippedAperture):
+            return
+        kind = "object" if surf_idx == 0 else "image"
+        warnings.warn(
+            f"Surface {surf_idx}: an aperture on the {kind} surface is not "
+            "exported to CODE V",
+            UserWarning,
+            stacklevel=4,
+        )
+
+    def _aperture_keys(self, aperture: Any, surf_idx: int) -> dict[str, float]:
+        """Return the ``cir``/``cir_obs`` entries for a surface aperture.
+
+        Only a plain ``RadialAperture`` is exported: a finite ``r_max`` becomes
+        ``cir`` (``CIR CLR``) and ``r_min > 0`` becomes ``cir_obs``
+        (``CIR OBS``). An infinite ``r_max`` means "no limit" and writes no
+        ``CIR CLR``. Every other class is warned about and not written.
+
+        Raises:
+            ValueError: If ``r_max`` is NaN or ``-inf``, or ``r_min`` is not a
+                finite non-negative number below ``r_max``.
+        """
+        if aperture is None or isinstance(aperture, UnclippedAperture):
+            return {}
+        if type(aperture) is not RadialAperture:
+            self._warn_not_exported(aperture, surf_idx)
+            return {}
+        r_max = _scalar(aperture.r_max)
+        r_min = _scalar(aperture.r_min)
+        if math.isnan(r_max) or r_max == -math.inf:
+            raise ValueError(
+                f"Surface {surf_idx}: non-finite aperture r_max ({r_max!r})"
+            )
+        if not (0.0 <= r_min < r_max):
+            raise ValueError(
+                f"Surface {surf_idx}: invalid aperture, need 0 <= r_min < r_max "
+                f"(r_min={r_min!r}, r_max={r_max!r})"
+            )
+        keys: dict[str, float] = {}
+        if r_max != math.inf:
+            keys["cir"] = r_max
+        if r_min > 0.0:
+            keys["cir_obs"] = r_min
+        return keys
 
     @staticmethod
     def _image_radius(surface: Any, output_idx: int) -> float:
@@ -394,9 +455,7 @@ class OpticToCodeVConverter:
         if surface.is_stop:
             raw["is_stop"] = True
 
-        # Physical aperture
-        if surface.aperture is not None:
-            raw["aperture"] = surface.aperture
+        raw.update(self._aperture_keys(surface.aperture, output_idx))
 
         # Glass — check reflective flag first (mirror)
         is_reflective = getattr(
