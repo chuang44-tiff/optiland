@@ -12,6 +12,8 @@ import math
 import warnings
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 import optiland.backend as be
 from optiland.fileio.codev.model import CodeVDataModel
 from optiland.fileio.codev.surfaces import get_handler_for_optiland_type
@@ -256,6 +258,8 @@ class OpticToCodeVConverter:
         if not all_surfaces:
             return
 
+        spacings = self._vertex_spacings()
+
         # Split: object surface (first), real surfaces (middle), image (last)
         obj_surface = all_surfaces[0]
         real_surfaces = all_surfaces[1:-1] if len(all_surfaces) > 2 else []
@@ -264,7 +268,7 @@ class OpticToCodeVConverter:
 
         # Object surface (SO)
         obj_thickness = _object_distance(
-            float(be.atleast_1d(be.array(obj_surface.thickness)).ravel()[0])
+            spacings[0] if spacings else _scalar(obj_surface.thickness)
         )
         model.surfaces[output_idx] = {
             "type": "object",
@@ -274,7 +278,9 @@ class OpticToCodeVConverter:
         output_idx += 1
 
         for surface in real_surfaces:
-            model.surfaces[output_idx] = self._convert_real_surface(surface, output_idx)
+            model.surfaces[output_idx] = self._convert_real_surface(
+                surface, output_idx, spacings[output_idx]
+            )
             output_idx += 1
 
         # Image surface
@@ -284,8 +290,47 @@ class OpticToCodeVConverter:
             "thickness": 0.0,
         }
 
-    def _convert_real_surface(self, surface: Any, output_idx: int) -> dict[str, Any]:
-        """Build the raw CODE V surface dict for a single non-object/image surface."""
+    def _vertex_spacings(self) -> list[float]:
+        """Return the axial vertex spacing after each surface.
+
+        The spacing is the difference of the global z positions of consecutive
+        vertices, so absolute ``z`` positions and solved thicknesses are written
+        as they are in the system, not as a stale ``thickness`` attribute. Where
+        the attribute agrees with the spacing to 8 machine epsilons of the dtype
+        of the global z (scaled by the z values), the attribute is written,
+        because the global z of a float32 lens is a cumulative sum.
+        It is the CODE V ``THI`` only because decenters and tilts are refused.
+
+        Returns:
+            One value per surface but the last; ``+inf`` after an object at
+            infinity. Spacings below 1e-12 are returned as 0.0.
+        """
+        z = be.to_numpy(self._optic.surfaces.global_z_positions).ravel()
+        eps = float(np.finfo(z.dtype).eps)  # precision the z values were computed in
+        z = z.astype(np.float64)
+        spacings = []
+        for i, d in enumerate(np.diff(z)):
+            # A relative lens keeps its exact attribute (global z of a float32
+            # lens is a cumulative sum); absolute z and solves differ from it.
+            t = self._optic.surfaces[i].thickness
+            # a plain number is exact; _scalar would round it to the backend dtype
+            t = float(t) if isinstance(t, int | float) else _scalar(t)
+            tol = 8 * eps * max(1.0, abs(z[i]), abs(z[i + 1]))
+            if math.isfinite(t) and abs(d - t) <= tol:
+                d = t
+            spacings.append(0.0 if abs(d) < 1e-12 else float(d))
+        return spacings
+
+    def _convert_real_surface(
+        self, surface: Any, output_idx: int, thickness: float
+    ) -> dict[str, Any]:
+        """Build the raw CODE V surface dict for a single non-object/image surface.
+
+        Args:
+            surface: The Optiland surface.
+            output_idx: Output surface index (used in messages).
+            thickness: Axial vertex spacing after the surface.
+        """
         geom = surface.geometry
         geom_str = str(geom)
         optiland_type = _GEOM_STR_TO_TYPE.get(geom_str)
@@ -310,7 +355,6 @@ class OpticToCodeVConverter:
         except NotImplementedError as exc:
             raise NotImplementedError(f"Surface {output_idx}: {exc}") from None
 
-        thickness = float(be.atleast_1d(be.array(surface.thickness)).ravel()[0])
         raw["thickness"] = thickness
         raw["type"] = "standard"
 
