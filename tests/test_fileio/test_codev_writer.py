@@ -2459,6 +2459,23 @@ class TestGlassWavelengthRange:
         row = next(line for line in lines if line.startswith("  'OPT1'"))
         assert_allclose([float(v) for v in row.split()[1:]], n, rtol=1e-9)
 
+    def test_out_of_range_glass_is_not_called_unnamed(self, set_test_backend):
+        with pytest.warns(UserWarning) as record:
+            _encode(self._lens(0.5876, 10.6))
+        messages = [str(w.message) for w in record]
+        assert not [m for m in messages if "no verified" in m]
+        (private,) = [m for m in messages if "private glass 'OPT1'" in m]
+        assert "catalog range does not cover the system wavelengths" in private
+        assert len([m for m in messages if "N-BK7" in m and "abort" in m]) == 1
+
+    def test_unnamed_glass_still_says_it_has_no_catalog_entry(self, set_test_backend):
+        from optiland.materials import IdealMaterial
+
+        optic = _make_lens()
+        optic.surfaces[1].material_post = IdealMaterial(1.5)
+        with pytest.warns(UserWarning, match="no verified CODE V catalog entry"):
+            _encode(optic)
+
     def test_only_the_glass_out_of_range_becomes_private(self, set_test_backend):
         from optiland.materials import Material
 

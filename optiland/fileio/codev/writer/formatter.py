@@ -716,13 +716,18 @@ class OpticToCodeVConverter:
 
         # Catalog glass with a verified CODE V name
         named = codev_glass_name(mat)
+        out_of_range = False
         if named is not None:
-            outside = self._range_violation(mat, surf_idx)
-            if not outside:
+            out_of_range = self._range_violation(mat, surf_idx)
+            if not out_of_range:
                 return {"name": named[0], "catalog": named[1]}
 
         # Everything else -> private glass with the exact indices
-        return {"private": self._register_private_glass(mat, surf_idx)}
+        return {
+            "private": self._register_private_glass(
+                mat, surf_idx, out_of_range=out_of_range
+            )
+        }
 
     def _range_violation(self, mat: Any, surf_idx: int) -> bool:
         """Warn and return True if a system wavelength is outside the glass range."""
@@ -744,7 +749,9 @@ class OpticToCodeVConverter:
         )
         return True
 
-    def _register_private_glass(self, mat: Any, surf_idx: int) -> str:
+    def _register_private_glass(
+        self, mat: Any, surf_idx: int, out_of_range: bool = False
+    ) -> str:
         """Add a material to the private glass catalog and return its name.
 
         The index is evaluated at the wavelengths in the order they are written
@@ -753,6 +760,9 @@ class OpticToCodeVConverter:
         Args:
             mat: The surface material.
             surf_idx: Output surface index (used in messages).
+            out_of_range: True if the glass has a CODE V catalog entry but a
+                system wavelength is outside its range (the range warning has
+                already been given).
 
         Returns:
             The private glass name, ``OPT1``, ``OPT2``, ...
@@ -806,10 +816,14 @@ class OpticToCodeVConverter:
         name = f"OPT{len(self._private) + 1}"  # at most 8 characters
         self._private[key] = name
         model.private_glasses[name] = indices
+        reason = (
+            "its catalog range does not cover the system wavelengths"
+            if out_of_range
+            else "it has no verified CODE V catalog entry"
+        )
         warnings.warn(
-            f"Surface {surf_idx}: glass '{label}' has no verified CODE V catalog "
-            f"entry; written as private glass '{name}' with n at the system "
-            "wavelengths.",
+            f"Surface {surf_idx}: glass '{label}' is written as private glass "
+            f"'{name}' with n at the system wavelengths because {reason}.",
             UserWarning,
             stacklevel=5,
         )
