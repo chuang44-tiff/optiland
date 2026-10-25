@@ -816,14 +816,20 @@ class OpticToCodeVConverter:
         name = f"OPT{len(self._private) + 1}"  # at most 8 characters
         self._private[key] = name
         model.private_glasses[name] = indices
-        reason = (
-            "its catalog range does not cover the system wavelengths"
-            if out_of_range
-            else "it has no verified CODE V catalog entry"
-        )
+        if out_of_range:
+            message = (
+                f"Surface {surf_idx}: glass '{label}' is written as private glass "
+                f"'{name}' with n at the system wavelengths because its catalog "
+                "range does not cover them."
+            )
+        else:
+            message = (
+                f"Surface {surf_idx}: glass '{label}' has no verified CODE V "
+                f"catalog entry; written as private glass '{name}' with n at the "
+                "system wavelengths."
+            )
         warnings.warn(
-            f"Surface {surf_idx}: glass '{label}' is written as private glass "
-            f"'{name}' with n at the system wavelengths because {reason}.",
+            message,
             UserWarning,
             stacklevel=5,
         )

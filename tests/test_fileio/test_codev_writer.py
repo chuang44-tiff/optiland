@@ -2465,7 +2465,7 @@ class TestGlassWavelengthRange:
         messages = [str(w.message) for w in record]
         assert not [m for m in messages if "no verified" in m]
         (private,) = [m for m in messages if "private glass 'OPT1'" in m]
-        assert "catalog range does not cover the system wavelengths" in private
+        assert "catalog range does not cover them" in private
         assert len([m for m in messages if "N-BK7" in m and "abort" in m]) == 1
 
     def test_unnamed_glass_still_says_it_has_no_catalog_entry(self, set_test_backend):
