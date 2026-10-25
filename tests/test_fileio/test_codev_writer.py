@@ -879,3 +879,57 @@ class TestGlassNames:
                 r"[A-Z0-9]+_(SCHOTT|OHARA|HOYA|CDGM|SUMITA)|\d+\.\d+:\d+\.\d+", token
             ), line
             assert "-" not in token
+
+
+# ---------------------------------------------------------------------------
+# Non-refractive interaction models are refused
+# ---------------------------------------------------------------------------
+
+
+class TestInteractionRefusal:
+    @staticmethod
+    def _thin_lens_optic() -> Optic:
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        optic.surfaces.add(
+            index=1, surface_type="paraxial", f=100.0, thickness=50.0, is_stop=True
+        )
+        optic.surfaces.add(index=2)
+        optic.set_aperture(aperture_type="EPD", value=10.0)
+        optic.fields.set_type("angle")
+        optic.fields.add(y=0.0)
+        optic.wavelengths.add(value=0.5876, is_primary=True)
+        return optic
+
+    def test_thin_lens_refused_and_file_untouched(self, tmp_path, set_test_backend):
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(
+            NotImplementedError,
+            match=r"Surface 1: thin-lens surfaces cannot be exported to CODE V yet",
+        ):
+            save_codev_file(self._thin_lens_optic(), str(path))
+        assert path.read_bytes() == b"previous design"
+
+    @pytest.mark.parametrize("interaction_type", ["diffractive", "phase"])
+    def test_diffractive_and_phase_refused(
+        self, interaction_type, monkeypatch, set_test_backend
+    ):
+        optic = _make_lens()
+        monkeypatch.setattr(
+            optic.surfaces[1].interaction_model, "interaction_type", interaction_type
+        )
+        with pytest.raises(
+            NotImplementedError,
+            match=rf"Surface 1: {interaction_type} surfaces cannot be exported",
+        ):
+            OpticToCodeVConverter(optic).convert()
+
+    def test_refractive_and_mirror_still_exported(self, set_test_backend):
+        lines = _encode(_make_lens())
+        assert not any(line.strip().startswith("MFL") for line in lines)
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=0.0)
+        optic.surfaces.add(index=1, radius=100.0, thickness=-50.0, material="mirror")
+        optic.surfaces.add(index=2, thickness=0.0)
+        assert any("REFL" in line for line in _encode(optic))

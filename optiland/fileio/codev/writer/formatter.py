@@ -237,6 +237,14 @@ class OpticToCodeVConverter:
                 "is not supported by the CODE V writer."
             )
 
+        interaction_type = surface.interaction_model.interaction_type
+        if interaction_type != "refractive_reflective":
+            label = "thin-lens" if interaction_type == "thin_lens" else interaction_type
+            raise NotImplementedError(
+                f"Surface {output_idx}: {label} surfaces cannot be exported "
+                "to CODE V yet"
+            )
+
         handler = get_handler_for_optiland_type(optiland_type)
         try:
             raw = handler.format(surface)
@@ -253,10 +261,6 @@ class OpticToCodeVConverter:
         # Physical aperture
         if surface.aperture is not None:
             raw["aperture"] = surface.aperture
-
-        # Paraxial surface
-        if surface.interaction_model.interaction_type == "thin_lens":
-            raw["paraxial"] = float(surface.interaction_model.f)
 
         # Glass — check reflective flag first (mirror)
         is_reflective = getattr(
