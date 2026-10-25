@@ -2475,27 +2475,42 @@ class TestGlassWavelengthRange:
 
 
 # ---------------------------------------------------------------------------
-# Object-space telecentric optics are refused
+# Object-space telecentric optics are written with TEL Y
 # ---------------------------------------------------------------------------
 
 
-class TestTelecentricRefusal:
-    def test_telecentric_refused_and_file_untouched(self, tmp_path, set_test_backend):
+class TestTelecentric:
+    def test_tel_y_written_before_the_aperture(self, set_test_backend):
         optic = _make_lens()
         optic.obj_space_telecentric = True
-        path = tmp_path / "existing.seq"
-        path.write_bytes(b"previous design")
-        with pytest.raises(
-            NotImplementedError,
-            match="object-space telecentric systems cannot be exported",
-        ):
-            save_codev_file(optic, str(path))
-        assert path.read_bytes() == b"previous design"
+        lines = _encode(optic)
+        assert lines.count("TEL Y") == 1
+        assert lines.index("TEL Y") + 1 == lines.index("EPD 10")
 
-    def test_non_telecentric_exported(self, set_test_backend):
+    def test_tel_y_written_before_a_na_aperture(self, set_test_backend):
+        optic = _make_lens(object_thickness=100.0)
+        optic.set_aperture(aperture_type="objectNA", value=0.1)
+        optic.obj_space_telecentric = True
+        lines = _encode(optic)
+        assert lines.index("TEL Y") + 1 == lines.index("NAO 0.1")
+
+    def test_non_telecentric_has_no_tel_line(self, set_test_backend):
         optic = _make_lens()
         assert optic.obj_space_telecentric is False
-        assert any(line.startswith("SO ") for line in _encode(optic))
+        lines = _encode(optic)
+        assert any(line.startswith("SO ") for line in lines)
+        assert not any(line.startswith("TEL") for line in lines)
+
+    def test_uv_projection_lens_exports(self, tmp_path, set_test_backend):
+        import warnings
+
+        from optiland.samples.lithography import UVProjectionLens
+
+        path = tmp_path / "uv.seq"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            save_codev_file(UVProjectionLens(), str(path))
+        assert "TEL Y" in path.read_text().splitlines()
 
 
 # ---------------------------------------------------------------------------

@@ -38,7 +38,7 @@ def save_codev_file(optic: Optic, filepath: str) -> None:
     Raises:
         NotImplementedError: If the optic has a material with a custom
             propagation model, a non-air medium in object space, a curved
-            object surface, an object-space telecentric setting, the aperture
+            object surface, the aperture
             stop on the object or image surface, a vertex spacing whose sign
             disagrees with the light direction set by the mirrors before it
             (for example a lens authored backwards in absolute ``z``), a

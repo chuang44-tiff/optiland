@@ -212,6 +212,8 @@ class CodeVFileEncoder:
         ap = self._model.aperture
         if not ap:
             return
+        if ap.get("TEL") == "Y":
+            lines.append("TEL Y")
         for key, cmd in _AP_KEY_TO_CMD.items():
             if key in ap:
                 lines.append(f"{cmd} {_fmt(ap[key])}")

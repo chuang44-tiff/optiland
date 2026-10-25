@@ -113,7 +113,6 @@ class OpticToCodeVConverter:
         self._check_counts()
         self._check_system()
         self._check_wavelengths()
-        self._check_telecentric()
         self._check_object_surface()
         self._check_stop()
         self._check_spacing_directions()
@@ -207,13 +206,6 @@ class OpticToCodeVConverter:
                 )
         if len(wavelengths) and not any(w.is_primary for w in wavelengths):
             raise ValueError("header: the optic has no primary wavelength")
-
-    def _check_telecentric(self) -> None:
-        """Refuse an object-space telecentric optic (no ``TEL`` is written)."""
-        if self._optic.obj_space_telecentric:
-            raise NotImplementedError(
-                "object-space telecentric systems cannot be exported to CODE V yet"
-            )
 
     def _check_object_surface(self) -> None:
         """Refuse a curved object surface (``SO`` is written with radius 0).
@@ -325,6 +317,8 @@ class OpticToCodeVConverter:
     # ------------------------------------------------------------------
 
     def _convert_aperture(self, model: CodeVDataModel) -> None:
+        if self._optic.obj_space_telecentric:
+            model.aperture["TEL"] = "Y"  # object-space telecentric pupil
         ap = self._optic.aperture
         if ap is None:
             return
