@@ -111,6 +111,7 @@ class OpticToCodeVConverter:
         self._check_object_medium()
         self._check_offsets()
         self._check_counts()
+        self._check_wavelengths()
         self._check_object_surface()
         self._check_stop()
         self._check_spacing_directions()
@@ -152,6 +153,23 @@ class OpticToCodeVConverter:
                 f"CODE V supports at most {_CODEV_MAX_FIELDS} fields; "
                 f"this optic has {n_fields}"
             )
+
+    def _check_wavelengths(self) -> None:
+        """Refuse a non-positive wavelength or a system with no primary wavelength.
+
+        Raises:
+            ValueError: If a wavelength is zero or negative, or no wavelength is
+                flagged primary.
+        """
+        wavelengths = self._optic.wavelengths
+        for i, w in enumerate(wavelengths):
+            value = float(w.value)
+            if value <= 0.0:  # NaN and inf are refused by the encoder
+                raise ValueError(
+                    f"header: wavelength {i + 1} is not positive ({value!r} um)"
+                )
+        if len(wavelengths) and not any(w.is_primary for w in wavelengths):
+            raise ValueError("header: the optic has no primary wavelength")
 
     def _check_object_surface(self) -> None:
         """Refuse a curved object surface (``SO`` is written with radius 0).
@@ -364,12 +382,11 @@ class OpticToCodeVConverter:
         wls = self._optic.wavelengths
         data: list[float] = []
         weights: list[float] = []
-        primary_index = 0
-        for i, w in enumerate(wls):
+        for w in wls:
             data.append(float(w.value))
             weights.append(float(w.weight))
-            if w.is_primary:
-                primary_index = i
+        # the primary Optiland uses (the first one flagged), not the last
+        primary_index = wls.primary_index if data else 0
 
         model.wavelengths = {
             "data": data,  # in um; encoder converts to nm
