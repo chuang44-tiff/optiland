@@ -46,6 +46,11 @@ _GEOM_STR_TO_TYPE: dict[str, str] = {
 _INFINITE_OBJECT_DISTANCE = 1e10
 
 
+# CODE V 2025.03 accepts at most 21 wavelengths and 25 fields and silently drops
+# the rest (with only a warning), so a larger optic is refused instead.
+_CODEV_MAX_WAVELENGTHS = 21
+_CODEV_MAX_FIELDS = 25
+
 # Coordinate system entries that move or tilt a surface (z is its axial position).
 _OFFSET_KEYS = ("x", "y", "rx", "ry", "rz")
 _OFFSET_TOLERANCE = 1e-12
@@ -101,6 +106,7 @@ class OpticToCodeVConverter:
         validate_material_propagation(self._optic)
         self._check_object_medium()
         self._check_offsets()
+        self._check_counts()
         model = CodeVDataModel()
         model.name = self._optic.name
         model.radius_mode = True  # always write radii
@@ -119,6 +125,25 @@ class OpticToCodeVConverter:
         if surfaces and not is_air(surfaces[0].material_post):
             raise NotImplementedError(
                 "Surface 0: an object-space medium cannot be exported to CODE V yet"
+            )
+
+    def _check_counts(self) -> None:
+        """Refuse more wavelengths or fields than CODE V loads.
+
+        Raises:
+            ValueError: If the optic has more than 21 wavelengths or 25 fields.
+        """
+        n_wl = len(self._optic.wavelengths.wavelengths)
+        if n_wl > _CODEV_MAX_WAVELENGTHS:
+            raise ValueError(
+                f"CODE V supports at most {_CODEV_MAX_WAVELENGTHS} wavelengths; "
+                f"this optic has {n_wl}"
+            )
+        n_fields = self._optic.fields.num_fields
+        if n_fields > _CODEV_MAX_FIELDS:
+            raise ValueError(
+                f"CODE V supports at most {_CODEV_MAX_FIELDS} fields; "
+                f"this optic has {n_fields}"
             )
 
     def _check_offsets(self) -> None:
