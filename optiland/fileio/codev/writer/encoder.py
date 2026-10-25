@@ -22,7 +22,7 @@ _FIELD_TYPE_CMDS: dict[str, tuple[str, str]] = {
     "angle": ("XAN", "YAN"),
     "object_height": ("XOB", "YOB"),
     "paraxial_image_height": ("XIM", "YIM"),
-    "real_image_height": ("XIM", "YIM"),
+    "real_image_height": ("XRI", "YRI"),
 }
 
 # Map from CODE V aperture key to command string
@@ -214,7 +214,9 @@ class CodeVFileEncoder:
         if not y_vals:
             return
 
-        x_cmd, y_cmd = _FIELD_TYPE_CMDS.get(field_type, ("XAN", "YAN"))
+        if field_type not in _FIELD_TYPE_CMDS:
+            raise ValueError(f"header: unknown field type '{field_type}'")
+        x_cmd, y_cmd = _FIELD_TYPE_CMDS[field_type]
 
         if x_vals and any(abs(v) > 1e-12 for v in x_vals):
             lines.append(f"{x_cmd} " + _fmt_list(x_vals))

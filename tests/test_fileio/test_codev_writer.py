@@ -2034,3 +2034,64 @@ class TestSurfaceApertures:
         optic = Optic()
         optic.surfaces.add(index=0, thickness=float("inf"))
         OpticToCodeVConverter(optic).convert()
+
+
+# ---------------------------------------------------------------------------
+# Field definitions (B9)
+# ---------------------------------------------------------------------------
+
+
+def _lens_with_field_type(field_type: str, ys=(0.0, 5.0)) -> Optic:
+    optic = _make_lens()
+    optic.fields.set_type(field_type)
+    optic.fields.fields.clear()
+    for y in ys:
+        optic.fields.add(y=y)
+    return optic
+
+
+class TestFieldDefinitions:
+    @pytest.mark.parametrize(
+        ("field_type", "command", "absent"),
+        [
+            ("real_image_height", "YRI", ("YIM", "YAN", "YOB")),
+            ("paraxial_image_height", "YIM", ("YRI", "YAN", "YOB")),
+            ("object_height", "YOB", ("YRI", "YIM", "YAN")),
+            ("angle", "YAN", ("YRI", "YIM", "YOB")),
+        ],
+    )
+    def test_field_type_command(self, field_type, command, absent, set_test_backend):
+        lines = _encode(_lens_with_field_type(field_type))
+        assert f"{command} 0 5" in lines
+        for other in absent:
+            assert not any(line.startswith(other) for line in lines)
+
+    def test_real_image_height_x_field_writes_xri(self, set_test_backend):
+        optic = _lens_with_field_type("real_image_height")
+        optic.fields.add(x=2.0, y=1.0)
+        lines = _encode(optic)
+        assert "XRI 0 0 2" in lines
+        assert "YRI 0 5 1" in lines
+
+    def test_unknown_field_definition_refused(self, tmp_path, set_test_backend):
+        class MysteryField:
+            pass
+
+        optic = _make_lens()
+        optic.fields.field_definition = MysteryField()
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(NotImplementedError, match="MysteryField"):
+            save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
+    def test_field_definition_none_defaults_to_angle(self, set_test_backend):
+        optic = _make_lens()
+        optic.fields.field_definition = None
+        assert "YAN 0" in _encode(optic)
+
+    def test_encoder_refuses_unknown_field_type(self):
+        model = CodeVDataModel()
+        model.fields = {"type": "mystery", "x": [0.0], "y": [1.0]}
+        with pytest.raises(ValueError, match="unknown field type 'mystery'"):
+            CodeVFileEncoder(model).encode()
