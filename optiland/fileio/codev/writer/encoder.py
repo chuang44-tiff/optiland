@@ -101,10 +101,6 @@ def _check_finite(model: CodeVDataModel) -> None:
             _check_numbers(where, glass)
             if "private" in glass:
                 _check_private_glass(model, where, glass["private"])
-        r_max = getattr(raw.get("aperture"), "r_max", None)
-        if r_max is not None and (math.isnan(r_max) or r_max == -math.inf):
-            # +inf means "no limit" and is written as no CIR line
-            raise ValueError(f"{where}: non-finite aperture r_max ({float(r_max)!r})")
 
 
 def wavelength_write_order(wl_data: dict[str, Any]) -> list[int]:
@@ -319,15 +315,10 @@ class CodeVFileEncoder:
                 lines.append(f"  {label} {_fmt(val)}")
 
     def _encode_physical_aperture(self, lines: list[str], raw: dict[str, Any]) -> None:
-        aperture = raw.get("aperture")
-        if aperture is None:
-            return
-        try:
-            r_max = float(aperture.r_max)
-            if r_max != math.inf:  # no clear aperture limit; NaN still reaches _fmt
-                lines.append(f"  CIR CLR {_fmt(r_max)}")
-        except AttributeError:
-            pass
+        if "cir" in raw:
+            lines.append(f"  CIR CLR {_fmt(raw['cir'])}")
+        if "cir_obs" in raw:
+            lines.append(f"  CIR OBS {_fmt(raw['cir_obs'])}")
 
     def _encode_glass_inline(self, glass: dict[str, Any]) -> str:
         """Build the glass string for the surface line.
