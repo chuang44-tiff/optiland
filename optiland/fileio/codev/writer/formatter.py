@@ -111,6 +111,7 @@ class OpticToCodeVConverter:
         self._check_object_medium()
         self._check_offsets()
         self._check_counts()
+        self._check_telecentric()
         self._check_stop()
         model = CodeVDataModel()
         model.name = self._optic.name
@@ -149,6 +150,13 @@ class OpticToCodeVConverter:
             raise ValueError(
                 f"CODE V supports at most {_CODEV_MAX_FIELDS} fields; "
                 f"this optic has {n_fields}"
+            )
+
+    def _check_telecentric(self) -> None:
+        """Refuse an object-space telecentric optic (no ``TEL`` is written)."""
+        if self._optic.obj_space_telecentric:
+            raise NotImplementedError(
+                "object-space telecentric systems cannot be exported to CODE V yet"
             )
 
     def _check_stop(self) -> None:

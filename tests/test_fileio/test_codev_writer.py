@@ -2461,3 +2461,27 @@ class TestGlassWavelengthRange:
         tokens = [_glass_token(line) for line in _surface_lines(lines)]
         assert tokens[0] == "NBK7_SCHOTT"
         assert tokens[1] == "'OPT1'"
+
+
+# ---------------------------------------------------------------------------
+# Object-space telecentric optics are refused
+# ---------------------------------------------------------------------------
+
+
+class TestTelecentricRefusal:
+    def test_telecentric_refused_and_file_untouched(self, tmp_path, set_test_backend):
+        optic = _make_lens()
+        optic.obj_space_telecentric = True
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(
+            NotImplementedError,
+            match="object-space telecentric systems cannot be exported",
+        ):
+            save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
+    def test_non_telecentric_exported(self, set_test_backend):
+        optic = _make_lens()
+        assert optic.obj_space_telecentric is False
+        assert any(line.startswith("SO ") for line in _encode(optic))
