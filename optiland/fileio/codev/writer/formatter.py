@@ -148,14 +148,17 @@ class OpticToCodeVConverter:
     def _convert_wavelengths(self, model: CodeVDataModel) -> None:
         wls = self._optic.wavelengths
         data: list[float] = []
+        weights: list[float] = []
         primary_index = 0
         for i, w in enumerate(wls):
             data.append(float(w.value))
+            weights.append(float(w.weight))
             if w.is_primary:
                 primary_index = i
 
         model.wavelengths = {
             "data": data,  # in um; encoder converts to nm
+            "weights": weights,
             "num_wavelengths": len(data),
             "primary_index": primary_index,
         }

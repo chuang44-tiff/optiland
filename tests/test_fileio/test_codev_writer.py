@@ -933,3 +933,29 @@ class TestInteractionRefusal:
         optic.surfaces.add(index=1, radius=100.0, thickness=-50.0, material="mirror")
         optic.surfaces.add(index=2, thickness=0.0)
         assert any("REFL" in line for line in _encode(optic))
+
+
+# ---------------------------------------------------------------------------
+# Wavelength weights reach the model
+# ---------------------------------------------------------------------------
+
+
+class TestWavelengthWeightsInModel:
+    @staticmethod
+    def _optic(weights, primary=0) -> Optic:
+        optic = _make_lens()
+        optic.wavelengths.wavelengths.clear()
+        values = (0.5876, 0.4861, 0.6563)
+        for i, (value, weight) in enumerate(zip(values, weights, strict=True)):
+            optic.wavelengths.add(value=value, is_primary=i == primary, weight=weight)
+        return optic
+
+    def test_wavelength_weights_in_model(self, set_test_backend):
+        model = OpticToCodeVConverter(self._optic((1.0, 2.0, 0.5))).convert()
+        assert model.wavelengths["weights"] == [1.0, 2.0, 0.5]
+        assert model.wavelengths["data"] == [0.5876, 0.4861, 0.6563]
+        assert model.wavelengths["primary_index"] == 0
+
+    def test_zero_weight_in_model(self, set_test_backend):
+        model = OpticToCodeVConverter(self._optic((1.0, 0.0, 1.0))).convert()
+        assert model.wavelengths["weights"] == [1.0, 0.0, 1.0]
