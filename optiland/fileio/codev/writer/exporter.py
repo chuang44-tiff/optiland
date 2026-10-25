@@ -22,20 +22,41 @@ __all__ = ["save_codev_file", "CodeVWriter"]
 def save_codev_file(optic: Optic, filepath: str) -> None:
     """Export an Optic to a CODE V Sequential .seq file.
 
-    The file is written in UTF-8 encoding. Warnings are issued via Python's
-    ``warnings`` module for:
-
-    - Glasses with no CODE V catalog entry (written as a private glass).
-    - Pickups or solves that cannot be represented (resolved values exported).
-    - Unsupported surface types (raises NotImplementedError).
+    The file is written in UTF-8 encoding. Everything that cannot be written
+    faithfully is refused before the destination file is opened, so an existing
+    file is left untouched. Features that are dropped or changed are reported
+    with a ``UserWarning``.
 
     Args:
         optic: The optic to export.
         filepath: Destination path (should end in ``.seq``).
 
     Raises:
-        NotImplementedError: If the optic contains a surface type not yet
-            supported by the CODE V writer.
+        NotImplementedError: If the optic has a material with a custom
+            propagation model, a non-air medium in object space, a decentered,
+            tilted or chained surface, a surface geometry other than planar,
+            spherical or conic, a non-zero even-asphere coefficient, a
+            non-refractive interaction model (thin-lens, diffractive, phase),
+            an aspheric or conic image surface, ideal-material absorption, a
+            ``DataMaterial``, or a field definition with no CODE V equivalent.
+        ValueError: If any number to be written is not finite (``inf`` or
+            ``nan``; an infinite object distance and an infinite ``r_max`` are
+            allowed), the object thickness is ``-inf``, a surface aperture has
+            an invalid radius (``r_max <= r_min``, negative or ``nan``), the
+            wavelength weights do not match the wavelengths, or a material
+            needing a private glass has no positive index at one of the system
+            wavelengths (or the system has no wavelengths).
+
+    Warns:
+        UserWarning: For a material with no verified CODE V catalog name
+            (written as a private glass with its index at the system
+            wavelengths); for extinction ``k`` of such a glass (not exported);
+            for pickups or solves (their resolved values are exported); for a
+            surface aperture other than a plain ``RadialAperture``, or any
+            aperture on the object or image surface (not exported); for field
+            vignetting factors ``vx``/``vy`` (not exported); for a
+            ``float_by_stop_size`` aperture (written as a fixed ``EPD``); and
+            for an unknown aperture type (aperture skipped).
     """
     model = OpticToCodeVConverter(optic).convert()
     lines = CodeVFileEncoder(model).encode()
