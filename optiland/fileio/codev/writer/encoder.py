@@ -254,7 +254,8 @@ class CodeVFileEncoder:
             return
         try:
             r_max = float(aperture.r_max)
-            lines.append(f"  CIR CLR {_fmt(r_max)}")
+            if r_max != math.inf:  # no clear aperture limit; NaN still reaches _fmt
+                lines.append(f"  CIR CLR {_fmt(r_max)}")
         except AttributeError:
             pass
 

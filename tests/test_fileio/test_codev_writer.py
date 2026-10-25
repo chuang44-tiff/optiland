@@ -493,6 +493,26 @@ class TestNonFinite:
         s1 = next(line for line in lines if line.startswith("S "))
         assert s1.split()[1] == "0"
 
+    def test_infinite_aperture_writes_no_cir(self, set_test_backend):
+        from optiland.physical_apertures import RadialAperture
+
+        lines = _encode(_lens_with_aperture(RadialAperture(r_max=float("inf"))))
+        text = "\n".join(lines)
+        assert "CIR" not in text
+        assert "inf" not in text.lower()
+
+    def test_finite_aperture_written(self, set_test_backend):
+        from optiland.physical_apertures import RadialAperture
+
+        lines = _encode(_lens_with_aperture(RadialAperture(5.0)))
+        assert lines.count("  CIR CLR 5") == 1
+
+    def test_nan_aperture_raises(self, set_test_backend):
+        from optiland.physical_apertures import RadialAperture
+
+        with pytest.raises(ValueError, match="non-finite"):
+            _encode(_lens_with_aperture(RadialAperture(r_max=float("nan"))))
+
     @pytest.mark.parametrize("case", ["ideal_nan"])
     def test_nonfinite_glass_index_raises_and_leaves_file(
         self, case, tmp_path, set_test_backend
