@@ -2517,3 +2517,217 @@ class TestTelecentric:
             warnings.simplefilter("ignore")
             save_codev_file(UVProjectionLens(), str(path))
         assert "TEL Y" in path.read_text().splitlines()
+
+
+# ---------------------------------------------------------------------------
+# A vertex spacing must agree with the light direction set by the mirrors
+# ---------------------------------------------------------------------------
+
+
+class TestSpacingDirection:
+    @staticmethod
+    def _finish(optic: Optic) -> Optic:
+        optic.set_aperture(aperture_type="EPD", value=10.0)
+        optic.fields.set_type("angle")
+        optic.fields.add(y=0.0)
+        optic.wavelengths.add(value=0.5876, is_primary=True)
+        return optic
+
+    def _backwards_lens(self) -> Optic:
+        """Absolute-z lens whose vertices descend with no mirror (H8)."""
+        from optiland.materials import IdealMaterial
+
+        optic = Optic()
+        optic.surfaces.add(index=0, z=10.0)
+        optic.surfaces.add(
+            index=1, radius=50.0, z=0.0, material=IdealMaterial(1.5), is_stop=True
+        )
+        optic.surfaces.add(index=2, radius=-50.0, z=-5.0)
+        optic.surfaces.add(index=3, z=-60.0)
+        return self._finish(optic)
+
+    def test_negative_spacing_without_a_mirror_refused(
+        self, tmp_path, set_test_backend
+    ):
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(
+            NotImplementedError,
+            match=r"Surface 1: Optiland starts the light out travelling in -z",
+        ):
+            save_codev_file(self._backwards_lens(), str(path))
+        assert path.read_bytes() == b"previous design"
+
+    def test_negative_first_gap_after_an_infinite_object_exports(
+        self, set_test_backend
+    ):
+        """Optiland enters +z from an infinite object whatever the gaps are."""
+        from optiland.materials import IdealMaterial
+
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        optic.surfaces.add(
+            index=1,
+            radius=50.0,
+            thickness=-5.0,
+            material=IdealMaterial(1.5),
+            is_stop=True,
+        )
+        optic.surfaces.add(index=2, radius=-50.0, thickness=-45.0)
+        optic.surfaces.add(index=3)
+        assert _thi(_encode(self._finish(optic))) == [1e10, -5.0, -45.0, 0.0]
+
+    def test_negative_gap_after_the_first_spacing_exports(self, set_test_backend):
+        """A negative gap inside a lens (Microscope20x cover glass) is written."""
+        from optiland.materials import IdealMaterial
+
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        optic.surfaces.add(
+            index=1,
+            radius=50.0,
+            thickness=5.0,
+            material=IdealMaterial(1.5),
+            is_stop=True,
+        )
+        optic.surfaces.add(index=2, radius=-50.0, thickness=-1.0)
+        optic.surfaces.add(index=3, thickness=46.0)
+        optic.surfaces.add(index=4)
+        assert _thi(_encode(self._finish(optic))) == [1e10, 5.0, -1.0, 46.0, 0.0]
+
+    def test_microscope20x_exports_with_global_z_spacings(
+        self, tmp_path, set_test_backend
+    ):
+        import warnings
+
+        from optiland.samples.microscopes import Microscope20x
+
+        optic = Microscope20x()
+        path = tmp_path / "m.seq"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            save_codev_file(optic, str(path))
+        thi = _thi(path.read_text().splitlines())
+        z = _gcs_z(optic)
+        assert any(t < 0 for t in thi[1:])
+        for t, z0, z1 in zip(thi[1:], z[1:], z[2:], strict=False):
+            assert t == pytest.approx(z1 - z0, abs=1e-9)
+
+    def test_hubble_telescope_still_exports(self, tmp_path, set_test_backend):
+        import warnings
+
+        from optiland.samples.telescopes import HubbleTelescope
+
+        path = tmp_path / "h.seq"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            save_codev_file(HubbleTelescope(), str(path))
+        assert any(t < 0 for t in _thi(path.read_text().splitlines()))
+
+    def test_mirror_systems_and_zero_gaps_still_export(self, set_test_backend):
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        optic.surfaces.add(
+            index=1, radius=-100.0, thickness=-50.0, material="mirror", is_stop=True
+        )
+        optic.surfaces.add(index=2, radius=100.0, thickness=50.0, material="mirror")
+        optic.surfaces.add(index=3, thickness=0.0)
+        optic.surfaces.add(index=4)
+        assert _thi(_encode(self._finish(optic))) == [1e10, -50.0, 50.0, 0.0, 0.0]
+
+    def test_virtual_object_exports(self, set_test_backend):
+        """Object past surface 1, light still travelling +z (CODE V: SO 0 -10)."""
+        from optiland.materials import IdealMaterial
+
+        optic = Optic()
+        optic.surfaces.add(index=0, z=10.0)
+        optic.surfaces.add(
+            index=1, radius=50.0, z=0.0, material=IdealMaterial(1.5), is_stop=True
+        )
+        optic.surfaces.add(index=2, radius=-50.0, z=5.0)
+        optic.surfaces.add(index=3, z=50.0)
+        lines = _encode(self._finish(optic))
+        assert "SO 0 -10" in lines
+        assert _thi(lines) == [-10.0, 5.0, 45.0, 0.0]
+
+    def test_virtual_object_then_backwards_spacing_still_refused(
+        self, set_test_backend
+    ):
+        optic = self._backwards_lens()
+        with pytest.raises(NotImplementedError, match="Surface 1: Optiland starts"):
+            _encode(optic)
+
+    def _stop_dummy_lens(self, object_thickness: float, dummy_gap: float) -> Optic:
+        """Object, a plano stop dummy, then R50 / 5 / n1.5 and R-50 / 45."""
+        from optiland.materials import IdealMaterial
+
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=object_thickness)
+        optic.surfaces.add(index=1, thickness=dummy_gap, is_stop=True)
+        optic.surfaces.add(
+            index=2, radius=50.0, thickness=5.0, material=IdealMaterial(1.5)
+        )
+        optic.surfaces.add(index=3, radius=-50.0, thickness=45.0)
+        optic.surfaces.add(index=4)
+        return self._finish(optic)
+
+    @pytest.mark.parametrize("object_thickness", [float("inf"), 100.0])
+    def test_stop_dummy_behind_the_lens_exports(
+        self, object_thickness, set_test_backend
+    ):
+        """M1-a: Optiland travels +z (CODE V EFL 50.847 verified), so it is written."""
+        optic = self._stop_dummy_lens(object_thickness, -10.0)
+        thi = _thi(_encode(optic))
+        assert thi == [1e10 if object_thickness == float("inf") else 100.0] + [
+            -10.0,
+            5.0,
+            45.0,
+            0.0,
+        ]
+
+    def test_virtual_object_then_a_zero_dummy_is_refused(self, set_test_backend):
+        """M1-b: the virtual-object override does not fire, Optiland travels -z."""
+        optic = self._stop_dummy_lens(-10.0, 0.0)
+        with pytest.raises(NotImplementedError, match="Surface 1: Optiland starts"):
+            _encode(optic)
+
+    def test_mirror_first_with_a_negative_gap_before_it_exports(self, set_test_backend):
+        """Infinite object: Optiland enters +z, the -20 before a mirror is written."""
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        optic.surfaces.add(index=1, thickness=-20.0, is_stop=True)
+        optic.surfaces.add(index=2, radius=-100.0, thickness=-50.0, material="mirror")
+        optic.surfaces.add(index=3)
+        assert _thi(_encode(self._finish(optic))) == [1e10, -20.0, -50.0, 0.0]
+
+    def _after_a_dummy_surface(self, first_gap: float) -> Optic:
+        """Infinite object, a zero-thickness dummy surface, then a real lens."""
+        from optiland.materials import IdealMaterial
+
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        optic.surfaces.add(index=1, thickness=0.0)
+        optic.surfaces.add(
+            index=2,
+            radius=50.0,
+            thickness=first_gap,
+            material=IdealMaterial(1.5),
+            is_stop=True,
+        )
+        optic.surfaces.add(index=3, radius=-50.0, thickness=45.0)
+        optic.surfaces.add(index=4)
+        return self._finish(optic)
+
+    def test_zero_spacing_is_skipped_before_a_positive_lens(self, set_test_backend):
+        optic = self._after_a_dummy_surface(5.0)
+        assert _thi(_encode(optic)) == [1e10, 0.0, 5.0, 45.0, 0.0]
+
+    def test_zero_spacing_dummy_then_a_negative_first_gap_exports(
+        self, set_test_backend
+    ):
+        """Infinite object: Optiland enters +z, the -3 after the dummy is written."""
+        optic = self._after_a_dummy_surface(-3.0)
+        assert _thi(_encode(optic)) == [1e10, 0.0, -3.0, 45.0, 0.0]
+
+    def test_infinite_object_distance_is_not_checked(self, set_test_backend):
+        assert _thi(_encode(_make_lens()))[0] == 1e10

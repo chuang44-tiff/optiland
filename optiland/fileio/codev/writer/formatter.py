@@ -112,6 +112,7 @@ class OpticToCodeVConverter:
         self._check_offsets()
         self._check_counts()
         self._check_stop()
+        self._check_spacing_directions()
         model = CodeVDataModel()
         model.name = self._optic.name
         model.radius_mode = True  # always write radii
@@ -179,6 +180,34 @@ class OpticToCodeVConverter:
                 "cannot be exported to CODE V"
             )
         self._stop_index = index
+
+    def _check_spacing_directions(self) -> None:
+        """Refuse a system whose light Optiland starts out towards -z.
+
+        CODE V always starts propagating along +z, and ``THI`` is the signed
+        distance along the light. The entry direction is the one Optiland's own
+        paraxial trace uses (``ParaxialPath.entry_direction``, including its
+        virtual-object override), so a virtual object, a negative gap later in
+        a lens (a cover glass) and a stop placed behind the lens are written
+        when Optiland itself travels +z, and refused when it does not.
+
+        Raises:
+            NotImplementedError: If Optiland's entry direction points towards -z.
+        """
+        surfaces = self._optic.surfaces
+        if len(surfaces) < 2:
+            return
+        object_thickness = _scalar(surfaces[0].thickness)
+        if math.isnan(object_thickness) or object_thickness == -math.inf:
+            return  # no direction to decide; the object distance is refused later
+        path = surfaces.build_paraxial_path()
+        if _scalar(path.entry_direction[2]) < 0.0:
+            raise NotImplementedError(
+                "Surface 1: Optiland starts the light out travelling in -z "
+                "(the leg from the object to the first surface runs towards "
+                "-z); CODE V always starts along +z, so this cannot be "
+                "exported to CODE V"
+            )
 
     def _check_offsets(self) -> None:
         """Refuse decentered, tilted or chained surfaces.
