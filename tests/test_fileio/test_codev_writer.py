@@ -1483,6 +1483,58 @@ class TestOffsetRefusal:
         setattr(optic.surfaces[1].geometry.cs, key, 1e-12)
         assert not _decenter_lines(_encode(optic))
 
+    @pytest.mark.parametrize("value", [1.0000001e-12, 1e-11, 1e-10])
+    def test_offset_just_above_the_threshold_refused(self, value, set_test_backend):
+        optic = _make_lens()
+        optic.surfaces[1].geometry.cs.x = value
+        with pytest.raises(NotImplementedError, match=r"non-zero x"):
+            self._converter(optic).convert()
+
+    @pytest.mark.parametrize("value", [1e-12, -1e-12, 0.0])
+    def test_offset_up_to_the_threshold_not_refused(self, value, set_test_backend):
+        optic = _make_lens()
+        optic.surfaces[1].geometry.cs.y = value
+        self._converter(optic).convert()
+
+    def test_propagation_check_precedes_the_offset_check(self, set_test_backend):
+        from optiland.materials import IdealMaterial
+        from optiland.propagation.homogeneous import HomogeneousPropagation
+
+        class CustomPropagation(HomogeneousPropagation):
+            pass
+
+        optic = _make_lens()
+        material = IdealMaterial(1.5)
+        material.propagation_model = CustomPropagation(material)
+        optic.surfaces[1].material_post = material
+        optic.surfaces[2].geometry.cs.x = 1.0  # also violates the offset check
+        with pytest.raises(NotImplementedError, match="custom propagation"):
+            self._converter(optic).convert()
+
+    def test_object_medium_check_precedes_the_offset_check(self, set_test_backend):
+        from optiland.materials import IdealMaterial
+
+        optic = _make_lens()
+        optic.surfaces[0].material_post = IdealMaterial(1.5)
+        optic.surfaces[2].geometry.cs.x = 1.0
+        with pytest.raises(NotImplementedError, match="object-space medium"):
+            self._converter(optic).convert()
+
+    def test_propagation_check_precedes_the_object_medium_check(self, set_test_backend):
+        from optiland.materials import IdealMaterial
+        from optiland.propagation.homogeneous import HomogeneousPropagation
+
+        class CustomPropagation(HomogeneousPropagation):
+            pass
+
+        optic = _make_lens()
+        optic.surfaces[0].material_post = IdealMaterial(1.5)  # object medium
+        material = IdealMaterial(1.5)
+        material.propagation_model = CustomPropagation(material)
+        optic.surfaces[1].material_post = material  # custom propagation
+        with pytest.raises(NotImplementedError, match="custom propagation"):
+            self._converter(optic).convert()
+
     def test_axial_position_is_not_an_offset(self, set_test_backend):
         optic = Optic()
         optic.surfaces.add(index=0, thickness=float("inf"))
@@ -1703,6 +1755,27 @@ class TestThicknessFromGlobalZ:
         assert all("-0 " not in line + " " for line in lines)
         assert lines[1].split()[2] == "0"
 
+    @pytest.mark.parametrize(
+        "gap, expected",
+        [(1e-7, 1e-7), (1e-9, 1e-9), (2e-12, 2e-12), (5e-13, 0.0), (-5e-13, 0.0)],
+    )
+    def test_spacing_zeroed_only_below_1e_12(self, gap, expected, set_test_backend):
+        optic = _make_lens()
+        optic.surfaces[2].geometry.cs.z = optic.surfaces[1].geometry.cs.z + gap
+        token = _thi_lines(_encode(optic))[1].split()[2]
+        assert float(token) == pytest.approx(expected, rel=1e-6, abs=0.0)
+        if expected == 0.0:
+            assert token == "0"
+
+    def test_zeroing_boundary_is_inclusive_at_1e_12(self, set_test_backend):
+        optic = _make_lens()
+        base = optic.surfaces[1].geometry.cs.z
+        optic.surfaces[2].geometry.cs.z = base + 1e-12
+        # strictly below 1e-12 is zeroed; a spacing of exactly 1e-12 is written
+        assert OpticToCodeVConverter(optic)._vertex_spacings()[1] == 1e-12
+        optic.surfaces[2].geometry.cs.z = base + 1.0000001e-12
+        assert OpticToCodeVConverter(optic)._vertex_spacings()[1] > 1e-12
+
     def test_empty_and_object_only_optics(self, set_test_backend):
         assert OpticToCodeVConverter(Optic()).convert().surfaces == {}
         optic = Optic()
@@ -1747,3 +1820,114 @@ class TestThicknessFromGlobalZ:
                     assert_allclose(written, expected, rtol=1e-6, atol=1e-9)
                     checked += 1
         assert checked >= 20
+
+
+# ---------------------------------------------------------------------------
+# The image surface keeps its radius; a conic or asphere there is refused
+# ---------------------------------------------------------------------------
+
+
+def _lens_with_image(**image) -> Optic:
+    """Object at infinity, one stop surface, and an image surface from ``image``."""
+    optic = Optic()
+    optic.surfaces.add(index=0, thickness=float("inf"))
+    optic.surfaces.add(index=1, radius=50.0, thickness=45.0, is_stop=True)
+    optic.surfaces.add(index=2, **image)
+    optic.set_aperture(aperture_type="EPD", value=10.0)
+    optic.fields.set_type("angle")
+    optic.fields.add(y=0.0)
+    optic.wavelengths.add(value=0.5876, is_primary=True)
+    return optic
+
+
+class TestImageSurface:
+    def test_planar_image_writes_zero_radius(self, set_test_backend):
+        lines = _encode(_lens_with_image())
+        assert [line for line in lines if line.startswith("SI")] == ["SI 0 0"]
+
+    @pytest.mark.parametrize("radius", [-70.0, 35.5])
+    def test_image_radius_written(self, radius, set_test_backend):
+        lines = _encode(_lens_with_image(radius=radius))
+        assert [line for line in lines if line.startswith("SI")] == [f"SI {radius:g} 0"]
+
+    def test_image_radius_does_not_change_other_lines(self, set_test_backend):
+        flat = _encode(_lens_with_image())
+        curved = _encode(_lens_with_image(radius=-70.0))
+        assert [line for line in flat if not line.startswith("SI")] == [
+            line for line in curved if not line.startswith("SI")
+        ]
+
+    @pytest.mark.parametrize(
+        "image, message",
+        [
+            ({"radius": -70.0, "conic": -0.5}, "an image surface conic"),
+            (
+                {"radius": -70.0, "surface_type": "even_asphere"},
+                "an aspheric image surface",
+            ),
+            (
+                {
+                    "radius": -70.0,
+                    "surface_type": "even_asphere",
+                    "coefficients": [1e-5],
+                },
+                "an aspheric image surface",
+            ),
+            (
+                {"surface_type": "biconic", "radius_x": -70.0, "radius_y": -60.0},
+                "image surface geometry 'Biconic'",
+            ),
+        ],
+    )
+    def test_image_geometry_refused_and_file_untouched(
+        self, image, message, tmp_path, set_test_backend
+    ):
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(
+            NotImplementedError,
+            match=rf"^Surface 2: {message} (cannot be exported to CODE V yet)$",
+        ):
+            save_codev_file(_lens_with_image(**image), str(path))
+        assert path.read_bytes() == b"previous design"
+
+    def test_nan_image_conic_refused(self, set_test_backend):
+        with pytest.raises(NotImplementedError, match="image surface conic"):
+            _encode(_lens_with_image(radius=-70.0, conic=float("nan")))
+
+    @pytest.mark.parametrize("conic", [0.0, 1e-17, -1e-16, 1e-16])
+    def test_image_conic_up_to_the_tolerance_not_refused(self, conic, set_test_backend):
+        lines = _encode(_lens_with_image(radius=-70.0, conic=conic))
+        assert [line for line in lines if line.startswith("SI")] == ["SI -70 0"]
+
+    @pytest.mark.parametrize("conic", [1e-15, -1e-15, 1e-9, 1e-3])
+    def test_image_conic_above_the_tolerance_refused(self, conic, set_test_backend):
+        with pytest.raises(NotImplementedError, match="image surface conic"):
+            _encode(_lens_with_image(radius=-70.0, conic=conic))
+
+    def test_nonfinite_image_radius_raises(self, set_test_backend):
+        with pytest.raises(ValueError, match="Surface 2: non-finite radius"):
+            _encode(_lens_with_image(radius=float("nan")))
+
+    def test_object_only_optic_keeps_a_plane_image(self, set_test_backend):
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=5.0)
+        model = OpticToCodeVConverter(optic).convert()
+        assert model.surfaces[1]["radius"] == 0.0
+
+    @pytest.mark.parametrize(
+        "name, expected",
+        [
+            ("HubbleTelescope", "SI -635.38227 0"),
+            ("NavarroWideAngleEye", "SI -12 0"),
+        ],
+    )
+    def test_sample_image_radii(self, name, expected, set_test_backend):
+        import warnings
+
+        from optiland import samples
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            lines = _encode(getattr(samples, name)())
+        assert [line for line in lines if line.startswith("SI")] == [expected]
