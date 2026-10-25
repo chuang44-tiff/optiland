@@ -88,6 +88,25 @@ def _check_finite(model: CodeVDataModel) -> None:
             raise ValueError(f"{where}: non-finite aperture r_max ({float(r_max)!r})")
 
 
+def wavelength_write_order(wl_data: dict[str, Any]) -> list[int]:
+    """Return the order in which the wavelengths are written to the file.
+
+    CODE V sorts ``WL`` into descending order and then applies ``REF`` and
+    ``WTW`` by position in the sorted list, so the writer sorts first and
+    permutes ``WTW`` and ``REF`` the same way. The sort is stable, so equal
+    wavelengths keep their relative order.
+
+    Args:
+        wl_data: ``CodeVDataModel.wavelengths``; ``"data"`` is in um.
+
+    Returns:
+        Indices into ``wl_data["data"]``, longest wavelength first. The model
+        itself is not reordered.
+    """
+    data = wl_data.get("data", [])
+    return sorted(range(len(data)), key=lambda i: -data[i])
+
+
 def _fmt_list(values: list[float]) -> str:
     """Format a list of floats separated by spaces.
 
@@ -153,18 +172,23 @@ class CodeVFileEncoder:
         data = wl_data.get("data", [])
         if not data:
             return
-        # Convert µm -> nm
-        nm_values = [v * 1000.0 for v in data]
-        lines.append("WL " + _fmt_list(nm_values))
+        order = wavelength_write_order(wl_data)
+        # Convert um -> nm
+        lines.append("WL " + _fmt_list([data[i] * 1000.0 for i in order]))
 
         weights = wl_data.get("weights")
         if weights:
-            lines.append("WTW " + _fmt_list(weights))
+            if len(weights) != len(data):
+                raise ValueError(
+                    f"header: {len(weights)} wavelength weights for "
+                    f"{len(data)} wavelengths"
+                )
+            lines.append("WTW " + _fmt_list([weights[i] for i in order]))
         else:
             lines.append("WTW " + " ".join(["1"] * len(data)))
 
         primary_index = wl_data.get("primary_index", 0)
-        lines.append(f"REF {primary_index + 1}")
+        lines.append(f"REF {order.index(primary_index) + 1}")
 
     def _encode_fields(self, lines: list[str]) -> None:
         fields = self._model.fields

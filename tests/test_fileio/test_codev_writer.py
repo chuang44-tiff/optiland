@@ -959,3 +959,94 @@ class TestWavelengthWeightsInModel:
     def test_zero_weight_in_model(self, set_test_backend):
         model = OpticToCodeVConverter(self._optic((1.0, 0.0, 1.0))).convert()
         assert model.wavelengths["weights"] == [1.0, 0.0, 1.0]
+
+
+# ---------------------------------------------------------------------------
+# Wavelength order: CODE V sorts WL descending, then applies REF/WTW by position
+# ---------------------------------------------------------------------------
+
+
+def _cmd(lines: list[str], name: str) -> list[float]:
+    """Numbers after the single ``name`` command in the emitted lines."""
+    found = [line.split()[1:] for line in lines if line.split()[:1] == [name]]
+    assert len(found) == 1, name
+    return [float(tok) for tok in found[0]]
+
+
+class TestWavelengthOrder:
+    @staticmethod
+    def _optic(values, primary, weights=None) -> Optic:
+        optic = _make_lens()
+        optic.wavelengths.wavelengths.clear()
+        for i, value in enumerate(values):
+            weight = 1.0 if weights is None else weights[i]
+            optic.wavelengths.add(value=value, is_primary=i == primary, weight=weight)
+        return optic
+
+    def test_wl_written_descending(self, set_test_backend):
+        lines = _encode(_make_singlet())
+        assert lines.count("WL 656.3 587.6 486.1") == 1
+        assert "REF 2" in lines
+
+    @pytest.mark.parametrize(
+        "primary", [0, 1, 2], ids=["shortest", "middle", "longest"]
+    )
+    def test_ref_points_at_primary(self, primary, set_test_backend):
+        values = [0.4861, 0.5876, 0.6563]
+        lines = _encode(self._optic(values, primary))
+        ref = int(_cmd(lines, "REF")[0])
+        assert_allclose(_cmd(lines, "WL")[ref - 1], values[primary] * 1000.0)
+        # unsorted input must give the same answer
+        shuffled = [values[2], values[0], values[1]]
+        lines = _encode(self._optic(shuffled, shuffled.index(values[primary])))
+        ref = int(_cmd(lines, "REF")[0])
+        assert_allclose(_cmd(lines, "WL")[ref - 1], values[primary] * 1000.0)
+
+    def test_wtw_permuted(self, set_test_backend):
+        # weights: 587.6 -> 0.5, 486.1 -> 2, 656.3 -> 1
+        optic = self._optic([0.5876, 0.4861, 0.6563], 0, weights=[0.5, 2.0, 1.0])
+        lines = _encode(optic)
+        assert _cmd(lines, "WL") == [656.3, 587.6, 486.1]
+        assert _cmd(lines, "WTW") == [1.0, 0.5, 2.0]
+        assert _cmd(lines, "REF") == [2.0]
+
+    def test_equal_wavelengths_ref_by_index(self, set_test_backend):
+        optic = self._optic([0.55, 0.55, 0.65], 1, weights=[1.0, 2.0, 3.0])
+        lines = _encode(optic)
+        assert _cmd(lines, "WL") == [650.0, 550.0, 550.0]
+        assert _cmd(lines, "WTW") == [3.0, 1.0, 2.0]
+        assert _cmd(lines, "REF") == [3.0]
+
+    def test_weight_length_mismatch_raises(self, set_test_backend):
+        model = OpticToCodeVConverter(_make_singlet()).convert()
+        model.wavelengths["weights"] = [1.0, 1.0]
+        with pytest.raises(ValueError, match="wavelength weights"):
+            CodeVFileEncoder(model).encode()
+
+    def test_model_not_mutated_by_encode(self, set_test_backend):
+        import copy
+
+        model = OpticToCodeVConverter(_make_singlet()).convert()
+        before = copy.deepcopy(model.wavelengths)
+        CodeVFileEncoder(model).encode()
+        assert model.wavelengths == before
+        assert model.wavelengths["data"][0] == 0.5876
+        assert model.wavelengths["primary_index"] == 0
+
+    def test_write_order_helper(self):
+        from optiland.fileio.codev.writer.encoder import wavelength_write_order
+
+        assert wavelength_write_order({"data": [0.5, 0.7, 0.5, 0.6]}) == [1, 3, 0, 2]
+        assert wavelength_write_order({"data": []}) == []
+        assert wavelength_write_order({}) == []
+
+    def test_cooke_triplet_regression(self, set_test_backend):
+        import warnings
+
+        from optiland.samples.objectives import CookeTriplet
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            lines = _encode(CookeTriplet())
+        assert "WL 650 550 480" in lines
+        assert "REF 2" in lines
