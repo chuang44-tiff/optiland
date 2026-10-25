@@ -2344,3 +2344,51 @@ class TestStopSurface:
         optic.surfaces.add(index=0, thickness=1.0)
         optic.surfaces.add(index=1)
         assert _sto_surfaces(_encode(optic)) == []
+
+
+# ---------------------------------------------------------------------------
+# imageFNO at a finite object is written as a fixed EPD (CODE V reads FNO as
+# the working F-number there)
+# ---------------------------------------------------------------------------
+
+
+class TestImageFnoFiniteObject:
+    @staticmethod
+    def _fno_lens(object_thickness: float) -> Optic:
+        optic = _make_lens(object_thickness=object_thickness)
+        optic.set_aperture(aperture_type="imageFNO", value=4.0)
+        return optic
+
+    def test_finite_object_writes_epd_with_warning(self, set_test_backend):
+        import optiland.backend as be
+
+        optic = self._fno_lens(300.0)
+        with pytest.warns(UserWarning, match=r"imageFNO .* finite distance .* EPD"):
+            lines = _encode(optic)
+        epd = float(be.to_numpy(optic.paraxial.EPD()))
+        epd_lines = [line for line in lines if line.startswith("EPD ")]
+        assert len(epd_lines) == 1
+        assert_allclose(float(epd_lines[0].split()[1]), epd, rtol=1e-12)
+        assert not any(line.startswith("FNO") for line in lines)
+
+    def test_finite_object_epd_has_full_precision(self, set_test_backend):
+        import optiland.backend as be
+
+        optic = self._fno_lens(300.0)
+        with pytest.warns(UserWarning, match="imageFNO"):
+            model = OpticToCodeVConverter(optic).convert()
+        assert model.aperture == {"EPD": float(be.to_numpy(optic.paraxial.EPD()))}
+
+    def test_infinite_object_keeps_fno(self, set_test_backend, recwarn):
+        lines = _encode(self._fno_lens(float("inf")))
+        assert "FNO 4" in lines
+        assert not any(line.startswith("EPD") for line in lines)
+        assert not [w for w in recwarn if "imageFNO" in str(w.message)]
+
+    def test_object_at_codev_infinity_keeps_fno(self, set_test_backend):
+        assert "FNO 4" in _encode(self._fno_lens(1e10))
+
+    def test_epd_aperture_at_finite_object_is_silent(self, set_test_backend, recwarn):
+        lines = _encode(_make_lens(object_thickness=300.0))
+        assert "EPD 10" in lines
+        assert not [w for w in recwarn if "imageFNO" in str(w.message)]

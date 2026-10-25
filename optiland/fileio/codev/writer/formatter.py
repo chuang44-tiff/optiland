@@ -228,6 +228,18 @@ class OpticToCodeVConverter:
                 stacklevel=3,
             )
             return
+        if ap.ap_type == "imageFNO" and self._finite_object():
+            # CODE V reads FNO as the working F-number at a finite object.
+            epd = _scalar(self._optic.paraxial.EPD())
+            model.aperture["EPD"] = epd
+            warnings.warn(
+                f"Aperture imageFNO ({float(ap.value):.8g}) with an object at a "
+                f"finite distance is exported as a fixed EPD of {epd:.8g}, because "
+                "CODE V reads FNO as the working F-number there.",
+                UserWarning,
+                stacklevel=3,
+            )
+            return
         # Map Optiland aperture types to CODE V keys
         mapping = {
             "EPD": "EPD",
@@ -243,6 +255,11 @@ class OpticToCodeVConverter:
             )
             return
         model.aperture[cv_key] = float(ap.value)
+
+    def _finite_object(self) -> bool:
+        """Return True if the object is closer than CODE V's infinity (1e10)."""
+        spacings = self._vertex_spacings()
+        return bool(spacings) and spacings[0] < _INFINITE_OBJECT_DISTANCE
 
     # ------------------------------------------------------------------
     # Fields
