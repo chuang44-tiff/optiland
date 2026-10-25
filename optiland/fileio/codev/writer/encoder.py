@@ -35,20 +35,42 @@ _AP_KEY_TO_CMD: dict[str, str] = {
 
 
 def _fmt(value: float) -> str:
-    """Format a float compactly without unnecessary trailing zeros.
+    """Format a float compactly, without losing any digit.
+
+    The shortest ``%g`` form of at least 8 significant digits that reads back
+    as exactly ``value`` is written (at most 17), so ``5.0`` is ``5``, ``0.1``
+    is ``0.1``, ``1e10`` is ``1e+10`` and ``4910.01016`` keeps all its digits.
+    A zero, including ``-0.0``, is written ``0``.
 
     Args:
         value: The float to format.
 
     Returns:
-        A compact string representation.
+        A compact string representation that round-trips through ``float``.
 
     Raises:
         ValueError: If ``value`` is not finite (CODE V has no ``inf``/``nan``).
     """
     if not math.isfinite(value):
         raise ValueError(f"Cannot write non-finite value ({value!r}) to a CODE V file")
-    return f"{value:.8g}"
+    value = float(value)
+    if value == 0.0:
+        return "0"
+    for digits in range(8, 17):
+        text = f"{value:.{digits}g}"
+        if float(text) == value:
+            return text
+    return f"{value:.17g}"
+
+
+def _um_to_nm(wavelength: float) -> float:
+    """Convert a wavelength from micrometres to nanometres.
+
+    The product is rounded to 9 decimals of a nanometre so that binary
+    arithmetic noise (``0.4861 * 1000`` is ``486.09999999999997``) does not
+    reach the file now that numbers are written at full precision.
+    """
+    return round(float(wavelength) * 1000.0, 9)
 
 
 def _check_numbers(where: str, mapping: dict[str, Any]) -> None:
@@ -190,7 +212,7 @@ class CodeVFileEncoder:
             return
         order = wavelength_write_order(wl_data)
         # Convert um -> nm
-        lines.append("WL " + _fmt_list([data[i] * 1000.0 for i in order]))
+        lines.append("WL " + _fmt_list([_um_to_nm(data[i]) for i in order]))
 
         weights = wl_data.get("weights")
         if weights:
@@ -234,7 +256,9 @@ class CodeVFileEncoder:
         wl_data = self._model.wavelengths
         order = wavelength_write_order(wl_data)
         lines.append("PRV")
-        lines.append("  PWL " + _fmt_list([wl_data["data"][i] * 1000.0 for i in order]))
+        lines.append(
+            "  PWL " + _fmt_list([_um_to_nm(wl_data["data"][i]) for i in order])
+        )
         for name, indices in glasses.items():
             lines.append(f"  '{name}' " + " ".join(f"{n:.10g}" for n in indices))
         lines.append("END")
