@@ -43,9 +43,11 @@ def save_codev_file(optic: Optic, filepath: str) -> None:
             ``nan``; an infinite object distance and an infinite ``r_max`` are
             allowed), the object thickness is ``-inf``, a surface aperture has
             an invalid radius (``r_max <= r_min``, negative or ``nan``), the
-            wavelength weights do not match the wavelengths, or a material
-            needing a private glass has no positive index at one of the system
-            wavelengths (or the system has no wavelengths).
+            wavelength weights do not match the wavelengths, the optic has more
+            than 21 wavelengths or more than 25 fields (the most CODE V
+            loads), or a material needing a private glass has no positive
+            index at one of the system wavelengths (or the system has no
+            wavelengths).
 
     Warns:
         UserWarning: For a material with no verified CODE V catalog name
