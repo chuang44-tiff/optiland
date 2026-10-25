@@ -2095,3 +2095,34 @@ class TestFieldDefinitions:
         model.fields = {"type": "mystery", "x": [0.0], "y": [1.0]}
         with pytest.raises(ValueError, match="unknown field type 'mystery'"):
             CodeVFileEncoder(model).encode()
+
+
+# ---------------------------------------------------------------------------
+# Field vignetting (B10)
+# ---------------------------------------------------------------------------
+
+
+class TestVignettingWarning:
+    @pytest.mark.parametrize("axis", ["vx", "vy"])
+    def test_nonzero_vignetting_warns_and_writes_no_vu_lines(
+        self, axis, set_test_backend
+    ):
+        optic = _make_lens()
+        optic.fields.add(y=5.0, **{axis: 0.2})
+        with pytest.warns(UserWarning, match="vignetting factors"):
+            lines = _encode(optic)
+        assert not any(line.startswith(("VU", "VL")) for line in lines)
+
+    @pytest.mark.parametrize("axis", ["vx", "vy"])
+    def test_nan_vignetting_warns(self, axis, set_test_backend):
+        optic = _make_lens()
+        optic.fields.add(y=5.0, **{axis: float("nan")})
+        with pytest.warns(UserWarning, match="vignetting factors"):
+            _encode(optic)
+
+    def test_no_vignetting_no_warning(self, set_test_backend):
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            _encode(_make_lens())
