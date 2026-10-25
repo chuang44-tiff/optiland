@@ -2137,7 +2137,9 @@ class TestFloatByStopAperture:
         optic = CookeTriplet()
         optic.set_aperture(aperture_type="float_by_stop_size", value=8.0)
         expected = float(be.to_numpy(be.atleast_1d(optic.paraxial.EPD())).ravel()[0])
-        with pytest.warns(UserWarning, match="float_by_stop_size") as record:
+        with pytest.warns(
+            UserWarning, match=r"Aperture float_by_stop_size \(stop diameter"
+        ) as record:
             model = OpticToCodeVConverter(optic).convert()
         assert any("fixed EPD" in str(w.message) for w in record)
         assert isinstance(model.aperture["EPD"], float)
