@@ -635,3 +635,161 @@ class TestNonFinite:
             _fmt(float("inf"))
         with pytest.raises(ValueError, match="non-finite"):
             _fmt_list([1.0, float("nan")])
+
+
+# ---------------------------------------------------------------------------
+# CODE V glass names
+# ---------------------------------------------------------------------------
+
+
+def _surface_lines(lines: list[str]) -> list[str]:
+    return [line for line in lines if line.startswith("S ")]
+
+
+def _glass_token(line: str) -> str | None:
+    """Fourth field of an ``S R T GLASS`` line, or None for air."""
+    fields = line.split()
+    return fields[3] if len(fields) > 3 else None
+
+
+class TestGlassNames:
+    @staticmethod
+    def _lines_with(material) -> list[str]:
+        return _encode(_make_conic_sphere(material=material))
+
+    @pytest.mark.parametrize(
+        "args, expected",
+        [
+            (("N-BK7", "schott"), "NBK7_SCHOTT"),
+            (("N-SF11",), "NSF11_SCHOTT"),
+            (("BK7",), "NBK7_SCHOTT"),
+            (("SF5", "schott"), "NSF5_SCHOTT"),
+            (("LAC9", "hoya"), "LAC9_HOYA"),
+            (("S-BSL7", "ohara"), "SBSL7_OHARA"),
+            (("H-K9L", "cdgm"), "HK9L_CDGM"),
+            (("K-BK7", "sumita"), "KBK7_SUMITA"),
+        ],
+    )
+    def test_name_from_resolved_file(self, args, expected, set_test_backend):
+        from optiland.materials import Material
+
+        lines = self._lines_with(Material(*args))
+        assert _glass_token(_surface_lines(lines)[0]) == expected
+
+    @pytest.mark.parametrize(
+        "args",
+        [("SK16", "hikari"), ("LITHOTEC-CAF2", "schott"), ("S-APL", "ohara")],
+    )
+    def test_unnamed_materials_use_index_and_warn(self, args, set_test_backend):
+        from optiland.fileio.codev.writer.glass_names import codev_glass_name
+        from optiland.materials import Material
+
+        mat = Material(*args)
+        assert codev_glass_name(mat) is None
+        with pytest.warns(UserWarning, match="fictitious glass"):
+            lines = self._lines_with(mat)
+        token = _glass_token(_surface_lines(lines)[0])
+        assert ":" in token
+        assert "HIKARI" not in "\n".join(lines).upper()
+
+    def test_catalog_air_not_named(self, set_test_backend):
+        from optiland.materials import Material
+
+        with pytest.warns(UserWarning, match="fictitious glass"):
+            lines = self._lines_with(Material("air"))
+        text = "\n".join(lines).upper()
+        assert "AIR_" not in text
+        assert "CIDDOR" not in text
+
+    def test_filename_mapping_rules(self):
+        from optiland.fileio.codev.writer.glass_names import (
+            NOT_IN_CODEV,
+            codev_name_for_filename,
+        )
+
+        assert codev_name_for_filename("glass/schott/N-BK7.yml") == ("NBK7", "SCHOTT")
+        assert codev_name_for_filename(r"glass\schott\N-BK7.yml") == (
+            "NBK7",
+            "SCHOTT",
+        )
+        # sub-folders, other catalogs and non-glass folders are never named
+        assert codev_name_for_filename("glass/schott/misc/ZERODUR.yml") is None
+        assert codev_name_for_filename("glass/hikari/SK16.yml") is None
+        assert codev_name_for_filename("other/mixed gases/air/Ciddor.yml") is None
+        assert codev_name_for_filename("main/SiO2/Malitson.yml") is None
+        assert len(NOT_IN_CODEV) == 10
+        for catalog, stem in NOT_IN_CODEV:
+            assert codev_name_for_filename(f"glass/{catalog}/{stem}.yml") is None
+
+    def test_non_material_classes_unnamed(self):
+        from optiland.fileio.codev.writer.glass_names import codev_glass_name
+        from optiland.materials import AbbeMaterial, IdealMaterial
+
+        assert codev_glass_name(IdealMaterial(1.5)) is None
+        assert codev_glass_name(AbbeMaterial(1.5, 60.0, model="buchdahl")) is None
+        assert codev_glass_name("N-BK7") is None
+        assert codev_glass_name(None) is None
+
+    def test_name_charset_whole_db(self):
+        import re
+
+        from optiland.fileio.codev.writer.glass_names import (
+            CODEV_CATALOGS,
+            codev_name_for_filename,
+        )
+        from optiland.materials import Material
+
+        named = 0
+        for filename in Material._load_dataframe()["filename"]:
+            result = codev_name_for_filename(filename)
+            if result is None:
+                continue
+            named += 1
+            assert re.fullmatch(r"[A-Z0-9]+", result[0]), filename
+            assert result[1] in CODEV_CATALOGS.values()
+        assert named > 100
+
+    @pytest.mark.parametrize(
+        "sample",
+        [
+            "CookeTriplet",
+            "DoubleGauss",
+            "EyepieceErfle",
+            "ObjectiveUS008879901",
+            "HubbleTelescope",
+        ],
+    )
+    def test_samples_have_no_unsupported_tokens(
+        self, sample, tmp_path, set_test_backend
+    ):
+        import re
+        import warnings
+
+        from optiland import samples
+
+        cls = next(
+            getattr(module, sample)
+            for module in (
+                samples.objectives,
+                samples.eyepieces,
+                samples.telescopes,
+            )
+            if hasattr(module, sample)
+        )
+        path = tmp_path / f"{sample}.seq"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            save_codev_file(cls(), str(path))
+        text = path.read_text(encoding="utf-8")
+        lowered = text.lower()
+        assert "inf" not in lowered
+        assert "nan" not in lowered
+        assert "mfl" not in lowered
+        for line in _surface_lines(text.splitlines()):
+            token = _glass_token(line)
+            if token is None or token == "REFL":
+                continue
+            assert re.fullmatch(
+                r"[A-Z0-9]+_(SCHOTT|OHARA|HOYA|CDGM|SUMITA)|\d+\.\d+:\d+\.\d+", token
+            ), line
+            assert "-" not in token
