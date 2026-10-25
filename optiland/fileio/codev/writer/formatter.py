@@ -160,14 +160,23 @@ class OpticToCodeVConverter:
         ap = self._optic.aperture
         if ap is None:
             return
+        if ap.ap_type == "float_by_stop_size":
+            # The stop-size constraint has no CODE V form: write the EPD it gives.
+            epd = _scalar(self._optic.paraxial.EPD())
+            model.aperture["EPD"] = epd
+            warnings.warn(
+                f"Aperture float_by_stop_size (stop diameter {float(ap.value):.8g}, "
+                f"surface {self._optic.surfaces.stop_index}) is exported as a "
+                f"fixed EPD of {epd:.8g}; the stop-size constraint is not kept.",
+                UserWarning,
+                stacklevel=3,
+            )
+            return
         # Map Optiland aperture types to CODE V keys
         mapping = {
             "EPD": "EPD",
             "imageFNO": "FNO",
-            "paraxialImageFNO": "FNO",
             "objectNA": "NAO",
-            "imageNA": "NA",
-            "float_by_stop_size": "EPD",
         }
         cv_key = mapping.get(ap.ap_type)
         if cv_key is None:

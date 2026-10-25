@@ -2126,3 +2126,41 @@ class TestVignettingWarning:
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             _encode(_make_lens())
+
+
+# ---------------------------------------------------------------------------
+# float_by_stop_size aperture (B5)
+# ---------------------------------------------------------------------------
+
+
+class TestFloatByStopAperture:
+    def test_written_as_fixed_epd_with_warning(self, set_test_backend):
+        import warnings
+
+        import optiland.backend as be
+        from optiland.samples.objectives import CookeTriplet
+
+        optic = CookeTriplet()
+        optic.set_aperture(aperture_type="float_by_stop_size", value=8.0)
+        expected = float(be.to_numpy(be.atleast_1d(optic.paraxial.EPD())).ravel()[0])
+        with pytest.warns(
+            UserWarning, match=r"Aperture float_by_stop_size \(stop diameter"
+        ) as record:
+            model = OpticToCodeVConverter(optic).convert()
+        assert any("fixed EPD" in str(w.message) for w in record)
+        assert isinstance(model.aperture["EPD"], float)
+        assert_allclose(model.aperture["EPD"], expected)
+        assert abs(model.aperture["EPD"] - 8.0) > 0.1
+        assert list(model.aperture) == ["EPD"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            lines = CodeVFileEncoder(model).encode()
+        assert f"EPD {model.aperture['EPD']:.8g}" in lines
+
+    def test_epd_aperture_no_warning(self, set_test_backend):
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            model = OpticToCodeVConverter(_make_lens()).convert()
+        assert_allclose(model.aperture["EPD"], 10.0)
