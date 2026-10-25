@@ -752,6 +752,15 @@ class TestGlassNames:
         assert codev_name_for_filename("glass/hikari/SK16.yml") is None
         assert codev_name_for_filename("other/mixed gases/air/Ciddor.yml") is None
         assert codev_name_for_filename("main/SiO2/Malitson.yml") is None
+        # path-shape checks: each must go unnamed on its own
+        assert codev_name_for_filename("glass/schott/N-BK7.txt") is None
+        assert codev_name_for_filename("glass/schott/N-BK7") is None
+        assert codev_name_for_filename("other/schott/N-BK7.yml") is None
+        assert codev_name_for_filename("schott/misc/N-BK7.yml") is None
+        assert codev_name_for_filename("glass/schott/misc/N-BK7.yml") is None
+        assert codev_name_for_filename("glass/schott.yml") is None
+        # the denylist is matched on the upper-cased stem
+        assert codev_name_for_filename("glass/schott/sf5.yml") is None
         assert len(NOT_IN_CODEV) == 10
         for catalog, stem in NOT_IN_CODEV:
             assert codev_name_for_filename(f"glass/{catalog}/{stem}.yml") is None
