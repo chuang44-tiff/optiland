@@ -2155,7 +2155,9 @@ class TestFloatByStopAperture:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             lines = CodeVFileEncoder(model).encode()
-        assert f"EPD {model.aperture['EPD']:.8g}" in lines
+        epd_lines = [line for line in lines if line.startswith("EPD ")]
+        assert len(epd_lines) == 1
+        assert float(epd_lines[0].split()[1]) == model.aperture["EPD"]
 
     def test_epd_aperture_no_warning(self, set_test_backend):
         import warnings
@@ -2164,3 +2166,61 @@ class TestFloatByStopAperture:
             warnings.simplefilter("error")
             model = OpticToCodeVConverter(_make_lens()).convert()
         assert_allclose(model.aperture["EPD"], 10.0)
+
+
+# ---------------------------------------------------------------------------
+# Full-precision numbers (P1)
+# ---------------------------------------------------------------------------
+
+
+class TestFullPrecisionNumbers:
+    def test_hubble_lines_keep_every_digit(self, set_test_backend):
+        import warnings
+
+        from optiland import samples
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            lines = _encode(samples.HubbleTelescope())
+        s_lines = [line for line in lines if line.startswith("S ")]
+        for token in ("-11040.02286", "4910.01016", "6365.20955", "-1349.31166"):
+            assert any(token in line.split() for line in s_lines), token
+
+    def test_long_float_round_trips_exactly(self):
+        from optiland.fileio.codev.writer.encoder import _fmt
+
+        value = 50.123456789012345
+        assert float(_fmt(value)) == value
+
+    @pytest.mark.parametrize("value", [0.0, -0.0])
+    def test_zero_is_written_without_sign(self, value):
+        from optiland.fileio.codev.writer.encoder import _fmt
+
+        assert _fmt(value) == "0"
+
+    @pytest.mark.parametrize(
+        "value, text",
+        [(5.0, "5"), (0.1, "0.1"), (1e10, "1e+10"), (-12.0, "-12")],
+    )
+    def test_short_values_stay_short(self, value, text):
+        from optiland.fileio.codev.writer.encoder import _fmt
+
+        assert _fmt(value) == text
+
+    @pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+    def test_non_finite_still_refused(self, value):
+        from optiland.fileio.codev.writer.encoder import _fmt
+
+        with pytest.raises(ValueError, match="non-finite"):
+            _fmt(value)
+
+    def test_wavelengths_carry_no_binary_noise(self, set_test_backend):
+        import warnings
+
+        from optiland.materials import IdealMaterial
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            lines = _encode(_lens_with_materials(IdealMaterial(1.5)))
+        wl_lines = [line for line in lines if line.startswith("WL ")]
+        assert wl_lines == ["WL 656.3 587.6 486.1"]
