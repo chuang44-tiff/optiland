@@ -2634,3 +2634,51 @@ class TestObjectSurfaceShape:
     def test_plane_object_exported(self, kwargs, set_test_backend):
         lines = _encode(self._lens_with_object(**kwargs))
         assert next(line for line in lines if line.startswith("SO ")) == "SO 0 100"
+
+
+# ---------------------------------------------------------------------------
+# Wavelength validity: positive values and Optiland's own primary
+# ---------------------------------------------------------------------------
+
+
+class TestWavelengthValidity:
+    @pytest.mark.parametrize("value", [0.0, -0.55])
+    def test_non_positive_wavelength_refused(self, value, tmp_path, set_test_backend):
+        optic = _make_lens()
+        optic.wavelengths.add(value=value)
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(ValueError, match="wavelength 2 is not positive"):
+            save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
+    def test_no_primary_wavelength_refused(self, tmp_path, set_test_backend):
+        optic = _make_lens()
+        optic.wavelengths[0].is_primary = False
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(ValueError, match="no primary wavelength"):
+            save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
+    def test_several_flagged_primaries_use_optilands_primary(self, set_test_backend):
+        optic = _make_lens()
+        optic.wavelengths.add(value=0.4861)
+        optic.wavelengths[1].is_primary = True  # both flagged
+        assert optic.wavelengths.primary_index == 0
+        lines = _encode(optic)
+        wl = next(line for line in lines if line.startswith("WL ")).split()[1:]
+        ref = int(next(line for line in lines if line.startswith("REF ")).split()[1])
+        assert_allclose(
+            float(wl[ref - 1]), optic.wavelengths.primary_wavelength.value * 1000.0
+        )
+        assert OpticToCodeVConverter(optic).convert().wavelengths["primary_index"] == 0
+
+    def test_single_primary_unchanged(self, set_test_backend):
+        optic = _make_lens()
+        optic.wavelengths.add(value=0.4861)
+        optic.wavelengths.add(value=0.6563, is_primary=True)
+        lines = _encode(optic)
+        assert "WL 656.3 587.6 486.1" in lines
+        ref = int(next(line for line in lines if line.startswith("REF ")).split()[1])
+        assert ref == 1
