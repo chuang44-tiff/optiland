@@ -2107,6 +2107,13 @@ class TestVignettingWarning:
             lines = _encode(optic)
         assert not any(line.startswith(("VU", "VL")) for line in lines)
 
+    @pytest.mark.parametrize("axis", ["vx", "vy"])
+    def test_nan_vignetting_warns(self, axis, set_test_backend):
+        optic = _make_lens()
+        optic.fields.add(y=5.0, **{axis: float("nan")})
+        with pytest.warns(UserWarning, match="vignetting factors"):
+            _encode(optic)
+
     def test_no_vignetting_no_warning(self, set_test_backend):
         import warnings
 
