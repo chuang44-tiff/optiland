@@ -2224,3 +2224,43 @@ class TestFullPrecisionNumbers:
             lines = _encode(_lens_with_materials(IdealMaterial(1.5)))
         wl_lines = [line for line in lines if line.startswith("WL ")]
         assert wl_lines == ["WL 656.3 587.6 486.1"]
+
+
+# ---------------------------------------------------------------------------
+# CODE V count limits (21 wavelengths, 25 fields; CODE V 2025.03)
+# ---------------------------------------------------------------------------
+
+
+def _lens_with_counts(n_wavelengths: int, n_fields: int) -> Optic:
+    optic = _make_lens()
+    optic.wavelengths.wavelengths.clear()
+    for i in range(n_wavelengths):
+        optic.wavelengths.add(value=0.5 + 0.01 * i, is_primary=i == 0)
+    optic.fields.fields.clear()
+    for i in range(n_fields):
+        optic.fields.add(y=float(i))
+    return optic
+
+
+class TestCountLimits:
+    def test_limits_export(self, set_test_backend):
+        lines = _encode(_lens_with_counts(21, 25))
+        wl = next(line for line in lines if line.startswith("WL "))
+        yan = next(line for line in lines if line.startswith("YAN "))
+        assert len(wl.split()) - 1 == 21
+        assert len(yan.split()) - 1 == 25
+
+    @pytest.mark.parametrize(
+        ("counts", "message"),
+        [
+            ((22, 1), "CODE V supports at most 21 wavelengths; this optic has 22"),
+            ((1, 26), "CODE V supports at most 25 fields; this optic has 26"),
+        ],
+    )
+    def test_over_limit_refused(self, counts, message, tmp_path, set_test_backend):
+        optic = _lens_with_counts(*counts)
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(ValueError, match=message):
+            save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
