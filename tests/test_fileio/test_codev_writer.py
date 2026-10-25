@@ -628,6 +628,28 @@ class TestNonFinite:
         with pytest.raises(ValueError, match="non-finite"):
             _encode(_lens_with_aperture(RadialAperture(r_max=float("nan"))))
 
+    @pytest.mark.parametrize("case", ["ideal_nan", "hikari_30um"])
+    def test_nonfinite_glass_index_raises_and_leaves_file(
+        self, case, tmp_path, set_test_backend
+    ):
+        import warnings
+
+        from optiland.materials import IdealMaterial, Material
+
+        if case == "ideal_nan":
+            optic = _make_conic_sphere(material=IdealMaterial(float("nan")))
+        else:
+            optic = _make_conic_sphere(material=Material("SK16", "hikari"))
+            optic.wavelengths.wavelengths.clear()
+            optic.wavelengths.add(value=30.0, is_primary=True)
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(ValueError, match=r"Surface 1: non-finite (nd|vd)"):
+                save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
     def test_fmt_rejects_nonfinite(self):
         from optiland.fileio.codev.writer.encoder import _fmt, _fmt_list
 

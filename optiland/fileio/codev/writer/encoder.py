@@ -55,7 +55,7 @@ def _check_numbers(where: str, mapping: dict[str, Any]) -> None:
     """Raise ``ValueError`` naming ``where`` and the key of a non-finite number.
 
     Lists and tuples of numbers are checked element-wise; other values
-    (strings, flags, aperture objects, glass dicts) are ignored.
+    (strings, flags, aperture objects) are ignored.
     """
     for key, value in mapping.items():
         items = value if isinstance(value, list | tuple) else [value]
@@ -79,6 +79,9 @@ def _check_finite(model: CodeVDataModel) -> None:
     for idx, raw in model.surfaces.items():
         where = "Object" if raw.get("type") == "object" else f"Surface {idx}"
         _check_numbers(where, raw)
+        glass = raw.get("glass")
+        if isinstance(glass, dict):
+            _check_numbers(where, glass)
 
 
 def _fmt_list(values: list[float]) -> str:
