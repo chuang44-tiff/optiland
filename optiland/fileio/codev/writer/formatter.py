@@ -364,8 +364,8 @@ class OpticToCodeVConverter:
             The private glass name, ``OPT1``, ``OPT2``, ...
 
         Raises:
-            ValueError: If the system has no wavelengths or the material has no
-                index at one of them.
+            ValueError: If the system has no wavelengths, the material has no
+                index at one of them or the index is not positive.
         """
         model = self._private_model
         wl_data = model.wavelengths
@@ -388,6 +388,12 @@ class OpticToCodeVConverter:
                     f"Surface {surf_idx}: material '{label}' has no index at "
                     f"{wavelength} um; cannot export ({exc})"
                 ) from None
+            if n <= 0:  # NaN and inf are refused by the encoder
+                raise ValueError(
+                    f"Surface {surf_idx}: non-physical index ({n!r}) of private "
+                    f"glass 'OPT{len(self._private) + 1}' at "
+                    f"{wavelength * 1000.0:.8g} nm"
+                )
             indices.append(float(f"{n:.10g}"))
             k_max = max(k_max, k)
 

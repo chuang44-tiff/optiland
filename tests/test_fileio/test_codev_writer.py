@@ -1287,6 +1287,38 @@ class TestPrivateGlass:
         assert second.private_glasses == {"OPT1": [1.5, 1.5, 1.5]}
         assert second.private_glasses is not first.private_glasses
 
+    @pytest.mark.parametrize("bad_n", [0.0, -1.5])
+    @pytest.mark.parametrize("bad_wl", [0.6563, 0.4861], ids=["first", "last"])
+    def test_nonpositive_index_raises_and_leaves_file(
+        self, bad_n, bad_wl, tmp_path, set_test_backend
+    ):
+        import warnings
+
+        import numpy as np
+
+        from optiland.materials import IdealMaterial
+
+        class _OddDispersion(IdealMaterial):
+            """Index 1.5 everywhere except at ``bad_wl``."""
+
+            def n(self, wavelength, **kwargs):
+                wl = np.asarray(wavelength, dtype=float)
+                return np.where(np.isclose(wl, bad_wl), bad_n, 1.5)
+
+        # written order: 0.6563, 0.55, 0.4861; the first surface takes OPT1
+        optic = _lens_with_materials(IdealMaterial(1.4), _OddDispersion(1.5))
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(
+                ValueError,
+                match=rf"Surface 2: non-physical index \({bad_n!r}\) of private "
+                rf"glass 'OPT2' at {bad_wl * 1000:g} nm",
+            ):
+                save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
 
 # ---------------------------------------------------------------------------
 # A non-air object-space medium is refused
