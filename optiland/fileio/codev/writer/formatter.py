@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 import optiland.backend as be
 from optiland.fileio.codev.model import CodeVDataModel
 from optiland.fileio.codev.surfaces import get_handler_for_optiland_type
+from optiland.fileio.codev.writer.glass_names import codev_glass_name
 from optiland.fileio.common import (
     compute_abbe_number,
     field_type_string,
@@ -23,7 +24,6 @@ from optiland.fileio.common import (
     validate_material_propagation,
 )
 from optiland.materials.data import DataMaterial
-from optiland.materials.material import Material
 
 if TYPE_CHECKING:
     from optiland.optic import Optic
@@ -316,22 +316,19 @@ class OpticToCodeVConverter:
         if isinstance(mat, str) and mat.lower() == "mirror":
             return {"name": "REFL"}
 
-        # Catalog glass
-        if isinstance(mat, Material) and mat.reference:
-            catalog = mat.reference.upper()
-            return {"name": mat.name.upper(), "catalog": catalog}
+        # Catalog glass with a verified CODE V name
+        named = codev_glass_name(mat)
+        if named is not None:
+            return {"name": named[0], "catalog": named[1]}
 
-        if isinstance(mat, Material):
-            return {"name": mat.name.upper()}
-
-        # AbbeMaterial or unknown -> Nd:Vd fictitious glass
+        # Everything else -> Nd:Vd fictitious glass
         n_d, v_d = compute_abbe_number(mat, float(self._optic.primary_wavelength))
 
         mat_name = getattr(mat, "name", type(mat).__name__)
         warnings.warn(
             f"Surface {surf_idx}: glass '{mat_name}' has no CODE V catalog entry; "
             f"writing as fictitious glass (Nd={n_d:.6f}, Vd={v_d:.2f}). "
-            "Round-trip fidelity is not guaranteed.",
+            "Dispersion is approximated and round-trip fidelity is not guaranteed.",
             UserWarning,
             stacklevel=4,
         )
