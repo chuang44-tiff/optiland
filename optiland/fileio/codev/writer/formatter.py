@@ -111,6 +111,7 @@ class OpticToCodeVConverter:
         self._check_object_medium()
         self._check_offsets()
         self._check_counts()
+        self._check_system()
         self._check_wavelengths()
         self._check_telecentric()
         self._check_object_surface()
@@ -153,6 +154,41 @@ class OpticToCodeVConverter:
             raise ValueError(
                 f"CODE V supports at most {_CODEV_MAX_FIELDS} fields; "
                 f"this optic has {n_fields}"
+            )
+
+    def _check_system(self) -> None:
+        """Refuse a system CODE V cannot load: missing data or an unusable object.
+
+        An optic with no real surface (no more than an object and an image) is
+        only checked for the object distance.
+
+        Raises:
+            ValueError: If an optic with a real surface has no aperture, no
+                fields or no wavelengths; if ``objectNA`` is 1 or more (the
+                object is in air); or if the object distance is exactly 0 (the
+                object would coincide with the entrance pupil).
+        """
+        optic = self._optic
+        if len(optic.surfaces) > 2:
+            ap = optic.aperture
+            if ap is None:
+                raise ValueError("The optic has no aperture set; CODE V needs one")
+            if ap.ap_type == "objectNA" and float(ap.value) >= 1.0:
+                raise ValueError(
+                    f"objectNA {float(ap.value):.8g} is not below 1 in air; "
+                    "CODE V rejects it (NAO impossibly large)"
+                )
+            if optic.fields.num_fields == 0:
+                raise ValueError("The optic has no fields; CODE V needs at least one")
+            if len(optic.wavelengths) == 0:
+                raise ValueError(
+                    "The optic has no wavelengths; CODE V needs at least one"
+                )
+        spacings = self._vertex_spacings()
+        if spacings and spacings[0] == 0.0:
+            raise ValueError(
+                "Surface 0: an object distance of 0 cannot be exported to CODE V "
+                "(the entrance pupil and the object would be at the same location)"
             )
 
     def _check_wavelengths(self) -> None:

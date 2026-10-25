@@ -55,6 +55,16 @@ def _make_singlet() -> Optic:
     return optic
 
 
+def _complete(optic: Optic) -> Optic:
+    """Give a hand-built optic the aperture, field and wavelength CODE V needs."""
+    optic.set_aperture(aperture_type="EPD", value=10.0)
+    optic.fields.set_type("angle")
+    optic.fields.add(y=0.0)
+    if not len(optic.wavelengths):
+        optic.wavelengths.add(value=0.5876, is_primary=True)
+    return optic
+
+
 def _make_conic_sphere(conic: float = 0.0, material=None) -> Optic:
     """Singlet built in code (no reader) with a conic and any surface-1 material."""
     from optiland.materials import IdealMaterial
@@ -393,7 +403,7 @@ class TestOpticToCodeVConverterExtended:
 
         optic = Optic()
         # Add 3 surfaces: Obj, Real, Img
-        optic.surfaces.add(index=0, thickness=0.0)
+        optic.surfaces.add(index=0, thickness=10.0)
         optic.surfaces.add(
             index=1,
             radius=50.0,
@@ -403,7 +413,7 @@ class TestOpticToCodeVConverterExtended:
         )
         optic.surfaces.add(index=2, thickness=0.0)
         optic.add_wavelength(0.5876, is_primary=True)
-        conv = OpticToCodeVConverter(optic)
+        conv = OpticToCodeVConverter(_complete(optic))
         with pytest.warns(UserWarning, match="private glass"):
             model = conv.convert()
         # Obj(0) + Surf(1) + Img(2)
@@ -413,7 +423,7 @@ class TestOpticToCodeVConverterExtended:
     def test_reflective_surface_codev(self):
         optic = Optic()
         # Add object and reflective surface
-        optic.surfaces.add(index=0, thickness=0.0)
+        optic.surfaces.add(index=0, thickness=10.0)
         optic.surfaces.add(
             index=1,
             radius=100.0,
@@ -422,6 +432,7 @@ class TestOpticToCodeVConverterExtended:
             is_stop=True,
         )
         optic.surfaces.add(index=2, thickness=0.0)
+        _complete(optic)
         conv = OpticToCodeVConverter(optic)
         model = conv.convert()
         assert model.surfaces[1]["glass"]["name"] == "REFL"
@@ -943,7 +954,7 @@ class TestInteractionRefusal:
         lines = _encode(_make_lens())
         assert not any(line.strip().startswith("MFL") for line in lines)
         optic = Optic()
-        optic.surfaces.add(index=0, thickness=0.0)
+        optic.surfaces.add(index=0, thickness=10.0)
         optic.surfaces.add(
             index=1,
             radius=100.0,
@@ -952,6 +963,7 @@ class TestInteractionRefusal:
             is_stop=True,
         )
         optic.surfaces.add(index=2, thickness=0.0)
+        _complete(optic)
         assert any("REFL" in line for line in _encode(optic))
 
 
@@ -1282,8 +1294,7 @@ class TestPrivateGlass:
         path.write_bytes(b"previous design")
         with pytest.raises(
             ValueError,
-            match=r"Surface 1: material .* needs a private glass but the system "
-            r"has no wavelengths",
+            match="The optic has no wavelengths",
         ):
             save_codev_file(optic, str(path))
         assert path.read_bytes() == b"previous design"
@@ -1556,7 +1567,7 @@ class TestOffsetRefusal:
         optic.surfaces.add(index=0, thickness=float("inf"))
         optic.surfaces.add(index=1, radius=50.0, z=0.0, is_stop=True)
         optic.surfaces.add(index=2, z=30.0)
-        self._converter(optic).convert()
+        self._converter(_complete(optic)).convert()
 
     def test_empty_and_object_only_optics_not_refused(self, set_test_backend):
         assert self._converter(Optic()).convert().surfaces == {}
@@ -2682,3 +2693,62 @@ class TestWavelengthValidity:
         assert "WL 656.3 587.6 486.1" in lines
         ref = int(next(line for line in lines if line.startswith("REF ")).split()[1])
         assert ref == 1
+
+
+# ---------------------------------------------------------------------------
+# System sanity: aperture, fields, wavelengths, objectNA and the object distance
+# ---------------------------------------------------------------------------
+
+
+class TestSystemSanity:
+    @staticmethod
+    def _refused(optic: Optic, match: str, tmp_path) -> None:
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(ValueError, match=match):
+            save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
+    def test_no_aperture_refused(self, tmp_path, set_test_backend):
+        optic = _make_lens()
+        optic.aperture = None
+        self._refused(optic, "no aperture set", tmp_path)
+
+    def test_no_fields_refused(self, tmp_path, set_test_backend):
+        optic = _make_lens()
+        optic.fields.fields.clear()
+        self._refused(optic, "no fields", tmp_path)
+
+    def test_no_wavelengths_refused(self, tmp_path, set_test_backend):
+        optic = _make_lens()
+        optic.wavelengths.wavelengths.clear()
+        self._refused(optic, "no wavelengths", tmp_path)
+
+    @pytest.mark.parametrize("value", [1.0, 1.5])
+    def test_object_na_of_one_or_more_refused(self, value, tmp_path, set_test_backend):
+        optic = _make_lens(object_thickness=100.0)
+        optic.set_aperture(aperture_type="objectNA", value=value)
+        self._refused(optic, r"objectNA .* not below 1 in air", tmp_path)
+
+    def test_object_na_below_one_exported(self, set_test_backend):
+        optic = _make_lens(object_thickness=100.0)
+        optic.set_aperture(aperture_type="objectNA", value=0.99)
+        assert "NAO 0.99" in _encode(optic)
+
+    def test_object_distance_zero_refused(self, tmp_path, set_test_backend):
+        self._refused(
+            _make_lens(object_thickness=0.0),
+            "object distance of 0 cannot be exported",
+            tmp_path,
+        )
+
+    def test_small_object_distance_is_exported(self, set_test_backend):
+        lines = _encode(_make_lens(object_thickness=1e-3))
+        assert next(line for line in lines if line.startswith("SO ")) == "SO 0 0.001"
+
+    def test_optics_without_a_real_surface_are_not_refused(self, set_test_backend):
+        assert OpticToCodeVConverter(Optic()).convert().surfaces == {}
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=12.0)
+        optic.surfaces.add(index=1)
+        assert _thi(_encode(optic)) == [12.0, 0.0]
