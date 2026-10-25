@@ -35,6 +35,29 @@ _GEOM_STR_TO_TYPE: dict[str, str] = {
     "Even Asphere": "even_asphere",
 }
 
+# CODE V has no infinity; an object distance of 1e10 or more is treated as infinite.
+_INFINITE_OBJECT_DISTANCE = 1e10
+
+
+def _object_distance(thickness: float) -> float:
+    """Map an Optiland object distance to a value CODE V can read.
+
+    Args:
+        thickness: Object surface thickness; ``+inf`` means an object at infinity.
+
+    Returns:
+        ``1e10`` for ``+inf``, otherwise ``thickness`` unchanged.
+
+    Raises:
+        ValueError: If ``thickness`` is NaN or ``-inf``.
+    """
+    if math.isnan(thickness) or thickness == -math.inf:
+        raise ValueError(
+            f"Object surface thickness is not finite ({thickness!r}); "
+            "only +inf (object at infinity) can be exported"
+        )
+    return _INFINITE_OBJECT_DISTANCE if thickness == math.inf else thickness
+
 
 class OpticToCodeVConverter:
     """Converts an Optic object to a CodeVDataModel.
@@ -181,7 +204,9 @@ class OpticToCodeVConverter:
         output_idx = 0
 
         # Object surface (SO)
-        obj_thickness = float(be.atleast_1d(be.array(obj_surface.thickness)).ravel()[0])
+        obj_thickness = _object_distance(
+            float(be.atleast_1d(be.array(obj_surface.thickness)).ravel()[0])
+        )
         model.surfaces[output_idx] = {
             "type": "object",
             "radius": 0.0,

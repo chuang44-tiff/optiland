@@ -8,6 +8,7 @@ Kramer Harrison, 2026
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -41,8 +42,43 @@ def _fmt(value: float) -> str:
 
     Returns:
         A compact string representation.
+
+    Raises:
+        ValueError: If ``value`` is not finite (CODE V has no ``inf``/``nan``).
     """
+    if not math.isfinite(value):
+        raise ValueError(f"Cannot write non-finite value ({value!r}) to a CODE V file")
     return f"{value:.8g}"
+
+
+def _check_numbers(where: str, mapping: dict[str, Any]) -> None:
+    """Raise ``ValueError`` naming ``where`` and the key of a non-finite number.
+
+    Lists and tuples of numbers are checked element-wise; other values
+    (strings, flags, aperture objects, glass dicts) are ignored.
+    """
+    for key, value in mapping.items():
+        items = value if isinstance(value, list | tuple) else [value]
+        for item in items:
+            if isinstance(item, bool) or not isinstance(item, int | float):
+                continue
+            if not math.isfinite(item):
+                raise ValueError(f"{where}: non-finite {key} ({item!r})")
+
+
+def _check_finite(model: CodeVDataModel) -> None:
+    """Raise ``ValueError`` if any number in the model is not finite.
+
+    The threshold filters used while writing (``abs(v) > tol``) are False for
+    NaN, so a NaN would be dropped silently; this pass runs first so it is
+    reported with its location instead.
+    """
+    _check_numbers("header", model.aperture)
+    _check_numbers("header", model.wavelengths)
+    _check_numbers("header", model.fields)
+    for idx, raw in model.surfaces.items():
+        where = "Object" if raw.get("type") == "object" else f"Surface {idx}"
+        _check_numbers(where, raw)
 
 
 def _fmt_list(values: list[float]) -> str:
@@ -73,6 +109,7 @@ class CodeVFileEncoder:
         Returns:
             A list of strings, one per line of the output file.
         """
+        _check_finite(self._model)
         lines: list[str] = []
         self._encode_header(lines)
         self._encode_surfaces(lines)

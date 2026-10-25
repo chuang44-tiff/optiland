@@ -383,3 +383,90 @@ class TestOpticToCodeVConverterExtended:
         conv = OpticToCodeVConverter(optic)
         model = conv.convert()
         assert model.surfaces[1]["glass"]["name"] == "REFL"
+
+
+# ---------------------------------------------------------------------------
+# Non-finite values (CODE V has no inf / nan)
+# ---------------------------------------------------------------------------
+
+
+def _make_lens(
+    object_thickness: float = float("inf"),
+    conic: float = 0.0,
+    field_weight: float = 1.0,
+    radius: float = 50.0,
+) -> Optic:
+    """Singlet with an object at ``object_thickness``, built via the public API."""
+    from optiland.materials import Material
+
+    optic = Optic()
+    optic.surfaces.add(index=0, thickness=object_thickness)
+    optic.surfaces.add(
+        index=1,
+        radius=radius,
+        thickness=5.0,
+        conic=conic,
+        material=Material("N-BK7", "schott"),
+        is_stop=True,
+    )
+    optic.surfaces.add(index=2, radius=-50.0, thickness=45.0)
+    optic.surfaces.add(index=3)
+    optic.set_aperture(aperture_type="EPD", value=10.0)
+    optic.fields.set_type("angle")
+    optic.fields.add(y=0.0, weight=field_weight)
+    optic.wavelengths.add(value=0.5876, is_primary=True)
+    return optic
+
+
+def _encode(optic: Optic) -> list[str]:
+    return CodeVFileEncoder(OpticToCodeVConverter(optic).convert()).encode()
+
+
+class TestNonFinite:
+    def test_infinite_object_written_as_1e10(self, set_test_backend):
+        lines = _encode(_make_lens())
+        so = next(line for line in lines if line.startswith("SO "))
+        assert float(so.split()[2]) == 1e10
+        text = "\n".join(lines).lower()
+        assert "inf" not in text
+        assert "nan" not in text
+
+    def test_finite_object_distance_unchanged(self, set_test_backend):
+        lines = _encode(_make_lens(object_thickness=250.0))
+        so = next(line for line in lines if line.startswith("SO "))
+        assert float(so.split()[2]) == 250.0
+
+    @pytest.mark.parametrize(
+        "kwargs, match",
+        [
+            ({"object_thickness": float("-inf")}, "Object"),
+            ({"object_thickness": float("nan")}, "Object"),
+            ({"conic": float("nan")}, "Surface 1"),
+            ({"radius": float("nan")}, "Surface 1"),
+            ({"field_weight": float("nan")}, "header"),
+        ],
+    )
+    def test_nonfinite_values_raise_and_leave_file(
+        self, kwargs, match, tmp_path, set_test_backend
+    ):
+        optic = _make_lens(**kwargs)
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(ValueError, match=match):
+            save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
+    def test_planar_radius_not_flagged(self, set_test_backend):
+        lines = _encode(_make_lens(radius=float("inf")))
+        text = "\n".join(lines).lower()
+        assert "inf" not in text
+        s1 = next(line for line in lines if line.startswith("S "))
+        assert s1.split()[1] == "0"
+
+    def test_fmt_rejects_nonfinite(self):
+        from optiland.fileio.codev.writer.encoder import _fmt, _fmt_list
+
+        with pytest.raises(ValueError, match="non-finite"):
+            _fmt(float("inf"))
+        with pytest.raises(ValueError, match="non-finite"):
+            _fmt_list([1.0, float("nan")])
