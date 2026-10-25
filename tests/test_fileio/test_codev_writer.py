@@ -55,6 +55,29 @@ def _make_singlet() -> Optic:
     return optic
 
 
+def _make_conic_sphere(conic: float = 0.0, material=None) -> Optic:
+    """Singlet built in code (no reader) with a conic and any surface-1 material."""
+    from optiland.materials import IdealMaterial
+
+    optic = Optic()
+    optic.surfaces.add(index=0, thickness=1e10)
+    optic.surfaces.add(
+        index=1,
+        radius=50.0,
+        thickness=5.0,
+        conic=conic,
+        material=material if material is not None else IdealMaterial(1.5),
+        is_stop=True,
+    )
+    optic.surfaces.add(index=2, radius=-50.0, thickness=45.0)
+    optic.surfaces.add(index=3)
+    optic.set_aperture(aperture_type="EPD", value=10.0)
+    optic.fields.set_type("angle")
+    optic.fields.add(y=0.0)
+    optic.wavelengths.add(value=0.5876, is_primary=True)
+    return optic
+
+
 # ---------------------------------------------------------------------------
 # OpticToCodeVConverter
 # ---------------------------------------------------------------------------
@@ -189,17 +212,17 @@ class TestCodeVFileEncoder:
         assert any("TITLE" in line and "My Optic" in line for line in lines)
 
     def test_aspheric_coeff_A(self):
-        """Aspheric coefficient A should appear for even-asphere surfaces."""
+        """Even-asphere coefficients are refused until their powers are fixed."""
         optic = load_codev_file(_seq("asphere.seq"))
-        model = OpticToCodeVConverter(optic).convert()
-        lines = CodeVFileEncoder(model).encode()
-        assert any(line.strip().startswith("A ") for line in lines)
+        with pytest.raises(NotImplementedError, match="even-asphere"):
+            OpticToCodeVConverter(optic).convert()
 
     def test_conic_K(self):
-        optic = load_codev_file(_seq("asphere.seq"))
+        optic = _make_conic_sphere(conic=-0.5)
         model = OpticToCodeVConverter(optic).convert()
         lines = CodeVFileEncoder(model).encode()
-        assert any(line.strip().startswith("K ") for line in lines)
+        k_idx = next(i for i, line in enumerate(lines) if line.strip() == "K -0.5")
+        assert lines[k_idx - 1].strip() == "CON"
 
     def test_stop_sto(self):
         optic = load_codev_file(_seq("cooke_triplet.seq"))
@@ -214,7 +237,9 @@ class TestCodeVFileEncoder:
         assert any("REFL" in line for line in lines)
 
     def test_fictitious_glass_nd_vd(self):
-        optic = load_codev_file(_seq("asphere.seq"))
+        from optiland.materials import AbbeMaterial
+
+        optic = _make_conic_sphere(material=AbbeMaterial(1.5168, 64.17))
         model = OpticToCodeVConverter(optic).convert()
         lines = CodeVFileEncoder(model).encode()
         # Fictitious glass is written as Nd:Vd on the surface line
@@ -314,8 +339,14 @@ class TestRoundTrip:
         assert o1.surface_group.num_surfaces == o2.surface_group.num_surfaces
 
     def test_roundtrip_asphere(self):
-        o1, o2 = self._round_trip("asphere.seq")
-        assert o1.surface_group.num_surfaces == o2.surface_group.num_surfaces
+        optic = load_codev_file(_seq("asphere.seq"))
+        with tempfile.NamedTemporaryFile(suffix=".seq", delete=False) as tmp:
+            path = tmp.name
+        try:
+            with pytest.raises(NotImplementedError):
+                save_codev_file(optic, path)
+        finally:
+            os.unlink(path)
 
     def test_roundtrip_fno(self):
         o1, o2 = self._round_trip("fno_fields.seq")
@@ -427,6 +458,74 @@ def _lens_with_aperture(aperture) -> Optic:
 
 def _encode(optic: Optic) -> list[str]:
     return CodeVFileEncoder(OpticToCodeVConverter(optic).convert()).encode()
+
+
+def _make_asphere(coefficients, conic: float = 0.0) -> Optic:
+    """Singlet whose first surface is an even asphere."""
+    from optiland.materials import Material
+
+    optic = Optic()
+    optic.surfaces.add(index=0, thickness=float("inf"))
+    optic.surfaces.add(
+        index=1,
+        surface_type="even_asphere",
+        radius=50.0,
+        thickness=5.0,
+        conic=conic,
+        coefficients=coefficients,
+        material=Material("N-BK7", "schott"),
+        is_stop=True,
+    )
+    optic.surfaces.add(index=2, radius=-50.0, thickness=45.0)
+    optic.surfaces.add(index=3)
+    optic.set_aperture(aperture_type="EPD", value=10.0)
+    optic.fields.set_type("angle")
+    optic.fields.add(y=0.0)
+    optic.wavelengths.add(value=0.5876, is_primary=True)
+    return optic
+
+
+class TestEvenAsphereRefusal:
+    @pytest.mark.parametrize(
+        "coefficients",
+        [[1e-6], [0.0, 1.5e-6], [0.0, 0.0, -2.3e-9], [0.0, 0.0, 0.0, 0.0, 1e-20]],
+    )
+    def test_nonzero_coefficient_refused(
+        self, coefficients, tmp_path, set_test_backend
+    ):
+        optic = _make_asphere(coefficients, conic=-0.5)
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(NotImplementedError, match=r"Surface 1: even-asphere"):
+            save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
+    def test_nan_coefficient_refused(self, set_test_backend):
+        optic = _make_asphere([0.0, float("nan")])
+        with pytest.raises(NotImplementedError, match=r"Surface 1: even-asphere"):
+            OpticToCodeVConverter(optic).convert()
+
+    @pytest.mark.parametrize("coefficients", [[], [0.0], [0.0, 0.0, 0.0], [0.0, 1e-31]])
+    def test_conic_only_asphere_written_as_con(self, coefficients, set_test_backend):
+        lines = _encode(_make_asphere(coefficients, conic=-0.5))
+        k = lines.index("  K -0.5")
+        assert lines[k - 1] == "  CON"
+        assert "  ASP" not in lines
+        letters = ("A", "B", "C", "D", "E", "F", "G", "H", "J")
+        assert not any(line.split()[:1] == [c] for line in lines for c in letters)
+
+    def test_zero_coefficients_and_zero_conic_write_nothing_extra(
+        self, set_test_backend
+    ):
+        lines = _encode(_make_asphere([0.0, 0.0]))
+        assert "  CON" not in lines
+        assert not any(line.strip().startswith("K ") for line in lines)
+
+    def test_aspheric_singlet_sample_refused(self, set_test_backend):
+        from optiland.samples.simple import AsphericSinglet
+
+        with pytest.raises(NotImplementedError, match=r"Surface \d+: even-asphere"):
+            OpticToCodeVConverter(AsphericSinglet()).convert()
 
 
 class TestProfileKeyword:
