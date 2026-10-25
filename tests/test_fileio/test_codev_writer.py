@@ -2651,6 +2651,36 @@ class TestSpacingDirection:
         with pytest.raises(NotImplementedError, match="Surface 1: a negative vertex"):
             _encode(optic)
 
+    def _after_a_dummy_surface(self, first_gap: float) -> Optic:
+        """Infinite object, a zero-thickness dummy surface, then a real lens."""
+        from optiland.materials import IdealMaterial
+
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=float("inf"))
+        optic.surfaces.add(index=1, thickness=0.0)
+        optic.surfaces.add(
+            index=2,
+            radius=50.0,
+            thickness=first_gap,
+            material=IdealMaterial(1.5),
+            is_stop=True,
+        )
+        optic.surfaces.add(index=3, radius=-50.0, thickness=45.0)
+        optic.surfaces.add(index=4)
+        return self._finish(optic)
+
+    def test_zero_spacing_is_skipped_before_a_positive_lens(self, set_test_backend):
+        optic = self._after_a_dummy_surface(5.0)
+        assert _thi(_encode(optic)) == [1e10, 0.0, 5.0, 45.0, 0.0]
+
+    def test_zero_spacing_is_skipped_before_a_negative_first_gap(
+        self, set_test_backend
+    ):
+        """The dummy gap of 0 does not decide the direction; the -3 after it does."""
+        optic = self._after_a_dummy_surface(-3.0)
+        with pytest.raises(NotImplementedError, match=r"Surface 2: a negative vertex"):
+            _encode(optic)
+
     def test_infinite_object_distance_is_not_checked(self, set_test_backend):
         assert _thi(_encode(_make_lens()))[0] == 1e10
 
