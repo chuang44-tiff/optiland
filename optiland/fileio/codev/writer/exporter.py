@@ -25,7 +25,7 @@ def save_codev_file(optic: Optic, filepath: str) -> None:
     The file is written in UTF-8 encoding. Warnings are issued via Python's
     ``warnings`` module for:
 
-    - Glasses with no CODE V catalog entry (written as fictitious Nd:Vd glass).
+    - Glasses with no CODE V catalog entry (written as a private glass).
     - Pickups or solves that cannot be represented (resolved values exported).
     - Unsupported surface types (raises NotImplementedError).
 
