@@ -2019,8 +2019,14 @@ class TestSurfaceApertures:
 
         optic = _make_lens()
         optic.surfaces[index].aperture = RadialAperture(5.0, 1.0)
-        with pytest.warns(UserWarning, match=rf"Surface {index}: aperture Radial"):
+        kind = "object" if index == 0 else "image"
+        with pytest.warns(
+            UserWarning,
+            match=rf"Surface {index}: an aperture on the {kind} surface is not "
+            "exported to CODE V",
+        ) as record:
             lines = _encode(optic)
+        assert not any("no verified" in str(w.message) for w in record)
         assert _ap_lines(lines) == []
 
     def test_empty_and_one_surface_optics_do_not_raise(self, set_test_backend):

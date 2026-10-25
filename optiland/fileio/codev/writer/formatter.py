@@ -329,11 +329,11 @@ class OpticToCodeVConverter:
         }
 
     @staticmethod
-    def _warn_not_exported(aperture: Any, surf_idx: int, note: str = "") -> None:
+    def _warn_not_exported(aperture: Any, surf_idx: int) -> None:
         """Warn that an aperture class has no verified CODE V equivalent."""
         warnings.warn(
             f"Surface {surf_idx}: aperture {type(aperture).__name__} has no "
-            f"verified CODE V equivalent yet; not exported{note}",
+            "verified CODE V equivalent yet; not exported",
             UserWarning,
             stacklevel=4,
         )
@@ -344,8 +344,11 @@ class OpticToCodeVConverter:
         if aperture is None or isinstance(aperture, UnclippedAperture):
             return
         kind = "object" if surf_idx == 0 else "image"
-        self._warn_not_exported(
-            aperture, surf_idx, f" (aperture on the {kind} surface)"
+        warnings.warn(
+            f"Surface {surf_idx}: an aperture on the {kind} surface is not "
+            "exported to CODE V",
+            UserWarning,
+            stacklevel=4,
         )
 
     def _aperture_keys(self, aperture: Any, surf_idx: int) -> dict[str, float]:
