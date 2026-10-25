@@ -650,6 +650,48 @@ class TestNonFinite:
                 save_codev_file(optic, str(path))
         assert path.read_bytes() == b"previous design"
 
+    @pytest.mark.parametrize("bad_vd", [float("nan"), float("inf")])
+    def test_nonfinite_vd_with_finite_nd_raises_and_leaves_file(
+        self, bad_vd, tmp_path, set_test_backend
+    ):
+        import warnings
+
+        import numpy as np
+
+        from optiland.materials import IdealMaterial
+
+        class _OddDispersion(IdealMaterial):
+            """Finite n at the 0.55 um primary; F/C/d lines chosen to break Vd."""
+
+            def n(self, wavelength, **kwargs):
+                wl = np.asarray(wavelength, dtype=float)
+                nan_f = np.isnan(bad_vd)
+                n_f = np.nan if nan_f else 1.6
+                n_d = 1.5 if nan_f else np.inf
+                return np.where(
+                    np.isclose(wl, 0.4861),
+                    n_f,
+                    np.where(np.isclose(wl, 0.5876), n_d, 1.5),
+                )
+
+        optic = _make_conic_sphere(material=_OddDispersion(1.5))
+        optic.wavelengths.wavelengths.clear()
+        optic.wavelengths.add(value=0.55, is_primary=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model = OpticToCodeVConverter(optic).convert()
+        glass = model.surfaces[1]["glass"]
+        assert np.isfinite(glass["nd"])
+        assert not np.isfinite(glass["vd"])
+
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(ValueError, match=r"Surface 1: non-finite vd"):
+                save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
     @pytest.mark.parametrize("r_max", [float("nan"), float("-inf")])
     def test_nonfinite_aperture_names_surface_and_leaves_file(
         self, r_max, tmp_path, set_test_backend
