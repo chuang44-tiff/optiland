@@ -1496,6 +1496,30 @@ class TestOffsetRefusal:
         optic.surfaces[1].geometry.cs.y = value
         self._converter(optic).convert()
 
+    def test_propagation_check_precedes_the_offset_check(self, set_test_backend):
+        from optiland.materials import IdealMaterial
+        from optiland.propagation.homogeneous import HomogeneousPropagation
+
+        class CustomPropagation(HomogeneousPropagation):
+            pass
+
+        optic = _make_lens()
+        material = IdealMaterial(1.5)
+        material.propagation_model = CustomPropagation(material)
+        optic.surfaces[1].material_post = material
+        optic.surfaces[2].geometry.cs.x = 1.0  # also violates the offset check
+        with pytest.raises(NotImplementedError, match="custom propagation"):
+            self._converter(optic).convert()
+
+    def test_object_medium_check_precedes_the_offset_check(self, set_test_backend):
+        from optiland.materials import IdealMaterial
+
+        optic = _make_lens()
+        optic.surfaces[0].material_post = IdealMaterial(1.5)
+        optic.surfaces[2].geometry.cs.x = 1.0
+        with pytest.raises(NotImplementedError, match="object-space medium"):
+            self._converter(optic).convert()
+
     def test_axial_position_is_not_an_offset(self, set_test_backend):
         optic = Optic()
         optic.surfaces.add(index=0, thickness=float("inf"))
