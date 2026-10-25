@@ -2581,3 +2581,56 @@ class TestSpacingDirection:
 
     def test_infinite_object_distance_is_not_checked(self, set_test_backend):
         assert _thi(_encode(_make_lens()))[0] == 1e10
+
+
+# ---------------------------------------------------------------------------
+# A curved object surface is refused
+# ---------------------------------------------------------------------------
+
+
+class TestObjectSurfaceShape:
+    @staticmethod
+    def _lens_with_object(**kwargs) -> Optic:
+        from optiland.materials import IdealMaterial
+
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=100.0, **kwargs)
+        optic.surfaces.add(
+            index=1,
+            radius=50.0,
+            thickness=5.0,
+            material=IdealMaterial(1.5),
+            is_stop=True,
+        )
+        optic.surfaces.add(index=2, radius=-50.0, thickness=45.0)
+        optic.surfaces.add(index=3)
+        optic.set_aperture(aperture_type="EPD", value=10.0)
+        optic.fields.set_type("angle")
+        optic.fields.add(y=0.0)
+        optic.wavelengths.add(value=0.5876, is_primary=True)
+        return optic
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"radius": 100.0},
+            {"radius": -100.0},
+            {"surface_type": "even_asphere", "radius": 100.0, "coefficients": [0.0]},
+        ],
+    )
+    def test_curved_object_refused_and_file_untouched(
+        self, kwargs, tmp_path, set_test_backend
+    ):
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(
+            NotImplementedError,
+            match="Surface 0: a curved object surface cannot be exported to CODE V",
+        ):
+            save_codev_file(self._lens_with_object(**kwargs), str(path))
+        assert path.read_bytes() == b"previous design"
+
+    @pytest.mark.parametrize("kwargs", [{}, {"radius": float("inf")}])
+    def test_plane_object_exported(self, kwargs, set_test_backend):
+        lines = _encode(self._lens_with_object(**kwargs))
+        assert next(line for line in lines if line.startswith("SO ")) == "SO 0 100"
