@@ -111,6 +111,7 @@ class OpticToCodeVConverter:
         self._check_object_medium()
         self._check_offsets()
         self._check_counts()
+        self._check_object_surface()
         self._check_stop()
         self._check_spacing_directions()
         model = CodeVDataModel()
@@ -150,6 +151,22 @@ class OpticToCodeVConverter:
             raise ValueError(
                 f"CODE V supports at most {_CODEV_MAX_FIELDS} fields; "
                 f"this optic has {n_fields}"
+            )
+
+    def _check_object_surface(self) -> None:
+        """Refuse a curved object surface (``SO`` is written with radius 0).
+
+        Raises:
+            NotImplementedError: If the object surface is not a plane.
+        """
+        surfaces = list(self._optic.surfaces)
+        if not surfaces:
+            return
+        geom = surfaces[0].geometry
+        radius = _scalar(getattr(geom, "radius", math.inf))
+        if str(geom) not in ("Planar", "Standard") or not math.isinf(radius):
+            raise NotImplementedError(
+                "Surface 0: a curved object surface cannot be exported to CODE V"
             )
 
     def _check_stop(self) -> None:
