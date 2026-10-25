@@ -96,6 +96,7 @@ class OpticToCodeVConverter:
         # private glasses of the conversion in progress: formatted index row -> name
         self._private: dict[tuple[str, ...], str] = {}
         self._private_model: CodeVDataModel | None = None
+        self._stop_index: int | None = None
 
     def convert(self) -> CodeVDataModel:
         """Build and return the CodeVDataModel for the optic.
@@ -107,6 +108,7 @@ class OpticToCodeVConverter:
         self._check_object_medium()
         self._check_offsets()
         self._check_counts()
+        self._check_stop()
         model = CodeVDataModel()
         model.name = self._optic.name
         model.radius_mode = True  # always write radii
@@ -145,6 +147,35 @@ class OpticToCodeVConverter:
                 f"CODE V supports at most {_CODEV_MAX_FIELDS} fields; "
                 f"this optic has {n_fields}"
             )
+
+    def _check_stop(self) -> None:
+        """Find the aperture stop, the surface Optiland resolves as ``stop_index``.
+
+        Only that surface gets an ``STO`` line, even if several surfaces are
+        flagged. An optic with no real surface (no more than an object and an
+        image) has no stop to check.
+
+        Raises:
+            ValueError: If an optic with a real surface has no stop surface.
+            NotImplementedError: If the stop is the object or the image surface.
+        """
+        self._stop_index = None
+        surfaces = self._optic.surfaces
+        if len(surfaces) <= 2:
+            return
+        try:
+            index = surfaces.stop_index
+        except ValueError:
+            raise ValueError(
+                "The optic has no aperture stop surface; CODE V needs one"
+            ) from None
+        if index == 0 or index == len(surfaces) - 1:
+            kind = "object" if index == 0 else "image"
+            raise NotImplementedError(
+                f"Surface {index}: the aperture stop on the {kind} surface "
+                "cannot be exported to CODE V"
+            )
+        self._stop_index = index
 
     def _check_offsets(self) -> None:
         """Refuse decentered, tilted or chained surfaces.
@@ -506,7 +537,8 @@ class OpticToCodeVConverter:
         raw["thickness"] = thickness
         raw["type"] = "standard"
 
-        if surface.is_stop:
+        # Optiland's stop is the first surface flagged; CODE V takes exactly one STO
+        if output_idx == self._stop_index:
             raw["is_stop"] = True
 
         raw.update(self._aperture_keys(surface.aperture, output_idx))

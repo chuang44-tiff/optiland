@@ -395,7 +395,11 @@ class TestOpticToCodeVConverterExtended:
         # Add 3 surfaces: Obj, Real, Img
         optic.surfaces.add(index=0, thickness=0.0)
         optic.surfaces.add(
-            index=1, radius=50.0, thickness=5.0, material=IdealMaterial(1.7)
+            index=1,
+            radius=50.0,
+            thickness=5.0,
+            material=IdealMaterial(1.7),
+            is_stop=True,
         )
         optic.surfaces.add(index=2, thickness=0.0)
         optic.add_wavelength(0.5876, is_primary=True)
@@ -410,7 +414,13 @@ class TestOpticToCodeVConverterExtended:
         optic = Optic()
         # Add object and reflective surface
         optic.surfaces.add(index=0, thickness=0.0)
-        optic.surfaces.add(index=1, radius=100.0, thickness=-50.0, material="mirror")
+        optic.surfaces.add(
+            index=1,
+            radius=100.0,
+            thickness=-50.0,
+            material="mirror",
+            is_stop=True,
+        )
         optic.surfaces.add(index=2, thickness=0.0)
         conv = OpticToCodeVConverter(optic)
         model = conv.convert()
@@ -934,7 +944,13 @@ class TestInteractionRefusal:
         assert not any(line.strip().startswith("MFL") for line in lines)
         optic = Optic()
         optic.surfaces.add(index=0, thickness=0.0)
-        optic.surfaces.add(index=1, radius=100.0, thickness=-50.0, material="mirror")
+        optic.surfaces.add(
+            index=1,
+            radius=100.0,
+            thickness=-50.0,
+            material="mirror",
+            is_stop=True,
+        )
         optic.surfaces.add(index=2, thickness=0.0)
         assert any("REFL" in line for line in _encode(optic))
 
@@ -2264,3 +2280,67 @@ class TestCountLimits:
         with pytest.raises(ValueError, match=message):
             save_codev_file(optic, str(path))
         assert path.read_bytes() == b"previous design"
+
+
+# ---------------------------------------------------------------------------
+# The aperture stop: one STO, on the surface Optiland resolves as the stop
+# ---------------------------------------------------------------------------
+
+
+def _sto_surfaces(lines: list[str]) -> list[int]:
+    """Return the output surface numbers (0 = object) followed by an ``STO``."""
+    numbers = []
+    surface = -1
+    for line in lines:
+        if line.startswith(("SO ", "S ", "SI ")):
+            surface += 1
+        elif line.strip() == "STO":
+            numbers.append(surface)
+    return numbers
+
+
+class TestStopSurface:
+    def test_single_stop_is_written_once(self, set_test_backend):
+        assert _sto_surfaces(_encode(_make_lens())) == [1]
+
+    def test_several_flags_write_sto_only_at_stop_index(self, set_test_backend):
+        optic = _make_lens()
+        optic.surfaces[2].is_stop = True  # a second flagged surface
+        assert [s.is_stop for s in optic.surfaces] == [False, True, True, False]
+        stop_index = optic.surfaces.stop_index
+        assert stop_index == 1
+        assert _sto_surfaces(_encode(optic)) == [stop_index]
+
+    def test_stop_follows_stop_index_setter(self, set_test_backend):
+        optic = _make_lens()
+        optic.surfaces.stop_index = 2
+        assert _sto_surfaces(_encode(optic)) == [2]
+
+    @pytest.mark.parametrize("which", ["no stop", "object", "image"])
+    def test_refused_stop_leaves_existing_file_untouched(
+        self, which, tmp_path, set_test_backend
+    ):
+        optic = _make_lens()
+        optic.surfaces[1].is_stop = False
+        if which == "object":
+            optic.surfaces[0].is_stop = True
+            match = r"Surface 0: the aperture stop on the object surface cannot be"
+            error = NotImplementedError
+        elif which == "image":
+            optic.surfaces[-1].is_stop = True
+            match = r"Surface 3: the aperture stop on the image surface cannot be"
+            error = NotImplementedError
+        else:
+            match = "no aperture stop surface"
+            error = ValueError
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(error, match=match):
+            save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
+    def test_optic_without_real_surface_needs_no_stop(self, set_test_backend):
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=1.0)
+        optic.surfaces.add(index=1)
+        assert _sto_surfaces(_encode(optic)) == []
