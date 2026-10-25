@@ -131,6 +131,17 @@ class TestCodeVFileEncoder:
         assert len(lines) > 0
         assert all(isinstance(line, str) for line in lines)
 
+    def test_header_starts_with_len_new_dim_m(self):
+        lines = CodeVFileEncoder(self._make_model()).encode()
+        assert lines[0] == "LEN NEW"
+        assert lines[1] == "DIM M"
+        assert lines.index("RDM Y") > 1
+
+    def test_ends_with_go(self):
+        lines = CodeVFileEncoder(self._make_model()).encode()
+        assert lines[-1] == "GO"
+        assert lines[-2].startswith("SI ")
+
     def test_header_has_rdm(self):
         model = self._make_model()
         lines = CodeVFileEncoder(model).encode()
@@ -229,6 +240,11 @@ class TestSaveCodeVFile:
             assert os.path.getsize(path) > 0
         finally:
             os.unlink(path)
+
+    def test_saved_file_ends_with_go_newline(self, tmp_path):
+        path = tmp_path / "out.seq"
+        save_codev_file(_make_singlet(), str(path))
+        assert path.read_text(encoding="utf-8").endswith("GO\n")
 
     def test_save_utf8_encoding(self):
         optic = _make_singlet()
