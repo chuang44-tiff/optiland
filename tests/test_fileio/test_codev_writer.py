@@ -242,11 +242,12 @@ class TestCodeVFileEncoder:
         optic = _make_conic_sphere(material=AbbeMaterial(1.5168, 64.17))
         model = OpticToCodeVConverter(optic).convert()
         lines = CodeVFileEncoder(model).encode()
-        # Fictitious glass is written as Nd:Vd on the surface line
+        # An unnamed glass is a private glass, never an Nd:Vd token
         s_lines = [
             l for l in lines if l.strip().startswith("S ") or l.startswith("S  ")
         ]
-        assert any(":" in line for line in s_lines)
+        assert any(line.endswith("'OPT1'") for line in s_lines)
+        assert not any(":" in line for line in s_lines)
 
 
 # ---------------------------------------------------------------------------
@@ -399,11 +400,11 @@ class TestOpticToCodeVConverterExtended:
         optic.surfaces.add(index=2, thickness=0.0)
         optic.add_wavelength(0.5876, is_primary=True)
         conv = OpticToCodeVConverter(optic)
-        with pytest.warns(UserWarning, match="writing as fictitious glass"):
+        with pytest.warns(UserWarning, match="private glass"):
             model = conv.convert()
         # Obj(0) + Surf(1) + Img(2)
-        assert "glass" in model.surfaces[1]
-        assert float(model.surfaces[1]["glass"]["nd"]) == pytest.approx(1.7)
+        assert model.surfaces[1]["glass"] == {"private": "OPT1"}
+        assert model.private_glasses["OPT1"] == [pytest.approx(1.7)]
 
     def test_reflective_surface_codev(self):
         optic = Optic()
@@ -646,13 +647,16 @@ class TestNonFinite:
         path.write_bytes(b"previous design")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            with pytest.raises(ValueError, match=r"Surface 1: non-finite (nd|vd)"):
+            with pytest.raises(
+                ValueError, match=r"Surface 1: non-finite index .* private glass"
+            ):
                 save_codev_file(optic, str(path))
         assert path.read_bytes() == b"previous design"
 
-    @pytest.mark.parametrize("bad_vd", [float("nan"), float("inf")])
-    def test_nonfinite_vd_with_finite_nd_raises_and_leaves_file(
-        self, bad_vd, tmp_path, set_test_backend
+    @pytest.mark.parametrize("bad_n", [float("nan"), float("inf")])
+    @pytest.mark.parametrize("bad_wl", [0.6563, 0.4861], ids=["first", "last"])
+    def test_nonfinite_index_at_any_wavelength_raises_and_leaves_file(
+        self, bad_n, bad_wl, tmp_path, set_test_backend
     ):
         import warnings
 
@@ -661,36 +665,35 @@ class TestNonFinite:
         from optiland.materials import IdealMaterial
 
         class _OddDispersion(IdealMaterial):
-            """Finite n at the 0.55 um primary; F/C/d lines chosen to break Vd."""
+            """Finite index everywhere except at ``bad_wl``."""
 
             def n(self, wavelength, **kwargs):
                 wl = np.asarray(wavelength, dtype=float)
-                nan_f = np.isnan(bad_vd)
-                n_f = np.nan if nan_f else 1.6
-                n_d = 1.5 if nan_f else np.inf
-                return np.where(
-                    np.isclose(wl, 0.4861),
-                    n_f,
-                    np.where(np.isclose(wl, 0.5876), n_d, 1.5),
-                )
+                return np.where(np.isclose(wl, bad_wl), bad_n, 1.5)
 
+        # written order: 0.6563, 0.55, 0.4861
         optic = _make_conic_sphere(material=_OddDispersion(1.5))
         optic.wavelengths.wavelengths.clear()
         optic.wavelengths.add(value=0.55, is_primary=True)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            model = OpticToCodeVConverter(optic).convert()
-        glass = model.surfaces[1]["glass"]
-        assert np.isfinite(glass["nd"])
-        assert not np.isfinite(glass["vd"])
-
+        optic.wavelengths.add(value=0.4861)
+        optic.wavelengths.add(value=0.6563)
         path = tmp_path / "existing.seq"
         path.write_bytes(b"previous design")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            with pytest.raises(ValueError, match=r"Surface 1: non-finite vd"):
+            with pytest.raises(
+                ValueError,
+                match=rf"Surface 1: non-finite index .* private glass 'OPT1' "
+                rf"at {bad_wl * 1000:g} nm",
+            ):
                 save_codev_file(optic, str(path))
         assert path.read_bytes() == b"previous design"
+
+    def test_private_glass_without_row_raises(self):
+        model = OpticToCodeVConverter(_make_conic_sphere()).convert()
+        model.surfaces[1]["glass"] = {"private": "OPT9"}
+        with pytest.raises(ValueError, match=r"Surface 1: private glass 'OPT9'"):
+            CodeVFileEncoder(model).encode()
 
     @pytest.mark.parametrize("r_max", [float("nan"), float("-inf")])
     def test_nonfinite_aperture_names_surface_and_leaves_file(
@@ -757,22 +760,22 @@ class TestGlassNames:
         "args",
         [("SK16", "hikari"), ("LITHOTEC-CAF2", "schott"), ("S-APL", "ohara")],
     )
-    def test_unnamed_materials_use_index_and_warn(self, args, set_test_backend):
+    def test_unnamed_materials_use_private_glass_and_warn(self, args, set_test_backend):
         from optiland.fileio.codev.writer.glass_names import codev_glass_name
         from optiland.materials import Material
 
         mat = Material(*args)
         assert codev_glass_name(mat) is None
-        with pytest.warns(UserWarning, match="fictitious glass"):
+        with pytest.warns(UserWarning, match="private glass"):
             lines = self._lines_with(mat)
         token = _glass_token(_surface_lines(lines)[0])
-        assert ":" in token
+        assert token == "'OPT1'"
         assert "HIKARI" not in "\n".join(lines).upper()
 
     def test_catalog_air_not_named(self, set_test_backend):
         from optiland.materials import Material
 
-        with pytest.warns(UserWarning, match="fictitious glass"):
+        with pytest.warns(UserWarning, match="private glass"):
             lines = self._lines_with(Material("air"))
         text = "\n".join(lines).upper()
         assert "AIR_" not in text
@@ -876,9 +879,10 @@ class TestGlassNames:
             if token is None or token == "REFL":
                 continue
             assert re.fullmatch(
-                r"[A-Z0-9]+_(SCHOTT|OHARA|HOYA|CDGM|SUMITA)|\d+\.\d+:\d+\.\d+", token
+                r"[A-Z0-9]+_(SCHOTT|OHARA|HOYA|CDGM|SUMITA)|'OPT\d+'", token
             ), line
             assert "-" not in token
+            assert ":" not in token
 
 
 # ---------------------------------------------------------------------------
@@ -1050,3 +1054,267 @@ class TestWavelengthOrder:
             lines = _encode(CookeTriplet())
         assert "WL 650 550 480" in lines
         assert "REF 2" in lines
+
+
+# ---------------------------------------------------------------------------
+# Private glass (PRV) for materials without a verified CODE V name
+# ---------------------------------------------------------------------------
+
+
+def _three_wavelengths(optic: Optic) -> Optic:
+    """Primary 587.6 first, then 486.1 and 656.3 (not in descending order)."""
+    optic.wavelengths.wavelengths.clear()
+    optic.wavelengths.add(value=0.5876, is_primary=True)
+    optic.wavelengths.add(value=0.4861)
+    optic.wavelengths.add(value=0.6563)
+    return optic
+
+
+def _prv_block(lines: list[str]) -> list[str]:
+    start = lines.index("PRV")
+    return lines[start : lines.index("END", start) + 1]
+
+
+def _row(line: str) -> tuple[str, list[float]]:
+    name, *values = line.split()
+    return name, [float(v) for v in values]
+
+
+def _lens_with_materials(*materials) -> Optic:
+    """Lens with one surface per material (the last gap is air) at 3 wavelengths."""
+    optic = Optic()
+    optic.surfaces.add(index=0, thickness=float("inf"))
+    for i, material in enumerate(materials, start=1):
+        optic.surfaces.add(
+            index=i,
+            radius=50.0 * (-1) ** i,
+            thickness=5.0,
+            material=material,
+            is_stop=i == 1,
+        )
+    optic.surfaces.add(index=len(materials) + 1)
+    optic.set_aperture(aperture_type="EPD", value=10.0)
+    optic.fields.set_type("angle")
+    optic.fields.add(y=0.0)
+    return _three_wavelengths(optic)
+
+
+def _n_at_written_wavelengths(mat) -> list[float]:
+    import optiland.backend as be
+
+    return [float(be.to_numpy(mat.n(nm / 1000.0))) for nm in (656.3, 587.6, 486.1)]
+
+
+class TestPrivateGlass:
+    @staticmethod
+    def _encode_quiet(optic: Optic) -> list[str]:
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return _encode(optic)
+
+    def test_ideal_prv_block(self, set_test_backend):
+        from optiland.materials import IdealMaterial
+
+        with pytest.warns(UserWarning, match="private glass"):
+            lines = _encode(_lens_with_materials(IdealMaterial(1.7)))
+        start = lines.index("PRV")
+        assert lines[start : start + 4] == [
+            "PRV",
+            "  PWL 656.3 587.6 486.1",
+            "  'OPT1' 1.7 1.7 1.7",
+            "END",
+        ]
+        # after the header lines, before the object surface
+        assert lines[start - 1].startswith("YAN")
+        assert start < next(i for i, line in enumerate(lines) if line.startswith("SO "))
+        assert _glass_token(_surface_lines(lines)[0]) == "'OPT1'"
+        assert not any(":" in line for line in _surface_lines(lines))
+
+    def test_abbe_prv_matches_optiland_n(self, set_test_backend):
+        from optiland.materials import AbbeMaterial
+
+        mat = AbbeMaterial(1.6, 50, "buchdahl")
+        lines = self._encode_quiet(_lens_with_materials(mat))
+        name, row = _row(_prv_block(lines)[2].strip())
+        assert name == "'OPT1'"
+        assert_allclose(row, _n_at_written_wavelengths(mat), rtol=1e-9)
+        # not the constant nd the old Nd:Vd path would imply
+        assert abs(row[0] - 1.6) > 1e-4
+        assert abs(row[2] - 1.6) > 1e-4
+
+    def test_abbe_polynomial_out_of_range(self, tmp_path, set_test_backend):
+        from optiland.materials import AbbeMaterial
+
+        optic = _lens_with_materials(AbbeMaterial(1.6, 50, "polynomial"))
+        optic.wavelengths.add(value=1.0)
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(ValueError, match=r"Surface 1: material .* no index at 1.0"):
+            save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
+    def test_dedup_and_names(self, set_test_backend):
+        from optiland.materials import IdealMaterial
+
+        same = self._encode_quiet(
+            _lens_with_materials(IdealMaterial(1.5), IdealMaterial(1.5))
+        )
+        assert _prv_block(same)[2:-1] == ["  'OPT1' 1.5 1.5 1.5"]
+        assert [_glass_token(line) for line in _surface_lines(same)[:2]] == [
+            "'OPT1'",
+            "'OPT1'",
+        ]
+        distinct = self._encode_quiet(
+            _lens_with_materials(
+                IdealMaterial(1.5), IdealMaterial(1.6), IdealMaterial(1.7)
+            )
+        )
+        names = [_row(line.strip())[0] for line in _prv_block(distinct)[2:-1]]
+        assert names == ["'OPT1'", "'OPT2'", "'OPT3'"]
+        assert [_glass_token(line) for line in _surface_lines(distinct)[:3]] == names
+
+    def test_pwl_equals_wl(self, set_test_backend):
+        from optiland.materials import IdealMaterial
+
+        lines = self._encode_quiet(_lens_with_materials(IdealMaterial(1.5)))
+        assert _cmd(_prv_block(lines)[1:2], "PWL") == _cmd(lines, "WL")
+        assert _cmd(lines, "WL") == [656.3, 587.6, 486.1]
+
+    def test_catalog_air_is_private(self, set_test_backend):
+        import warnings
+
+        from optiland.materials import Material
+
+        mat = Material("air")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            lines = _encode(_lens_with_materials(mat))
+        assert not any("catalog air" in str(w.message) for w in caught)
+        _, row = _row(_prv_block(lines)[2].strip())
+        assert_allclose(row, _n_at_written_wavelengths(mat), rtol=1e-9)
+        assert row[1] == pytest.approx(1.000277, abs=1e-6)
+        assert _glass_token(_surface_lines(lines)[0]) == "'OPT1'"
+
+    def test_hikari_is_private(self, set_test_backend):
+        import warnings
+
+        from optiland.materials import Material
+
+        mat = Material("SK16", "hikari")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            lines = _encode(_lens_with_materials(mat))
+        messages = [str(w.message) for w in caught]
+        assert any("private glass 'OPT1'" in m for m in messages)
+        assert any("extinction k" in m and "not exported" in m for m in messages)
+        _, row = _row(_prv_block(lines)[2].strip())
+        assert_allclose(row, _n_at_written_wavelengths(mat), rtol=1e-9)
+
+    def test_no_k_warning_without_extinction(self, set_test_backend):
+        import warnings
+
+        from optiland.materials import IdealMaterial
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            _encode(_lens_with_materials(IdealMaterial(1.5)))
+        assert not any("extinction" in str(w.message) for w in caught)
+
+    def test_named_and_private_mixed(self, set_test_backend):
+        from optiland.materials import IdealMaterial, Material
+
+        lines = self._encode_quiet(
+            _lens_with_materials(Material("N-BK7", "schott"), IdealMaterial(1.7))
+        )
+        tokens = [_glass_token(line) for line in _surface_lines(lines)[:2]]
+        assert tokens == ["NBK7_SCHOTT", "'OPT1'"]
+        assert len(_prv_block(lines)) == 4
+
+    def test_no_prv_block_for_named_glass(self, set_test_backend):
+        lines = _encode(_make_singlet())
+        assert "PRV" not in lines
+        assert "END" not in lines
+
+    def test_ideal_absorption_still_refused(self, tmp_path, set_test_backend):
+        from optiland.materials import IdealMaterial
+
+        optic = _lens_with_materials(IdealMaterial(1.5, 0.1))
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(NotImplementedError, match="absorption"):
+            save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
+    def test_empty_and_object_only_optics_have_no_prv(self, set_test_backend):
+        empty = OpticToCodeVConverter(Optic()).convert()
+        assert empty.private_glasses == {}
+        assert "PRV" not in CodeVFileEncoder(empty).encode()
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=1.0)
+        model = OpticToCodeVConverter(optic).convert()
+        assert model.private_glasses == {}
+        assert "PRV" not in CodeVFileEncoder(model).encode()
+
+    def test_no_wavelengths_with_private_glass_raises(self, tmp_path, set_test_backend):
+        from optiland.materials import IdealMaterial
+
+        optic = _lens_with_materials(IdealMaterial(1.5))
+        optic.wavelengths.wavelengths.clear()
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(
+            ValueError,
+            match=r"Surface 1: material .* needs a private glass but the system "
+            r"has no wavelengths",
+        ):
+            save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
+    def test_converter_reuse_does_not_carry_private_glasses(self, set_test_backend):
+        import warnings
+
+        from optiland.materials import IdealMaterial
+
+        converter = OpticToCodeVConverter(_lens_with_materials(IdealMaterial(1.5)))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            first = converter.convert()
+            converter._optic = _lens_with_materials(IdealMaterial(1.5))
+            second = converter.convert()
+        assert first.private_glasses == {"OPT1": [1.5, 1.5, 1.5]}
+        assert second.private_glasses == {"OPT1": [1.5, 1.5, 1.5]}
+        assert second.private_glasses is not first.private_glasses
+
+    @pytest.mark.parametrize("bad_n", [0.0, -1.5])
+    @pytest.mark.parametrize("bad_wl", [0.6563, 0.4861], ids=["first", "last"])
+    def test_nonpositive_index_raises_and_leaves_file(
+        self, bad_n, bad_wl, tmp_path, set_test_backend
+    ):
+        import warnings
+
+        import numpy as np
+
+        from optiland.materials import IdealMaterial
+
+        class _OddDispersion(IdealMaterial):
+            """Index 1.5 everywhere except at ``bad_wl``."""
+
+            def n(self, wavelength, **kwargs):
+                wl = np.asarray(wavelength, dtype=float)
+                return np.where(np.isclose(wl, bad_wl), bad_n, 1.5)
+
+        # written order: 0.6563, 0.55, 0.4861; the first surface takes OPT1
+        optic = _lens_with_materials(IdealMaterial(1.4), _OddDispersion(1.5))
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(
+                ValueError,
+                match=rf"Surface 2: non-physical index \({bad_n!r}\) of private "
+                rf"glass 'OPT2' at {bad_wl * 1000:g} nm",
+            ):
+                save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"

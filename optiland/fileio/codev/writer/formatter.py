@@ -15,9 +15,9 @@ from typing import TYPE_CHECKING, Any
 import optiland.backend as be
 from optiland.fileio.codev.model import CodeVDataModel
 from optiland.fileio.codev.surfaces import get_handler_for_optiland_type
+from optiland.fileio.codev.writer.encoder import wavelength_write_order
 from optiland.fileio.codev.writer.glass_names import codev_glass_name
 from optiland.fileio.common import (
-    compute_abbe_number,
     field_type_string,
     is_air,
     reject_unsupported_ideal_absorption,
@@ -59,6 +59,11 @@ def _object_distance(thickness: float) -> float:
     return _INFINITE_OBJECT_DISTANCE if thickness == math.inf else thickness
 
 
+def _scalar(value: Any) -> float:
+    """Return the first element of a backend scalar or array as a float."""
+    return float(be.to_numpy(be.atleast_1d(be.array(value))).ravel()[0])
+
+
 class OpticToCodeVConverter:
     """Converts an Optic object to a CodeVDataModel.
 
@@ -71,6 +76,9 @@ class OpticToCodeVConverter:
 
     def __init__(self, optic: Optic):
         self._optic = optic
+        # private glasses of the conversion in progress: formatted index row -> name
+        self._private: dict[tuple[str, ...], str] = {}
+        self._private_model: CodeVDataModel | None = None
 
     def convert(self) -> CodeVDataModel:
         """Build and return the CodeVDataModel for the optic.
@@ -82,6 +90,8 @@ class OpticToCodeVConverter:
         model = CodeVDataModel()
         model.name = self._optic.name
         model.radius_mode = True  # always write radii
+        self._private = {}
+        self._private_model = model
         self._convert_aperture(model)
         self._convert_fields(model)
         self._convert_wavelengths(model)
@@ -328,15 +338,76 @@ class OpticToCodeVConverter:
         if named is not None:
             return {"name": named[0], "catalog": named[1]}
 
-        # Everything else -> Nd:Vd fictitious glass
-        n_d, v_d = compute_abbe_number(mat, float(self._optic.primary_wavelength))
+        # Everything else -> private glass with the exact indices
+        return {"private": self._register_private_glass(mat, surf_idx)}
 
-        mat_name = getattr(mat, "name", type(mat).__name__)
+    def _register_private_glass(self, mat: Any, surf_idx: int) -> str:
+        """Add a material to the private glass catalog and return its name.
+
+        The index is evaluated at the wavelengths in the order they are written
+        (the ``PWL`` list). Materials with the same formatted row share one name.
+
+        Args:
+            mat: The surface material.
+            surf_idx: Output surface index (used in messages).
+
+        Returns:
+            The private glass name, ``OPT1``, ``OPT2``, ...
+
+        Raises:
+            ValueError: If the system has no wavelengths, the material has no
+                index at one of them or the index is not positive.
+        """
+        model = self._private_model
+        wl_data = model.wavelengths
+        data = wl_data.get("data", [])
+        label = getattr(mat, "name", type(mat).__name__)
+        if not data:
+            raise ValueError(
+                f"Surface {surf_idx}: material '{label}' needs a private glass but "
+                "the system has no wavelengths"
+            )
+        indices: list[float] = []
+        k_max = 0.0
+        for i in wavelength_write_order(wl_data):
+            wavelength = data[i]
+            try:
+                n = _scalar(mat.n(wavelength))
+                k = _scalar(mat.k(wavelength))
+            except Exception as exc:
+                raise ValueError(
+                    f"Surface {surf_idx}: material '{label}' has no index at "
+                    f"{wavelength} um; cannot export ({exc})"
+                ) from None
+            if n <= 0:  # NaN and inf are refused by the encoder
+                raise ValueError(
+                    f"Surface {surf_idx}: non-physical index ({n!r}) of private "
+                    f"glass 'OPT{len(self._private) + 1}' at "
+                    f"{wavelength * 1000.0:.8g} nm"
+                )
+            indices.append(float(f"{n:.10g}"))
+            k_max = max(k_max, k)
+
+        if k_max > 0:
+            warnings.warn(
+                f"Surface {surf_idx}: extinction k up to {k_max:.3g} of '{label}' "
+                "is not exported; refractive indices are exact.",
+                UserWarning,
+                stacklevel=5,
+            )
+
+        key = tuple(f"{n:.10g}" for n in indices)
+        name = self._private.get(key)
+        if name is not None:
+            return name
+        name = f"OPT{len(self._private) + 1}"  # at most 8 characters
+        self._private[key] = name
+        model.private_glasses[name] = indices
         warnings.warn(
-            f"Surface {surf_idx}: glass '{mat_name}' has no CODE V catalog entry; "
-            f"writing as fictitious glass (Nd={n_d:.6f}, Vd={v_d:.2f}). "
-            "Dispersion is approximated and round-trip fidelity is not guaranteed.",
+            f"Surface {surf_idx}: glass '{label}' has no verified CODE V catalog "
+            f"entry; written as private glass '{name}' with n at the system "
+            "wavelengths.",
             UserWarning,
-            stacklevel=4,
+            stacklevel=5,
         )
-        return {"nd": n_d, "vd": v_d}
+        return name
