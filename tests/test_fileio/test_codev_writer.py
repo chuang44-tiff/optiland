@@ -1767,6 +1767,15 @@ class TestThicknessFromGlobalZ:
         if expected == 0.0:
             assert token == "0"
 
+    def test_zeroing_boundary_is_inclusive_at_1e_12(self, set_test_backend):
+        optic = _make_lens()
+        base = optic.surfaces[1].geometry.cs.z
+        optic.surfaces[2].geometry.cs.z = base + 1e-12
+        # strictly below 1e-12 is zeroed; a spacing of exactly 1e-12 is written
+        assert OpticToCodeVConverter(optic)._vertex_spacings()[1] == 1e-12
+        optic.surfaces[2].geometry.cs.z = base + 1.0000001e-12
+        assert OpticToCodeVConverter(optic)._vertex_spacings()[1] > 1e-12
+
     def test_empty_and_object_only_optics(self, set_test_backend):
         assert OpticToCodeVConverter(Optic()).convert().surfaces == {}
         optic = Optic()
