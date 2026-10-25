@@ -1257,6 +1257,21 @@ class TestPrivateGlass:
         assert model.private_glasses == {}
         assert "PRV" not in CodeVFileEncoder(model).encode()
 
+    def test_no_wavelengths_with_private_glass_raises(self, tmp_path, set_test_backend):
+        from optiland.materials import IdealMaterial
+
+        optic = _lens_with_materials(IdealMaterial(1.5))
+        optic.wavelengths.wavelengths.clear()
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(
+            ValueError,
+            match=r"Surface 1: material .* needs a private glass but the system "
+            r"has no wavelengths",
+        ):
+            save_codev_file(optic, str(path))
+        assert path.read_bytes() == b"previous design"
+
 
 # ---------------------------------------------------------------------------
 # A non-air object-space medium is refused
