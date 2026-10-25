@@ -1318,3 +1318,71 @@ class TestPrivateGlass:
             ):
                 save_codev_file(optic, str(path))
         assert path.read_bytes() == b"previous design"
+
+
+# ---------------------------------------------------------------------------
+# A non-air object-space medium is refused
+# ---------------------------------------------------------------------------
+
+
+class TestObjectMediumRefusal:
+    @staticmethod
+    def _optic(object_material) -> Optic:
+        from optiland.materials import IdealMaterial
+
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=10.0, material=object_material)
+        optic.surfaces.add(
+            index=1,
+            radius=50.0,
+            thickness=5.0,
+            material=IdealMaterial(1.7),
+            is_stop=True,
+        )
+        optic.surfaces.add(index=2)
+        optic.set_aperture(aperture_type="EPD", value=10.0)
+        optic.fields.set_type("angle")
+        optic.fields.add(y=0.0)
+        optic.wavelengths.add(value=0.5876, is_primary=True)
+        return optic
+
+    @pytest.mark.parametrize("kind", ["ideal", "catalog_air", "glass"])
+    def test_object_medium_refused_and_file_untouched(
+        self, kind, tmp_path, set_test_backend
+    ):
+        from optiland.materials import IdealMaterial, Material
+
+        material = {
+            "ideal": lambda: IdealMaterial(1.5151),
+            "catalog_air": lambda: Material("air"),
+            "glass": lambda: Material("N-BK7", "schott"),
+        }[kind]()
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(
+            NotImplementedError,
+            match=r"^Surface 0: an object-space medium cannot be exported to CODE V "
+            r"yet$",
+        ):
+            save_codev_file(self._optic(material), str(path))
+        assert path.read_bytes() == b"previous design"
+
+    def test_air_object_has_no_glass_token(self, set_test_backend):
+        import warnings
+
+        from optiland.materials import IdealMaterial
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            lines = _encode(self._optic(IdealMaterial(1.0)))
+        assert next(line for line in lines if line.startswith("SO ")) == "SO 0 10"
+
+    def test_default_object_still_exported(self, set_test_backend):
+        lines = _encode(_make_lens())
+        assert any(line.startswith("SO ") for line in lines)
+
+    def test_empty_and_object_only_optics_not_refused(self, set_test_backend):
+        assert OpticToCodeVConverter(Optic()).convert().surfaces == {}
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=1.0)
+        assert 0 in OpticToCodeVConverter(optic).convert().surfaces
