@@ -16,7 +16,10 @@ import numpy as np
 
 import optiland.backend as be
 from optiland.fileio.codev.model import CodeVDataModel
-from optiland.fileio.codev.surfaces import get_handler_for_optiland_type
+from optiland.fileio.codev.surfaces import (
+    _raw_from_radius,
+    get_handler_for_optiland_type,
+)
 from optiland.fileio.codev.writer.encoder import wavelength_write_order
 from optiland.fileio.codev.writer.glass_names import codev_glass_name
 from optiland.fileio.common import (
@@ -284,11 +287,41 @@ class OpticToCodeVConverter:
             output_idx += 1
 
         # Image surface
+        radius = 0.0
+        if len(all_surfaces) > 1:
+            radius = self._image_radius(all_surfaces[-1], output_idx)
         model.surfaces[output_idx] = {
             "type": "image",
-            "radius": 0.0,
+            "radius": radius,
             "thickness": 0.0,
         }
+
+    @staticmethod
+    def _image_radius(surface: Any, output_idx: int) -> float:
+        """Return the raw radius of the image surface (0 for a plane).
+
+        Raises:
+            NotImplementedError: If the image surface is not planar or a sphere,
+                or has a conic constant.
+        """
+        geom = surface.geometry
+        geom_str = str(geom)
+        if geom_str == "Even Asphere":
+            raise NotImplementedError(
+                f"Surface {output_idx}: an aspheric image surface cannot be "
+                "exported to CODE V yet"
+            )
+        if geom_str not in ("Planar", "Standard"):
+            raise NotImplementedError(
+                f"Surface {output_idx}: image surface geometry '{geom_str}' "
+                "cannot be exported to CODE V yet"
+            )
+        if not abs(_scalar(getattr(geom, "k", 0.0))) <= 1e-16:
+            raise NotImplementedError(
+                f"Surface {output_idx}: an image surface conic cannot be "
+                "exported to CODE V yet"
+            )
+        return _raw_from_radius(_scalar(getattr(geom, "radius", math.inf)))
 
     def _vertex_spacings(self) -> list[float]:
         """Return the axial vertex spacing after each surface.

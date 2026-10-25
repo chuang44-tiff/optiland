@@ -1664,3 +1664,104 @@ class TestThicknessFromGlobalZ:
                     assert_allclose(written, expected, rtol=1e-6, atol=1e-9)
                     checked += 1
         assert checked >= 20
+
+
+# ---------------------------------------------------------------------------
+# The image surface keeps its radius; a conic or asphere there is refused
+# ---------------------------------------------------------------------------
+
+
+def _lens_with_image(**image) -> Optic:
+    """Object at infinity, one stop surface, and an image surface from ``image``."""
+    optic = Optic()
+    optic.surfaces.add(index=0, thickness=float("inf"))
+    optic.surfaces.add(index=1, radius=50.0, thickness=45.0, is_stop=True)
+    optic.surfaces.add(index=2, **image)
+    optic.set_aperture(aperture_type="EPD", value=10.0)
+    optic.fields.set_type("angle")
+    optic.fields.add(y=0.0)
+    optic.wavelengths.add(value=0.5876, is_primary=True)
+    return optic
+
+
+class TestImageSurface:
+    def test_planar_image_writes_zero_radius(self, set_test_backend):
+        lines = _encode(_lens_with_image())
+        assert [line for line in lines if line.startswith("SI")] == ["SI 0 0"]
+
+    @pytest.mark.parametrize("radius", [-70.0, 35.5])
+    def test_image_radius_written(self, radius, set_test_backend):
+        lines = _encode(_lens_with_image(radius=radius))
+        assert [line for line in lines if line.startswith("SI")] == [f"SI {radius:g} 0"]
+
+    def test_image_radius_does_not_change_other_lines(self, set_test_backend):
+        flat = _encode(_lens_with_image())
+        curved = _encode(_lens_with_image(radius=-70.0))
+        assert [line for line in flat if not line.startswith("SI")] == [
+            line for line in curved if not line.startswith("SI")
+        ]
+
+    @pytest.mark.parametrize(
+        "image, message",
+        [
+            ({"radius": -70.0, "conic": -0.5}, "an image surface conic"),
+            (
+                {"radius": -70.0, "surface_type": "even_asphere"},
+                "an aspheric image surface",
+            ),
+            (
+                {
+                    "radius": -70.0,
+                    "surface_type": "even_asphere",
+                    "coefficients": [1e-5],
+                },
+                "an aspheric image surface",
+            ),
+            (
+                {"surface_type": "biconic", "radius_x": -70.0, "radius_y": -60.0},
+                "image surface geometry 'Biconic'",
+            ),
+        ],
+    )
+    def test_image_geometry_refused_and_file_untouched(
+        self, image, message, tmp_path, set_test_backend
+    ):
+        path = tmp_path / "existing.seq"
+        path.write_bytes(b"previous design")
+        with pytest.raises(
+            NotImplementedError,
+            match=rf"^Surface 2: {message} (cannot be exported to CODE V yet)$",
+        ):
+            save_codev_file(_lens_with_image(**image), str(path))
+        assert path.read_bytes() == b"previous design"
+
+    def test_nan_image_conic_refused(self, set_test_backend):
+        with pytest.raises(NotImplementedError, match="image surface conic"):
+            _encode(_lens_with_image(radius=-70.0, conic=float("nan")))
+
+    def test_nonfinite_image_radius_raises(self, set_test_backend):
+        with pytest.raises(ValueError, match="Surface 2: non-finite radius"):
+            _encode(_lens_with_image(radius=float("nan")))
+
+    def test_object_only_optic_keeps_a_plane_image(self, set_test_backend):
+        optic = Optic()
+        optic.surfaces.add(index=0, thickness=5.0)
+        model = OpticToCodeVConverter(optic).convert()
+        assert model.surfaces[1]["radius"] == 0.0
+
+    @pytest.mark.parametrize(
+        "name, expected",
+        [
+            ("HubbleTelescope", "SI -635.38227 0"),
+            ("NavarroWideAngleEye", "SI -12 0"),
+        ],
+    )
+    def test_sample_image_radii(self, name, expected, set_test_backend):
+        import warnings
+
+        from optiland import samples
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            lines = _encode(getattr(samples, name)())
+        assert [line for line in lines if line.startswith("SI")] == [expected]
