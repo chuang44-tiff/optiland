@@ -601,7 +601,12 @@ class TestEvenAsphereExport:
 
     @pytest.mark.parametrize(
         "coefficients",
-        [[0.0, 1e-6] + [0.0] * 8 + [1e-26], [0.0] * 11 + [1e-26]],
+        [
+            [0.0, 1e-6] + [0.0] * 8 + [1e-26],
+            [0.0] * 11 + [1e-26],
+            [0.0] * 11 + [1e-31],
+            [0.0, 1e-6] + [0.0] * 8 + [1e-43],
+        ],
     )
     def test_terms_above_r20_refused(self, coefficients, set_test_backend):
         optic = _make_asphere(coefficients, conic=-0.5)
@@ -750,6 +755,21 @@ class TestEvenAsphereExport:
         emitted = _emitted_asphere(_encode(optic))[0]
         assert emitted["asp"]
         assert emitted["letters"] == {"A": 1e-6, "B": 2e-9}
+
+    def test_padded_coefficients_from_variable_export(self, set_test_backend):
+        from optiland.optimization.variable.asphere_coeff import (
+            AsphereCoeffVariable,
+        )
+
+        # get_value() past the end of the list replaces it with a padded array.
+        optic = _make_asphere([0.0, 1e-6], conic=-0.5)
+        AsphereCoeffVariable(optic, 1, 5).get_value()
+        geom = optic.surfaces[1].geometry
+        assert not isinstance(geom.coefficients, list)
+        geom.coefficients[5] = 3e-9
+        emitted = _emitted_asphere(_encode(optic))[0]
+        assert emitted["asp"]
+        assert emitted["letters"] == {"A": 1e-6, "E": 3e-9}
 
     def test_torch_grad_coefficients_export(self, set_test_backend):
         if be.get_backend() != "torch":
