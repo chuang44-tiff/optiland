@@ -1,9 +1,9 @@
 """I0 drive-by pins for the tolerancing package.
 
-Tests for increment I0 (drive-by fixes) of the tolerancing roadmap. They are
-intentionally RED until I0 lands: the package does not yet re-export
-``MonteCarlo``, and the ``Tolerancing`` docstring still promises a
-``_optic_nominal`` deep-copy attribute that no code ever sets.
+Tests for increment I0 (drive-by fixes) of the tolerancing roadmap. They pin
+two contract facts: ``MonteCarlo`` is importable from ``optiland.tolerancing``,
+and the ``Tolerancing`` docstring makes no claim of a ``_optic_nominal``
+deep-copy attribute (none exists; reset scope is registered variables only).
 """
 
 from __future__ import annotations
