@@ -273,7 +273,7 @@ def _oracle(panel, seed, trials):
     _register_panel(twin, panel, seed=seed)
     _criterion(twin, twin.optic, panel["hy"])
     mc = MonteCarlo(twin)
-    mc.run(n=trials)
+    mc.run(trials)  # positional: MonteCarlo.run(num_iterations), monte_carlo.py:54
 
     frame = at.simulate(n=trials, seed=seed)
     return {
