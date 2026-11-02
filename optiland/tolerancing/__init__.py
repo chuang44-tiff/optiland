@@ -3,6 +3,7 @@
 from .core import Tolerancing
 from .as_built_merit import AsBuiltEstimate, AsBuiltMeritBlock
 from .multiconfig import ConfigurationGroupTolerance, MultiConfigTolerancing
+from .monte_carlo import MonteCarlo
 from .perturbation import ScalarSampler, RangeSampler, DistributionSampler, Perturbation
 from .sensitivity_analysis import SensitivityAnalysis
 from .inverse_sensitivity import InverseSensitivity
