@@ -166,7 +166,7 @@ class Tolerancing:
         return OperandEvaluator(self.operands).evaluate()
 
     def reset(self):
-        """Reset the optic to its initial state."""
+        """Reset registered perturbations and compensators to their nominal values."""
         for perturbation in self.perturbations:
             perturbation.reset()
 
