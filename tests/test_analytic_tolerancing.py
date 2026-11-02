@@ -440,8 +440,9 @@ def test_w8b_normal_far_nominal():
     _, v_v1 = _v1_offset_mv(raw[0], raw[1], raw[2], raw[3], 1.0, 0.0, 1000.0)
     assert v_v1 < 0.0, f"expected negative v at x0=1000, got {v_v1}"
 
-    # algebra through the public surface: fit d(u) = u^2 on the 3-sigma window
-    _fake(at, lambda offs: offs[0] * offs[0])
+    # algebra through the public surface: fit W8b's own configuration
+    # d(u) = u^2 + 0.1u (A2 = 1, B1 = 0.1, C0 = 0, per Appendix A W8b) on the window
+    _fake(at, lambda offs: offs[0] * offs[0] + 0.1 * offs[0])
     at.run()
     row = at.coefficients()[0]
     _assert_close(row["m"], 0.0002777777777777778)
@@ -856,9 +857,12 @@ def test_driven_predicates_four_shapes():
     _refusal(lambda: at_c.run(), error, "driven")
 
     # (d) pickup with an unresolvable attr path -> conservative refusal for
-    # every parameter family (checked here with a tilt term)
+    # every parameter family (checked here with a tilt term). The manager
+    # applies eagerly, so register a valid pickup and corrupt its attr_type
+    # afterwards: run() must refuse on the unresolvable path (REQ-043).
     at_d = panel("tilt", -0.001, 0.001, surface_number=1, axis="x")
-    at_d.optic.pickups.add(2, "surfaces.surfaces[zz].nonsense", 1)
+    at_d.optic.pickups.add(2, "thickness", 1)
+    at_d.optic.pickups.pickups[-1].attr_type = "surfaces.surfaces[i].nonsense"
     _refusal(lambda: at_d.run(), error, "driven")
 
 
@@ -1057,9 +1061,10 @@ def test_g1_snapshot_restore():
     """REQ-036 [AT] G1: the snapshot is the value at run() time, not the value
     at registration time; restore returns to the snapshot."""
     analytic, _ = _analytic()
-    at = _sweep_panel(analytic)
+    at = _edmund_panel(analytic, [("radius", {"surface_number": 1}, 0.1)])
     moved = Variable(at.optic, "radius", surface_number=1)
-    moved.variable.set_value(19.5)  # user moves the lens after registration
+    moved.variable.update_value(19.5)  # user moves the lens after registration
+    _fake(at, lambda offs: 0.0)  # fake captures nominals at the MOVED values
     snapshot = float(moved.variable.get_value())
     assert snapshot == 19.5
     at.run()
@@ -1095,8 +1100,8 @@ def test_no_updater_side_effects():
     non-term surface leaves its degree of freedom constant mid-sweep."""
     analytic, _ = _analytic()
     at = _edmund_panel(analytic, [("conic", {"surface_number": 1}, 0.1)])
-    at.optic.solves.add("marginal_ray_height", surface_idx=3, height=0.0)
-    spacing = Variable(at.optic, "thickness", surface_number=3)
+    at.optic.solves.add("marginal_ray_height", surface_idx=2, height=3.0)
+    spacing = Variable(at.optic, "thickness", surface_number=2)
     initial = float(spacing.variable.get_value())
     seen = []
 
@@ -1359,7 +1364,7 @@ def test_simulate_schema_and_column_key_identity():
     )
     _criterion(twin, twin.optic)
     mc = MonteCarlo(twin)
-    mc.run(n=3)
+    mc.run(3)  # positional: MonteCarlo.run(num_iterations), monte_carlo.py:54
     mc_columns = list(mc.get_results().columns)
     assert mc_columns == list(frame.columns)
 
