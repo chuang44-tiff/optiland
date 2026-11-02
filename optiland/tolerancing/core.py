@@ -40,6 +40,10 @@ class Tolerancing:
     adding operands (metrics), perturbations, and compensators to an optical
     system.
 
+    State restoration covers the registered variables only: reset() resets
+    the registered perturbations and compensators to their nominal values,
+    leaving the remaining properties of the optic unchanged.
+
     Args:
         optic: The optic object to be toleranced.
         method: The method to use for optimization. Defaults to 'generic'.
@@ -49,8 +53,6 @@ class Tolerancing:
         optic: The optic object to be toleranced.
         method: The method to use for optimization. Defaults to 'generic'.
         tol: The tolerance for the compensator optimizer. Defaults to 1e-5.
-        _optic_nominal: A deep copy of the optic object representing its
-            nominal state.
         operands: A list of operands in the tolerancing problem.
         perturbations: A list of perturbations applied to the optic.
         compensator: An optimizer for compensating the perturbations.
@@ -66,7 +68,8 @@ class Tolerancing:
             variable to the optimizer.
         apply_compensators(self): Applies compensators to the optic.
         evaluate(self): Evaluates the operands in the tolerancing problem.
-        reset(self): Resets the optic to its nominal state.
+        reset(self): Resets the registered perturbations and compensator
+            variables to their nominal values.
 
     """
 
