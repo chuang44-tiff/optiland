@@ -322,7 +322,7 @@ class Tolerancing:
         return OperandEvaluator(self.operands).evaluate()
 
     def reset(self):
-        """Reset the optic to its initial state."""
+        """Reset quick focus, registered perturbations and compensators to nominal."""
         # quick focus first: resetting a thickness moves the image surface
         if self.quick_focus is not None:
             self.quick_focus.reset()
