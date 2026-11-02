@@ -256,6 +256,31 @@ class MonteCarlo:
         if isinstance(key, int | np.integer):
             return self._results[self.operand_names[key]]
         return self._results[key]
+    def adopt_results(self, results: pd.DataFrame) -> None:
+        """Adopt a precomputed results table as this analysis's results.
+
+        Render a precomputed results table with the MC views: the given
+        DataFrame becomes the stored results source returned by
+        `get_results()` and plotted by `view_histogram()`, `view_cdf()`
+        and `view_heatmap()`. `run()` and the other existing methods are
+        untouched.
+
+        Args:
+            results (pd.DataFrame): A non-empty results DataFrame shaped
+                like the output of `run()`.
+
+        Raises:
+            ValueError: If results is not a pandas DataFrame, or is an
+                empty DataFrame.
+
+        """
+        if not isinstance(results, pd.DataFrame):
+            raise ValueError(
+                f"results must be a pandas DataFrame, got {type(results).__name__}"
+            )
+        if results.empty:
+            raise ValueError("results DataFrame must not be empty.")
+        self._results = results
 
     def view_histogram(self, kde: bool = True) -> tuple[Figure, NDArray[np.object_]]:
         """Displays a histogram of the data.
