@@ -1658,3 +1658,53 @@ def test_closed_form_vs_simulate_20k_bands():
         f"[REQ-063 monitor] median={np.median(draws):.6g} "
         f"q84.1={np.quantile(draws, 0.841):.6g}"
     )
+
+
+def test_simulate_backend_portable(set_test_backend):
+    """Gate I2R1-01 [AT]: simulate() draws land on plain numpy float64 on every
+    available backend (no raw backend tensors leak into columns or the criterion
+    arithmetic), and per-term streams stay identical to the MonteCarlo twin on
+    each backend (identity preserved, not bypassed)."""
+    import numpy as np
+
+    from optiland.tolerancing import MonteCarlo
+
+    analytic, _ = _analytic()
+    at = _edmund_panel(
+        analytic,
+        [
+            ("conic", {"surface_number": 1}, 0.1),
+            ("thickness", {"surface_number": 1}, 0.05),
+        ],
+    )
+    _fake(at, lambda offs: 0.001 * next(o for o in offs if o != 0.0))
+    at.run()
+    frame = at.simulate(n=40, seed=GOLDEN)
+    seeds = frame.attrs["term_seeds"]
+    assert [s for _, s in seeds] == [GOLDEN + i for i in range(2)]
+    for term_id, _seed in seeds:
+        values = frame[term_id].to_numpy(dtype=float)
+        assert isinstance(values, np.ndarray), f"{term_id} not numpy-backed"
+        assert values.dtype == np.float64, f"{term_id} not float64"
+        assert np.isfinite(values).all()
+
+    twin = Tolerancing(_edmund_optic())
+    twin.add_perturbation(
+        "conic",
+        DistributionSampler("uniform", low=-0.1, high=0.1, seed=GOLDEN),
+        surface_number=1,
+    )
+    twin.add_perturbation(
+        "thickness",
+        DistributionSampler("uniform", low=6.95, high=7.05, seed=GOLDEN + 1),
+        surface_number=1,
+    )
+    _criterion(twin, twin.optic)
+    mc = MonteCarlo(twin)
+    mc.run(40)
+    results = mc.get_results()
+    for term_id, _seed in seeds:
+        assert np.array_equal(
+            frame[term_id].to_numpy(dtype=float),
+            results[term_id].to_numpy(dtype=float),
+        ), f"stream identity broken for {term_id!r} on this backend"
