@@ -1,5 +1,6 @@
 # flake8: noqa
 
+from .analytic import AnalyticTolerancing, AnalyticTolerancingError
 from .core import Tolerancing
 from .as_built_merit import AsBuiltEstimate, AsBuiltMeritBlock
 from .multiconfig import ConfigurationGroupTolerance, MultiConfigTolerancing
