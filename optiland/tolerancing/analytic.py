@@ -187,6 +187,7 @@ class AnalyticTolerancing(Tolerancing):
                 rows.append(
                     {
                         "term_id": ids[index],
+                        "x0": snapshot[index],
                         "window": (low, high),
                         "evals": {"nominal": c_nom, "minus": minus, "plus": plus},
                         "A2": a2,
@@ -270,9 +271,10 @@ class AnalyticTolerancing(Tolerancing):
         report = result["summary"][result["crit_name"]]
         delta = np.zeros(n, dtype=float)
         outside = np.zeros(n, dtype=bool)
-        for index, perturbation in enumerate(terms):
+        for index in range(len(terms)):
             row = result["rows"][index]
-            u = draws[index] - float(perturbation.variable.variable.get_value())
+            # offsets center on the run()-time G1 snapshot x0, not the live value
+            u = draws[index] - row["x0"]
             delta += row["A2"] * u * u + row["B1"] * u + row["C0"]
             low, high = row["window"]
             outside |= (u < low) | (u > high)
@@ -443,10 +445,12 @@ class AnalyticTolerancing(Tolerancing):
         if isinstance(sampler, DistributionSampler):
             gen = sampler.generator if term_seed is None else be.default_rng(term_seed)
             params = sampler.params
+            # backend-faithful draws, landed on numpy so simulate() arithmetic
+            # and the values-hash are backend-independent (identity on numpy)
             if sampler.distribution == "uniform":
                 low, high = float(params["low"]), float(params["high"])
-                return be.random_uniform(low, high, size=n, generator=gen)
+                return be.to_numpy(be.random_uniform(low, high, n, gen)).astype(float)
             if sampler.distribution == "normal":
                 loc, scale = float(params["loc"]), float(params["scale"])
-                return be.random_normal(loc, scale, size=n, generator=gen)
+                return be.to_numpy(be.random_normal(loc, scale, n, gen)).astype(float)
         self._refuse("distribution", f"{term_id}: cannot draw", term_id)
