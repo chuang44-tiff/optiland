@@ -1683,7 +1683,14 @@ def test_simulate_backend_portable(set_test_backend):
     seeds = frame.attrs["term_seeds"]
     assert [s for _, s in seeds] == [GOLDEN + i for i in range(2)]
     for term_id, _seed in seeds:
-        values = frame[term_id].to_numpy(dtype=float)
+        column = frame[term_id]
+        # gate I2R2-01: dtype of the COLUMN itself, before any conversion —
+        # to_numpy(dtype=float) would coerce a leaked-tensor (object) column.
+        assert column.dtype == np.float64, (
+            f"{term_id} column dtype {column.dtype}, expected float64 "
+            "(raw backend tensor leak?)"
+        )
+        values = column.to_numpy(dtype=float)
         assert isinstance(values, np.ndarray), f"{term_id} not numpy-backed"
         assert values.dtype == np.float64, f"{term_id} not float64"
         assert np.isfinite(values).all()
