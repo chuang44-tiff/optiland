@@ -1,4 +1,4 @@
-"""I2 cross-check tests: AnalyticTolerancing vs full-trace MonteCarlo (REQ-051..055).
+"""Cross-check tests: AnalyticTolerancing vs full-trace MonteCarlo (REQ-051..055).
 
 The paired same-seed oracle of the frozen spec (REQ-051 rev4). numpy-only leg:
 no backend fixture is requested, mirroring the existing MC suite's posture

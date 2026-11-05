@@ -53,8 +53,8 @@ class AnalyticTolerancingError(ValueError):
     """Refusal raised by every invalid analytic-tolerancing request.
 
     Attributes:
-        code: Machine-checkable refusal code, e.g. "no-terms",
-            "duplicate-term", "criterion-count", "criterion-setup",
+        code: Machine-checkable refusal code, e.g. "cross-unsupported",
+            "no-terms", "duplicate-term", "criterion-count", "criterion-setup",
             "distribution", "zero-window", "nonfinite", "echo", "unfit".
         term_id: The offending term's str(variable), or None when the
             refusal is panel-wide.

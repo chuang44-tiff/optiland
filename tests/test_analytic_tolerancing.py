@@ -1,4 +1,4 @@
-"""I2 contract tests for AnalyticTolerancing (RED until analytic.py lands).
+"""Contract tests for AnalyticTolerancing.
 
 Unit / guardrail / refusal leg of the REQ-055 matrix (AT:: rows); test names match the
 SPEC-FROZEN REQ-055 matrix ids so the gate can find rows by name.
@@ -538,7 +538,7 @@ def test_yield_degenerate_matrix():
     from optiland.tolerancing import analytic as analytic_mod
 
     yield_fn = analytic_mod.yield_clt
-    assert yield_fn(0.009, 0.0, 0.008) == 0.0  # exact degenerate branch per the model definition
+    assert yield_fn(0.009, 0.0, 0.008) == 0.0  # exact degenerate branch per the model
     assert yield_fn(0.0033, 0.0, 0.008) == 1.0
     assert yield_fn(0.008, 0.0, 0.008) == 1.0  # M == L counts as meeting
     # public-surface M == L edge: flat panel (M = 0, S = 0), limit L = 0
@@ -1230,7 +1230,7 @@ def test_module_surface_subclass():
 
 def test_package_exports():
     """REQ-008 [AT]: the package __init__ exports both new names (and MonteCarlo,
-    the I0 export-defect fix)."""
+    the earlier export defect fix)."""
     from optiland.tolerancing import (
         AnalyticTolerancing,
         AnalyticTolerancingError,
