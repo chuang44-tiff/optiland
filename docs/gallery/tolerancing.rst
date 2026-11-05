@@ -12,3 +12,4 @@ inverse sensitivity and yield, see the :doc:`../tolerancing_guide` and
     tolerancing/sensitivity
     tolerancing/monte_carlo
     tolerancing/compensators
+    tolerancing/analytic

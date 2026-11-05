@@ -278,8 +278,8 @@ Tolerance a system
    * - estimate manufacturing yield with Monte Carlo?
      - :doc:`Tutorial 6b <examples/Tutorial_6b_Monte_Carlo_Tolerancing_Analysis>`,
        :doc:`gallery/tolerancing/monte_carlo`
-    * - get an instant closed-form estimate and zero-trace what-ifs?
-      - :doc:gallery/tolerancing/analytic
+   * - get an instant closed-form estimate and zero-trace what-ifs?
+     - :doc:`gallery/tolerancing/analytic`
    * - add a compensator (e.g. refocus) to the analysis?
      - :doc:`gallery/tolerancing/compensators`,
        :ref:`Tolerancing Guide: compensators <tolerancing_compensators>`
