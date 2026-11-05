@@ -61,8 +61,7 @@ RT_TERMS = [
     ("radius", {"surface_number": 1}, 0.05),
     ("radius", {"surface_number": 5}, 0.05),
     ("radius", {"surface_number": 7}, 0.05),
-    # CR-I2-01 (owner ruling 2026-11-04): was 0.1; REQ-054 band-failure re-pick,
-    # measured observations in _local/tor-spec/I2/CHANGE-REQUEST-I2-01.md
+    # window re-picked 0.1 -> 0.02 mm after a measured band failure (2026-11-04)
     ("thickness", {"surface_number": 13}, 0.02),
     ("tilt", {"surface_number": 7, "axis": "x"}, 5.2360e-3),
     ("decenter", {"surface_number": 5, "axis": "y"}, 0.05),

@@ -538,7 +538,7 @@ def test_yield_degenerate_matrix():
     from optiland.tolerancing import analytic as analytic_mod
 
     yield_fn = analytic_mod.yield_clt
-    assert yield_fn(0.009, 0.0, 0.008) == 0.0  # reference-package defect counterexample
+    assert yield_fn(0.009, 0.0, 0.008) == 0.0  # exact degenerate branch per the model definition
     assert yield_fn(0.0033, 0.0, 0.008) == 1.0
     assert yield_fn(0.008, 0.0, 0.008) == 1.0  # M == L counts as meeting
     # public-surface M == L edge: flat panel (M = 0, S = 0), limit L = 0

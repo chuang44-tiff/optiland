@@ -1,11 +1,19 @@
-"""Closed-form quadratic-surrogate analytic tolerancing (I2 / M0).
+"""Closed-form quadratic-surrogate analytic tolerancing (M0).
 
 AnalyticTolerancing fits dC(u) = A2*u**2 + B1*u + C0 per term from a 3-point
 stencil, propagates the shipped closed-form sampler moments in offset space
-(REQ-021) and simulates the model in closed form with per-term clone samplers
-— zero ray traces outside the 2K+2 sweep. M0 hazard (REQ-046): aperture
-vignetting yields no NaN signal, so in-window response kinks are invisible;
-decenter/tilt-heavy panels are the at-risk class. Angles stay radians.
+and simulates the model in closed form with per-term clone samplers — zero
+ray traces outside the 2K+2 sweep. M0 hazard: aperture vignetting yields no
+NaN signal, so in-window response kinks are invisible; decenter/tilt-heavy
+panels are the at-risk class. Angles stay radians.
+
+Worked example W1 (hand-checkable): a symmetric stencil h = 0.1 with
+measured deltas d- = 0.004 and d+ = 0.006 gives A2 = (d+ + d-)/(2*h**2)
+= 1/2, B1 = (d+ - d-)/(2*h) = 1/100 and C0 = 0. For a term uniform on
+(x0 - 0.1, x0 + 0.1) the central moments are nu2 = 1/300 and nu4 =
+1/50000; with mu1 = mu3 = 0 by symmetry the offset-space combine gives
+m = A2*nu2 + B1*mu1 + C0 = 1/600 and v = A2**2*(nu4 - nu2**2) +
+B1**2*nu2 = 23/9000000. The test suite pins these floats.
 """
 # NOTICE: implementation of published tolerance mathematics (second-moment /
 # root-sum-square propagation with response-surface fitting). Written natively
@@ -62,7 +70,7 @@ def yield_clt(m, s, limit):
     """CLT yield P(C <= limit) from panel mean and standard deviation.
 
     Args:
-        m: Combined panel mean of the criterion delta (REQ-022 sum).
+        m: Combined panel mean of the criterion delta (sum over terms).
         s: Combined panel standard deviation (sqrt of the variance sum).
         limit: Allowed criterion delta L, in criterion units.
 
@@ -126,7 +134,7 @@ class AnalyticTolerancing(Tolerancing):
 
     run() costs exactly 2K+2 evaluator calls; simulate() traces nothing, and
     every exit path restores the run()-time snapshot and re-syncs
-    Perturbation.value (REQ-036). M0 hazard (REQ-046): vignetting is
+    Perturbation.value. M0 hazard: vignetting is
     invisible — vignetted rays keep finite coordinates at zero intensity —
     so in-window kinks never reach the stencil; decenter/tilt-heavy panels
     are the at-risk class. cross must stay empty (cross-unsupported).
@@ -151,7 +159,7 @@ class AnalyticTolerancing(Tolerancing):
         """Fit the quadratic surrogates with exactly 2K+2 evaluator calls.
 
         Every exit path restores the run()-time snapshot and re-syncs
-        Perturbation.value (REQ-036); writes never go through the updater.
+        Perturbation.value; writes never go through the updater.
         """
         terms = self.perturbations
         ids = [str(p.variable) for p in terms]
@@ -231,7 +239,7 @@ class AnalyticTolerancing(Tolerancing):
         return rows
 
     def coefficients(self):
-        """Return the published per-term rows in registration order (REQ-059).
+        """Return the published per-term rows in registration order.
 
         Returns:
             List of dicts with keys term_id, x0 (the run()-time snapshot),
@@ -243,12 +251,12 @@ class AnalyticTolerancing(Tolerancing):
         return self._result["rows"]
 
     def summary(self):
-        """Return the closed-form panel summary (REQ-060).
+        """Return the closed-form panel summary.
 
         Returns:
             {criterion column name: {"C_nom", "M", "S", "V"}} with the nominal
             criterion value C_nom, combined mean delta M, combined variance V
-            (explicit-loop sum, REQ-032) and S = sqrt(V).
+            (explicit-loop sum) and S = sqrt(V).
         """
         self._require_results()
         return self._result["summary"]
@@ -258,7 +266,7 @@ class AnalyticTolerancing(Tolerancing):
 
         Returns:
             {"rows": {"50.0", "84.1", "97.7", "99.9"}, "metadata": {"gated",
-            "exploratory"}}; the 99.9 row is exploratory (REQ-023 quantile
+            "exploratory"}}; the 99.9 row is exploratory (quantile
             convention), the other three are acceptance-gated.
         """
         self._require_results()
@@ -271,7 +279,7 @@ class AnalyticTolerancing(Tolerancing):
         }
 
     def yield_at(self, c_max):
-        """Return the CLT yield at absolute limit c_max (REQ-024).
+        """Return the CLT yield at absolute limit c_max.
 
         Args:
             c_max: Absolute criterion limit; the yield is P(C <= c_max) under
@@ -288,7 +296,7 @@ class AnalyticTolerancing(Tolerancing):
     def simulate(self, n=1000, seed=None, limit=None):
         """Draw n samples per term in closed form; publish the frame (zero traces).
 
-        Per-term clone samplers seeded S + i (REQ-051 rev3) are drawn
+        Per-term clone samplers seeded S + i are drawn
         vectorized; term columns hold absolute drawn values and the criterion
         column holds C_nom plus the summed closed-form quadratic response.
         Beyond-stencil draws are reported, never truncated.
@@ -367,7 +375,7 @@ class AnalyticTolerancing(Tolerancing):
         """Render the published frame through the MonteCarlo CDF view.
 
         The frame is adopted through MonteCarlo.adopt_results, so plots use the
-        identical rendering path as a real Monte-Carlo run (REQ-016a).
+        identical rendering path as a real Monte-Carlo run.
         """
         return self._borrowed_mc().view_cdf()
 
