@@ -9,10 +9,9 @@ tolerance analysis and its response-surface fitting companion:
   line of work (1978).
 - Tolerance synthesis by response-surface fitting: L. W. Adams (1986).
 - Quantile reporting as nominal ± k·sigma: standard normal-quantile practice.
-- The yield estimate uses the central limit theorem, Φ((L − M)/S), with exact
-  deterministic-limit branches for S = 0 (a provably-passing criterion yields
-  exactly 1.0; a provably-failing one exactly 0.0 — a correction of the
-  classical formula's degenerate branch, derived and pinned here).
+- The yield estimate uses the central limit theorem, Φ((L − M)/S); the model
+  defines the S = 0 branch exactly (a provably-passing criterion yields exactly
+  1.0; a provably-failing one exactly 0.0 — derived and pinned here).
 
 Every algorithm above is published mathematics. The implementation is native to
 this repository: written against a test-pinned specification, with all numeric
@@ -28,18 +27,19 @@ constants traceable to that specification.
   re-pick executed as a documented change-request with attached measurements
   (validation-panel acceptance is governed by band gates, never by moving
   thresholds).
-- 2026-11-04/05 — Increment audits passed; backend-portability leg added
+- 2026-11-04 — Increment audits passed; backend-portability leg added
   (numpy and torch).
+- 2026-11-05 — Documentation and gallery notebook authored.
 
 ## Validation posture
 
 All acceptance numbers are produced inside this repository against this
 repository's own code and samples: `Edmund_49_847` and `ReverseTelephoto` from
 `optiland/samples/`, a seeded `MonteCarlo` from this repository's own tolerancing
-lane as the paired reference estimator, and hand-computable worked examples in
-the module docstrings. Shared per-term random streams make the comparison
-measure model bias rather than sampling luck. No third-party output tables are
-vendored anywhere in these commits.
+lane as the paired reference estimator; hand-computable worked examples live in
+the module docstrings and their float pins in the test suite. Shared per-term random
+streams make the comparison measure model bias rather than sampling luck. No third-party
+output tables are vendored anywhere in these commits.
 
 ## Negatives list
 
