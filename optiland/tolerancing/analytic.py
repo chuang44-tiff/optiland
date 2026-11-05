@@ -7,6 +7,10 @@ stencil, propagates the shipped closed-form sampler moments in offset space
 vignetting yields no NaN signal, so in-window response kinks are invisible;
 decenter/tilt-heavy panels are the at-risk class. Angles stay radians.
 """
+# NOTICE: implementation of published tolerance mathematics (second-moment /
+# root-sum-square propagation with response-surface fitting). Written natively
+# for this repository; see PROVENANCE.md for the lineage and the validation
+# posture (paired against this repository's own MonteCarlo, repo samples only).
 
 from __future__ import annotations
 
@@ -38,7 +42,15 @@ _LADDER_KEYS = ("50.0", "84.1", "97.7", "99.9")
 
 
 class AnalyticTolerancingError(ValueError):
-    """Refusal carrying the REQ-042 code and an optional offending term id."""
+    """Refusal raised by every invalid analytic-tolerancing request.
+
+    Attributes:
+        code: Machine-checkable refusal code, e.g. "no-terms",
+            "duplicate-term", "criterion-count", "criterion-setup",
+            "distribution", "zero-window", "nonfinite", "echo", "unfit".
+        term_id: The offending term's str(variable), or None when the
+            refusal is panel-wide.
+    """
 
     def __init__(self, message, code, term_id=None):
         super().__init__(message)
@@ -47,7 +59,17 @@ class AnalyticTolerancingError(ValueError):
 
 
 def yield_clt(m, s, limit):
-    """CLT yield P(C <= limit); degenerate s == 0 gives 1.0 if m <= limit else 0.0."""
+    """CLT yield P(C <= limit) from panel mean and standard deviation.
+
+    Args:
+        m: Combined panel mean of the criterion delta (REQ-022 sum).
+        s: Combined panel standard deviation (sqrt of the variance sum).
+        limit: Allowed criterion delta L, in criterion units.
+
+    Returns:
+        Phi((limit - m) / s); degenerate branch exact: s == 0 gives
+        1.0 if m <= limit else 0.0 (m == limit counts as meeting).
+    """
     if s == 0.0:
         return 1.0 if m <= limit else 0.0
     return 0.5 * (1.0 + math.erf((limit - m) / (s * math.sqrt(2.0))))
@@ -209,17 +231,36 @@ class AnalyticTolerancing(Tolerancing):
         return rows
 
     def coefficients(self):
-        """Return the published per-term rows in registration order (REQ-059)."""
+        """Return the published per-term rows in registration order (REQ-059).
+
+        Returns:
+            List of dicts with keys term_id, x0 (the run()-time snapshot),
+            window, evals (nominal/minus/plus responses), A2, B1, C0, m, v,
+            flags (the guardrail flags) and share (variance share; None when
+            the panel variance is zero).
+        """
         self._require_results()
         return self._result["rows"]
 
     def summary(self):
-        """Return {criterion column: {C_nom, M, S, V}} (REQ-060)."""
+        """Return the closed-form panel summary (REQ-060).
+
+        Returns:
+            {criterion column name: {"C_nom", "M", "S", "V"}} with the nominal
+            criterion value C_nom, combined mean delta M, combined variance V
+            (explicit-loop sum, REQ-032) and S = sqrt(V).
+        """
         self._require_results()
         return self._result["summary"]
 
     def ladder(self):
-        """Return the percentile ladder rows M + kS with gating metadata."""
+        """Return the percentile ladder M + kS for k = 0, 1, 2, 3.
+
+        Returns:
+            {"rows": {"50.0", "84.1", "97.7", "99.9"}, "metadata": {"gated",
+            "exploratory"}}; the 99.9 row is exploratory (REQ-023 quantile
+            convention), the other three are acceptance-gated.
+        """
         self._require_results()
         report = self._result["summary"][self._result["crit_name"]]
         steps = (report["M"] + k * report["S"] for k in (0.0, 1.0, 2.0, 3.0))
@@ -230,7 +271,16 @@ class AnalyticTolerancing(Tolerancing):
         }
 
     def yield_at(self, c_max):
-        """Return the float CLT yield at limit L = c_max - C_nom (REQ-024)."""
+        """Return the CLT yield at absolute limit c_max (REQ-024).
+
+        Args:
+            c_max: Absolute criterion limit; the yield is P(C <= c_max) under
+                the normal model N(C_nom + M, S^2), i.e. limit L = c_max - C_nom.
+
+        Returns:
+            Float yield in [0, 1] with the exact degenerate branches of
+            yield_clt.
+        """
         self._require_results()
         report = self._result["summary"][self._result["crit_name"]]
         return float(yield_clt(report["M"], report["S"], c_max - report["C_nom"]))
@@ -242,6 +292,20 @@ class AnalyticTolerancing(Tolerancing):
         vectorized; term columns hold absolute drawn values and the criterion
         column holds C_nom plus the summed closed-form quadratic response.
         Beyond-stencil draws are reported, never truncated.
+
+        Args:
+            n: Number of trials (default 1000).
+            seed: Base seed; term i draws from S + i. None uses fresh entropy
+                but the per-term seeds are still recorded in
+                frame.attrs["term_seeds"].
+            limit: Optional absolute criterion limit; publishes empirical
+                frame.attrs["yield"] and ["yield_se"].
+
+        Returns:
+            pandas.DataFrame with one column per term (absolute drawn values)
+            plus the criterion column, keyed as MonteCarlo.get_results() keys
+            it; attrs carry seed, term_seeds, n, values_hash,
+            beyond_stencil_frac and the vignette disclosure flag.
         """
         self._require_results()
         result = self._result
@@ -282,15 +346,29 @@ class AnalyticTolerancing(Tolerancing):
         return frame
 
     def get_results(self):
-        """Return the published simulate() frame (empty before first simulate)."""
+        """Return the most recent simulate() frame (empty frame before the first call).
+
+        Returns:
+            pandas.DataFrame with the same column convention as
+            MonteCarlo.get_results(), so MonteCarlo.adopt_results accepts it.
+        """
         return self._frame
 
     def view_histogram(self, kde=True):
-        """Render the published frame through the MonteCarlo histogram view."""
+        """Render the published frame through the MonteCarlo histogram view.
+
+        Args:
+            kde: Overlay a kernel density estimate (passed through to the
+                MonteCarlo view; frame adopted via MonteCarlo.adopt_results).
+        """
         return self._borrowed_mc().view_histogram(kde=kde)
 
     def view_cdf(self):
-        """Render the published frame through the MonteCarlo CDF view."""
+        """Render the published frame through the MonteCarlo CDF view.
+
+        The frame is adopted through MonteCarlo.adopt_results, so plots use the
+        identical rendering path as a real Monte-Carlo run (REQ-016a).
+        """
         return self._borrowed_mc().view_cdf()
 
     def _borrowed_mc(self):
