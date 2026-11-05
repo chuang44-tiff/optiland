@@ -36,8 +36,8 @@ constants traceable to that specification.
 All acceptance numbers are produced inside this repository against this
 repository's own code and samples: `Edmund_49_847` and `ReverseTelephoto` from
 `optiland/samples/`, a seeded `MonteCarlo` from this repository's own tolerancing
-lane as the paired reference estimator; hand-computable worked examples live in
-the module docstrings and their float pins in the test suite. Shared per-term random
+lane as the paired reference estimator; a hand-checkable worked example (W1) in
+the module docstring and its float pins in the test suite. Shared per-term random
 streams make the comparison measure model bias rather than sampling luck. No third-party
 output tables are vendored anywhere in these commits.
 
