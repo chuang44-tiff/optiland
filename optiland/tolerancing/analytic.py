@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import math
-import re
 import warnings
 
 import numpy as np
@@ -20,7 +19,6 @@ import pandas as pd
 
 import optiland.backend as be
 from optiland.distribution import BaseDistribution
-from optiland.solves import CurvatureSolve, QuickFocusSolve, ThicknessSolve
 from optiland.tolerancing.core import Tolerancing
 from optiland.tolerancing.monte_carlo import MonteCarlo
 from optiland.tolerancing.perturbation import (
@@ -28,7 +26,6 @@ from optiland.tolerancing.perturbation import (
     RangeSampler,
     ScalarSampler,
 )
-from optiland.utils import get_attr_by_path
 
 # REQ-049 rev4 pinned constants (the ONLY hardcoded guardrail numbers).
 _POINTS_FLOOR = 1e-10
@@ -38,14 +35,6 @@ _SYMMETRY_FLOOR = 1e-12
 _ECHO_TOL = 1e-12
 _BEYOND_WARN = 0.01
 _LADDER_KEYS = ("50.0", "84.1", "97.7", "99.9")
-_TERM_ATTRS = {
-    "conic": ("conic", "k"),
-    "decenter": ("decenter", "x", "y"),
-    "radius": ("radius", "reciprocal_radius"),
-    "thickness": ("thickness", "z"),
-    "tilt": ("tilt", "rx", "ry"),
-}
-_TAILS = set().union(*_TERM_ATTRS.values())
 
 
 class AnalyticTolerancingError(ValueError):
@@ -154,13 +143,9 @@ class AnalyticTolerancing(Tolerancing):
                 "criterion-count", f"exactly one criterion, got {len(self.operands)}"
             )
         self._check_criterion(self.operands[0])
-        if self.compensator.has_variables:
-            self._refuse("driven-compensator", "compensators make the panel driven")
         snapshot = [float(p.variable.variable.get_value()) for p in terms]
         windows = []
         for index, perturbation in enumerate(terms):
-            if self._driven(perturbation):
-                self._refuse("driven", "driven by a solve or pickup", ids[index])
             if not math.isfinite(snapshot[index]):
                 self._refuse(
                     "nonfinite", "non-finite value; use reciprocal_radius", ids[index]
@@ -338,37 +323,6 @@ class AnalyticTolerancing(Tolerancing):
             self._refuse("criterion-setup", "nan_policy must be 'propagate'")
         if data.get("wavelength") == "all":
             self._refuse("criterion-setup", "wavelength must be numeric, not 'all'")
-
-    def _driven(self, perturbation):
-        variable = perturbation.variable
-        term_type = variable.type.replace("reciprocal_", "")
-        surface = variable.kwargs.get("surface_number")
-        solves = self.optic.solves.solves
-        picks = self.optic.pickups.pickups
-        if term_type == "radius" and any(
-            isinstance(s, CurvatureSolve) and s.surface_idx == surface for s in solves
-        ):
-            return True
-        if term_type == "thickness" and any(
-            isinstance(s, ThicknessSolve | QuickFocusSolve) for s in solves
-        ):
-            return True
-        return any(self._pickup_drives(p, term_type, surface) for p in picks)
-
-    def _pickup_drives(self, pickup, term_type, surface):
-        if pickup.target_surface_idx != surface:
-            return False
-        names = _TERM_ATTRS.get(term_type, (term_type,))
-        attr = str(pickup.attr_type)
-        if "." not in attr:
-            return attr in names or attr.split("_", 1)[0] in names
-        probe = re.sub(r"\[[^\]]*\]", f"[{pickup.target_surface_idx}]", attr)
-        try:
-            get_attr_by_path(self.optic, probe)
-        except Exception:
-            return True
-        tail = probe.rsplit(".", 1)[-1].split("[", 1)[0].lower()
-        return tail in names or tail not in _TAILS
 
     def _window(self, perturbation, x0, term_id):
         # ((lo, hi), moments(center=x0)) from the REQ-017 window table; every
