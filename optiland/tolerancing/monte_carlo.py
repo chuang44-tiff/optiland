@@ -256,6 +256,7 @@ class MonteCarlo:
         if isinstance(key, int | np.integer):
             return self._results[self.operand_names[key]]
         return self._results[key]
+
     def adopt_results(self, results: pd.DataFrame) -> None:
         """Adopt a precomputed results table as this analysis's results.
 
