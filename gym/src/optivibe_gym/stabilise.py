@@ -170,7 +170,10 @@ def _stop_hint_text(row: dict[str, Any]) -> str | None:
 
 
 def stabilise_row(
-    row: dict[str, Any], rings: int = 6, gate: float = GATE_WAVES
+    row: dict[str, Any],
+    rings: int = 6,
+    gate: float = GATE_WAVES,
+    notes: list[str] | None = None,
 ) -> dict[str, Any]:
     """Stabilise one row.
 
@@ -178,12 +181,17 @@ def stabilise_row(
         row: The parsed JSON row.
         rings: Rays (rings) per wavefront evaluation.
         gate: Highest RMS wavefront error kept, in waves.
+        notes: The row's entries from the class's ``notes.jsonl``. A row whose
+            notes say its aspheres are not structured is dropped: traced as
+            spheres it is a different lens.
 
     Returns:
         A report with ``id``, ``kept``, ``reason``, the chosen stop and focus,
         the scan, flags, and (when kept) ``row``: the stabilised JSON row.
     """
     rid = row.get("id", "?")
+    if any("not structured" in n and "asphere" in n for n in notes or []):
+        return {"id": rid, "kept": False, "reason": "load: aspheres not structured"}
     try:
         loaded = row_to_design(row)
     except (RowError, KeyError, ValueError) as exc:
@@ -201,6 +209,10 @@ def stabilise_row(
     flags = [f for f in base.flags if not f.startswith("stop:")]
     table_stop = [k for k, s in enumerate(base.surfaces) if s.is_stop]
     table_stop = table_stop if "stop: PLACEHOLDER" not in " ".join(base.flags) else []
+    # A table row labelled as the diaphragm is the patent's own stop.
+    table_stop = table_stop or [
+        k for k, lab in enumerate(labels) if re.search(r"diaphragm|stop", lab, re.I)
+    ]
 
     scan: dict[int, float] = {}
     for k in range(len(base.surfaces)):
@@ -276,7 +288,7 @@ def stabilise_row(
     return report
 
 
-def _work(args: tuple[dict[str, Any], int, float]) -> dict[str, Any]:
+def _work(args: tuple[dict[str, Any], int, float, list[str]]) -> dict[str, Any]:
     return stabilise_row(*args)
 
 
@@ -302,12 +314,18 @@ def stabilise_dir(
     """
     data_dir, out_dir = Path(data_dir), Path(out_dir)
     work: list[tuple[Path, dict[str, Any]]] = []
+    notes: dict[str, list[str]] = {}
     for path in sorted(data_dir.glob("*/*.jsonl")):
-        if path.name == "notes.jsonl":
-            continue
         with open(path, encoding="utf-8") as fh:
-            work += [(path, json.loads(line)) for line in fh if line.strip()]
-    args = [(row, rings, gate) for _, row in work]
+            rows = [json.loads(line) for line in fh if line.strip()]
+        if path.name == "notes.jsonl":
+            for n in rows:
+                notes.setdefault(n.get("id", ""), []).extend(
+                    map(str, n.get("notes", []))
+                )
+        else:
+            work += [(path, row) for row in rows]
+    args = [(row, rings, gate, notes.get(row.get("id", ""), [])) for _, row in work]
     if jobs > 1:
         import multiprocessing as mp
 

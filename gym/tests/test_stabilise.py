@@ -101,3 +101,19 @@ def test_stabilise_dir_writes_rows_and_report(tmp_path):
     lines = (tmp_path / "out" / "camera-prime" / "camera-prime.jsonl").read_text().splitlines()
     assert len(lines) == 1
     assert (tmp_path / "out" / "stabilise_report.json").exists()
+
+
+def test_unstructured_asphere_row_is_dropped():
+    """A row whose notes say its aspheres are missing is not traced as spheres."""
+    rep = stabilise_row(TRIPLET, notes=["aspheres present but not structured here: {}"])
+    assert not rep["kept"]
+    assert "aspheres" in rep["reason"]
+
+
+def test_diaphragm_row_is_the_stop():
+    """A table row labelled as the diaphragm is taken as the patent's stop."""
+    row = copy.deepcopy(TRIPLET)
+    row["surfaces"][4]["label_in_patent"] = "4(Diaphragm)"
+    rep = stabilise_row(row, rings=4)
+    assert rep["stop_label"] == "4(Diaphragm)"
+    assert rep["stop_source"] == "patent table"
