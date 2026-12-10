@@ -1,6 +1,6 @@
 """Stock-model pass rate on gym tasks: can the model do the task at all before RL? (no training)
 
-    python eval_stock.py --model <path> --data <patent_gym dir> --out <dir> [--samples 8 --modes design,fix]
+    python eval_stock.py --model <path> --data <patent_gym dir> --out <dir> [--samples 8 --modes fix]
     python eval_stock.py --model <path> --env toy --out <dir>          # plumbing check, no patent data
 
 Every task x mode runs --samples episodes at temperature 1 (what RL would see). Writes:
@@ -26,7 +26,9 @@ def main():
     ap.add_argument("--env", choices=["gym", "toy"], default="gym")
     ap.add_argument("--out", required=True)
     ap.add_argument("--samples", type=int, default=8)
-    ap.add_argument("--modes", default="design,fix")
+    # owner 2026-12-10: the optimization route (fix mode: improve a given, broken lens) first; blind
+    # end-to-end design from the spec stays off until they ask for it
+    ap.add_argument("--modes", default="fix", help="comma list of fix,design (design = blind end-to-end)")
     ap.add_argument("--max-tasks", type=int, default=0, help="0 = every task in --data")
     ap.add_argument("--max-edit-rounds", type=int, default=3)
     ap.add_argument("--max-new", type=int, default=4096)

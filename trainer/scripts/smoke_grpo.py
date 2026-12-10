@@ -3,7 +3,7 @@
     python smoke_grpo.py --data <patent_gym dir> --out <run dir> [--steps 6 --tasks 2 --group 4]
     python smoke_grpo.py --dry --data ... --out ...      # CPU, tiny random model of the same architecture
 
-Each step: `tasks` patent tasks x `group` episodes (one GRPO group per task), alternating design and fix mode.
+Each step: `tasks` patent tasks x `group` episodes (one GRPO group per task), fix mode by default (--modes).
 Writes <out>/episodes.jsonl, <out>/renders/*.png, <out>/adapter/ and a GPU-console job file (~/.gpu-console/jobs).
 Stops cleanly at --steps or when --budget-min runs out (the step in flight finishes first).
 """
@@ -80,15 +80,16 @@ def tiny_model(model_path):
     return AutoModelForImageTextToText.from_config(cfg, dtype=torch.float32)
 
 
-def task_keys(data_dir, n_steps, tasks_per_step, group, seed):
-    """Prompt keys "task|mode|seed", one per task slot; TRL repeats each `group` times. Modes alternate."""
+def task_keys(data_dir, n_steps, tasks_per_step, group, seed, modes=("fix",)):
+    """Prompt keys "task|mode|seed", one per task slot; TRL repeats each `group` times. Modes cycle through
+    `modes` (default fix only: the owner's optimization route first, no blind end-to-end design yet)."""
     from optivibe_gym.patent_loader import load_dataset
     rows = load_dataset(data_dir)
     rng = random.Random(seed)
     keys = []
     for i in range(n_steps * tasks_per_step):
         r = rng.choice(rows)
-        keys.append(f"{r.id}|{'design' if i % 2 == 0 else 'fix'}|{rng.randrange(10_000)}")
+        keys.append(f"{r.id}|{modes[i % len(modes)]}|{rng.randrange(10_000)}")
     return keys
 
 
@@ -104,6 +105,7 @@ def main():
     ap.add_argument("--tasks", type=int, default=2, help="tasks (GRPO groups) per step")
     ap.add_argument("--group", type=int, default=4, help="episodes per task (G)")
     ap.add_argument("--max-edit-rounds", type=int, default=3)
+    ap.add_argument("--modes", default="fix", help="fix (optimization route, default) and/or design (blind end-to-end)")
     ap.add_argument("--max-new", type=int, default=3072, help="token cap per model turn (thinking + answer)")
     ap.add_argument("--max-total", type=int, default=14000, help="token cap per episode (prompt + all turns)")
     ap.add_argument("--workers", type=int, default=12)
@@ -232,7 +234,7 @@ def run(args, job):
     if args.env == "toy":
         keys = [f"toy{i}|design|{i}" for i in range(args.steps * args.tasks)]
     else:
-        keys = task_keys(args.data, args.steps, args.tasks, G, args.seed)
+        keys = task_keys(args.data, args.steps, args.tasks, G, args.seed, tuple(args.modes.split(",")))
     cfg = GRPOConfig(output_dir=os.path.join(args.out, "trainer"), per_device_train_batch_size=1,
                      gradient_accumulation_steps=B, num_generations=G, max_steps=args.steps,
                      learning_rate=args.lr, lr_scheduler_type="constant", beta=0.0, logging_steps=1,
