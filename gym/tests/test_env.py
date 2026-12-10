@@ -42,7 +42,7 @@ def test_design_episode(tmp_path):
     """Round 1 takes a table, round 2 an edit list, DONE ends the episode."""
     env = make_env(tmp_path, max_edit_rounds=5)
     first = env.reset("TEST-doublet", mode="design")
-    assert "spec:" in first
+    assert "0.5876" in first  # the spec (its wavelengths) is in the first message
     assert env.info["element_count"] == 2
     table = json.dumps(design_to_table(env.tasks["TEST-doublet"].design))
     r1 = env.step(table)
@@ -68,7 +68,7 @@ def test_malformed_rounds_count(tmp_path):
     env = make_env(tmp_path, max_edit_rounds=1)
     env.reset("TEST-doublet")
     r1 = env.step("")
-    assert "issue_empty_output" in r1["report_text"]
+    assert env._say("issue_empty_output") in r1["report_text"]
     assert r1["score_breakdown"]["malformed"] == 1.0
     assert env.step("")["done"]
     assert env.final_reward() == pytest.approx(-1.0 - 0.02)
@@ -99,7 +99,7 @@ def test_no_op_edits_earn_nothing_in_fix_mode(tmp_path):
     env = make_env(tmp_path, max_edit_rounds=3)
     env.reset("TEST-doublet", mode="fix", seed=3)
     r = env.step("SET T3 " + str(env._ep.base.surfaces[2].thickness))
-    assert "issue_no_change" in r["report_text"]
+    assert env._say("issue_no_change") in r["report_text"]
     env.step("DONE")
     assert env.final_reward() == pytest.approx(0.0 - 0.02)
 
