@@ -15,7 +15,7 @@ import os
 import pickle
 import re
 import string
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -65,6 +65,10 @@ class EnvConfig:
             only for gains beyond re-optimizing the previous design without
             edits (one extra optimization per round). Fix mode always uses
             its no-edit baseline.
+        converged_iters: Optimizer iterations for the evaluation-only
+            converged comparison (``converged_score``); never used in the
+            training reward.
+        converged_timeout_s: Wall-clock limit of each converged polish.
     """
 
     max_edit_rounds: int = 5
@@ -76,6 +80,8 @@ class EnvConfig:
     fix_min_gap: float = 0.1
     fix_tries: int = 5
     design_no_edit_baseline: bool = False
+    converged_iters: int = 200
+    converged_timeout_s: float = 900.0
 
 
 def load_phrases(path: str | Path | None = None) -> dict[str, str]:
@@ -122,6 +128,7 @@ class _Episode:
     ref_total: float
     target_efl: float
     limits: Limits | None = None
+    start: Design | None = None
     base: Design | None = None
     current_total: float = -1.0
     n_opt: int = 0
@@ -215,7 +222,11 @@ class Env:
     # ----- references -----
 
     def _measure(
-        self, design: Design, efl: float, limits: Limits | None = None
+        self,
+        design: Design,
+        efl: float,
+        limits: Limits | None = None,
+        cfg: ScoreConfig | None = None,
     ) -> Measurement:
         """Measure a design, cached by its content and the score config.
 
@@ -224,7 +235,7 @@ class Env:
         its measurement through ``cache_dir``.
         """
         key = hashlib.sha256(
-            f"{design!r}|{efl!r}|{self.scfg!r}|{limits!r}".encode()
+            f"{design!r}|{efl!r}|{cfg or self.scfg!r}|{limits!r}".encode()
         ).hexdigest()
         key = key[:24]
         if key in self._memo:
@@ -234,7 +245,7 @@ class Env:
             with open(path, "rb") as fh:
                 self._memo[key] = pickle.load(fh)
             return self._memo[key]
-        m = measure(design, efl, self.scfg, limits)
+        m = measure(design, efl, cfg or self.scfg, limits)
         self._memo[key] = m
         if path and m.error is None:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -290,6 +301,7 @@ class Env:
                 if start_total <= ref_total - self.cfg.fix_min_gap:
                     break
             ep.base, ep.perturbation, ep.start_total = broken, log, start_total
+            ep.start = broken
             ep.chain, ep.current_total = [start], start_total
             parts += [self._say("start_table"), self._table_text(broken)]
         self._ep = ep
@@ -451,6 +463,52 @@ class Env:
             return 0.0
         gap = max(ep.ref_total - base_total, 1e-6)
         return (ep.current_total - base_total) / gap
+
+    def converged_score(self) -> dict[str, Any]:
+        """Evaluation only: the fix result with both sides fully polished.
+
+        The training reward gives the no-edit baseline the same number of
+        short optimizations as the model's episode. This check removes
+        optimizer time from the comparison altogether: the reference, the
+        unedited broken start and the model's final design are each polished
+        for ``converged_iters`` iterations under the task's limits, and the
+        gap closed is computed from those. What survives is the effect of the
+        model's decisions alone. It is slow, so it is never part of the
+        reward.
+
+        Returns:
+            ``closed`` (fraction of the gap closed, converged), the three
+            totals, and ``ok`` (False when any side failed to trace).
+
+        Raises:
+            RuntimeError: Without a fix episode that has run a round.
+        """
+        ep = self._ep
+        if ep is None or ep.mode != "fix" or ep.start is None or ep.n_opt == 0:
+            raise RuntimeError("converged_score needs a fix episode after a round")
+        long = replace(
+            self.scfg,
+            opt_iters=self.cfg.converged_iters,
+            opt_evals=None,
+            opt_timeout_s=self.cfg.converged_timeout_s,
+        )
+        efl, lim = ep.target_efl, ep.limits
+        ref = self._measure(ep.row.design, efl, lim, long)
+        base = self._measure(ep.start, efl, lim, long)
+        model = self._measure(ep.base, efl, lim, long)
+        ok = ref.ok and base.ok and model.ok
+        totals = {
+            name: score(m, ref, efl, long)["total"]
+            for name, m in (("ref", ref), ("baseline", base), ("model", model))
+        }
+        gap = max(totals["ref"] - totals["baseline"], 1e-6)
+        return {
+            "closed": (totals["model"] - totals["baseline"]) / gap,
+            "ref_total": totals["ref"],
+            "baseline_total": totals["baseline"],
+            "model_total": totals["model"],
+            "ok": ok,
+        }
 
     def render(self, path: str | Path) -> None:
         """Save the current design beside the reference lens as a PNG.

@@ -142,3 +142,25 @@ def test_phrase_with_unknown_slot_is_refused(tmp_path):
     data["report_header"] = "Round {round} of {max_rounds}"
     path.write_text(json.dumps(data))
     assert load_phrases(path)["report_header"].startswith("Round")
+
+
+def test_converged_score_is_evaluation_only(tmp_path):
+    """The converged check polishes the reference, the unedited start and the
+    model's design for longer, and leaves the training reward unchanged."""
+    env = make_env(tmp_path, max_edit_rounds=3, converged_iters=6)
+    env.reset("TEST-doublet", mode="fix", seed=0)
+    env.step("SET R2 -60")
+    reward = env.final_reward()
+    out = env.converged_score()
+    assert out["ok"]
+    assert set(out) == {"closed", "ref_total", "baseline_total", "model_total", "ok"}
+    assert out["ref_total"] >= out["baseline_total"]
+    assert env.final_reward() == reward
+
+
+def test_converged_score_needs_a_fix_round(tmp_path):
+    """No round yet: nothing to compare."""
+    env = make_env(tmp_path)
+    env.reset("TEST-doublet", mode="fix", seed=0)
+    with pytest.raises(RuntimeError):
+        env.converged_score()
