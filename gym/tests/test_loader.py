@@ -154,7 +154,10 @@ def test_bad_rows_raise():
         row_to_design(row)
 
 
-PILOT = os.environ.get("PATENT_GYM_DATA")
+# The 11-row microscope pilot ships with the tests; PATENT_GYM_DATA overrides it.
+PILOT = os.environ.get("PATENT_GYM_DATA") or str(
+    Path(__file__).parent / "data" / "patent_gym_pilot"
+)
 
 
 @pytest.mark.skipif(not PILOT, reason="set PATENT_GYM_DATA to the patent_gym folder")

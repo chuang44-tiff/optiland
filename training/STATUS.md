@@ -36,7 +36,7 @@ Trainer (`trainer/`):
 
 ## Open questions
 
-- Commit the 11 pilot rows as test fixtures?
+- Pilot rows: committed as test data in gym/tests/data/patent_gym_pilot (owner, direct).
 - Gate tolerances.
 - Sensitivity perturbation sizes.
 - When to enable the rationale term.

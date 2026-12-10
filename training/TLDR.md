@@ -27,6 +27,6 @@
 3. Finish the vLLM generator and GPU smoke script (trainer side).
 4. Smoke run on this box (one GPU). Real runs on rented hardware, at night.
 
-**Open questions.** Commit the 11 pilot rows as fixtures? Gate tolerances. Sensitivity perturbation sizes. When to enable the rationale term. Design/fix mix (about 50/50 is only a suggestion).
+**Open questions.** Gate tolerances. Sensitivity perturbation sizes. When to enable the rationale term. Design/fix mix (about 50/50 is only a suggestion).
 
 Details: `PLAN.md`, `STATUS.md`, `DECISIONS.md`, `CODE_MAP.md`. Shared design page: https://claude.ai/artifact/WaFW3RsiwbGhJXhMybRfHi
