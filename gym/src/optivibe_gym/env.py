@@ -39,7 +39,7 @@ from optivibe_gym.table_parser import (
     design_to_table,
     parse_table,
 )
-from optivibe_gym.to_optiland import as_d_line, objective_efl, to_optic
+from optivibe_gym.to_optiland import FIELD_POINTS, as_d_line, objective_efl, to_optic
 
 if TYPE_CHECKING:
     from optivibe_gym.design import Design
@@ -72,6 +72,10 @@ class EnvConfig:
         ray_report: Add the per-surface real-ray block (marginal and chief
             ray height and angle of incidence) after every table the model
             is shown. Off for the stock baseline.
+        optimizer_report: State the optimizer's settings for the task after
+            the spec: iterations per polish, merit (RMS wavefront at the
+            field points), and the task's limits (EFL, image clearance,
+            track, thinnest glass). Off for the stock baseline.
         converged_runs: Most short optimizations chained, one after another,
             in the evaluation-only converged comparison (``converged_score``);
             never used in the training reward. Chained short runs polish
@@ -90,6 +94,7 @@ class EnvConfig:
     fix_tries: int = 5
     design_no_edit_baseline: bool = False
     ray_report: bool = False
+    optimizer_report: bool = False
     converged_runs: int = 10
     converged_tol: float = 1e-3
 
@@ -301,6 +306,7 @@ class Env:
                 max_edit_cost=self.cfg.max_edit_cost,
             ),
             self._spec_text(row, efl),
+            *self._optimizer_block(efl, limits),
         ]
         if mode == "fix":
             broken, log, start, start_total = self._fix_start(
@@ -494,6 +500,26 @@ class Env:
             if start.ok and start_total <= ref_total - self.cfg.fix_min_gap:
                 break
         return broken, log, start, start_total
+
+    def _optimizer_block(self, efl: float, limits: Limits) -> list[str]:
+        """The optional statement of the optimizer's settings, or nothing."""
+        if not self.cfg.optimizer_report:
+            return []
+
+        def num(value: float | None) -> str:
+            return "none" if value is None else f"{value:.4g}"
+
+        return [
+            self._say(
+                "optimizer_settings",
+                iters=self.scfg.opt_iters,
+                fields=", ".join(f"{f:g}" for f in FIELD_POINTS),
+                efl_target=num(efl),
+                bfd_min=num(limits.bfd_min),
+                track_max=num(limits.track_max),
+                glass_t_min=num(limits.glass_t_min),
+            )
+        ]
 
     def _ray_block(self, design: Design) -> list[str]:
         """The optional per-surface ray block for a table, or nothing."""

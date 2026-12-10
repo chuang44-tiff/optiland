@@ -194,3 +194,16 @@ def test_ray_block_is_off_by_default_and_on_when_asked(tmp_path):
     header = on.index("surf y_mar aoi_mar")
     rows = [ln for ln in on[header:].splitlines()[1:] if ln and ln[0].isdigit()]
     assert len(rows) >= 2
+
+
+def test_optimizer_settings_are_stated_only_when_asked(tmp_path):
+    """With optimizer_report on, the first message carries the task's own
+    optimizer settings (its iterations and limits)."""
+    off = make_env(tmp_path).reset("TEST-doublet", mode="fix", seed=0)
+    env = make_env(tmp_path, optimizer_report=True)
+    on = env.reset("TEST-doublet", mode="fix", seed=0)
+    block = env._optimizer_block(env._ep.target_efl, env._ep.limits)
+    assert len(block) == 1
+    assert block[0] in on
+    assert block[0] not in off
+    assert f"{env._ep.limits.track_max:.4g}" in block[0]
