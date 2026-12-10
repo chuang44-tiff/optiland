@@ -1,9 +1,15 @@
 # Experiment plan: optical-design RL (checklist)
 
 Goal: a paper for an optical conference plus an open-source release of the optical RL
-pipeline (gym + trainer). The claim to support: **RL on a small model improves lens
-fixing beyond what the optimizer achieves alone, and the gain has not saturated with
-compute or data**, so a larger run (27B on a cluster) is justified.
+pipeline (gym + trainer). The claim to support: **RL teaches a small model better
+engineering decisions about what to change, so its optimizer gets closer to the patent
+lens, and the gain has not saturated with compute or data**, so a larger run (27B on a
+cluster) is justified.
+
+Key point (owner): we reward the engineer's decisions, not the optimizer's. The student
+uses the optimizer as its own tool; the ultimate goal is to reproduce the patent lens.
+Headline metric: the gain the student's decisions give its optimizer toward the patent
+lens, compared with the same optimizer on the unedited lens.
 
 All numbers below are on **held-out patent families** unless marked otherwise.
 
