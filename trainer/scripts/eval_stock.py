@@ -28,6 +28,9 @@ def main():
     ap.add_argument("--samples", type=int, default=8)
     # owner 2026-12-10: the optimization route (fix mode: improve a given, broken lens) first; blind
     # end-to-end design from the spec stays off until they ask for it
+    ap.add_argument("--score", choices=["full", "smoke"], default="full",
+                    help="full = the owner's default optimizer (radii, air gaps, glass thicknesses vary; glass types "
+                         "frozen); smoke = faster, glass thicknesses frozen, for smoke tests only")
     ap.add_argument("--modes", default="fix", help="comma list of fix,design (design = blind end-to-end)")
     ap.add_argument("--max-tasks", type=int, default=0, help="0 = every task in --data")
     ap.add_argument("--max-edit-rounds", type=int, default=3)
@@ -61,7 +64,7 @@ def main():
         from optivibe_trainer.gym_factory import make_gym_env
         rows = load_dataset(args.data)
         task_ids = [r.id for r in rows][: args.max_tasks or None]
-        factory = functools.partial(make_gym_env, args.data, smoke=True, max_edit_rounds=args.max_edit_rounds,
+        factory = functools.partial(make_gym_env, args.data, smoke=args.score == "smoke", max_edit_rounds=args.max_edit_rounds,
                                     max_edit_cost=3, cache_dir=os.path.join(args.out, "gym-cache"))
     modes = args.modes.split(",")
     jobs = [(t, m, args.seed + k) for t in task_ids for m in modes for k in range(args.samples)]
@@ -97,11 +100,12 @@ def main():
             t0 = time.time()
             run_episodes(eps, tok, gen, max_rounds=args.max_edit_rounds + 2, max_total_tokens=args.max_total,
                          envs=pool)
+            tables = pool.table_batch([e.hid for e in eps])  # final designs, for converged_score_for on CPU later
             pool.close_batch([e.hid for e in eps])
-            for e in eps:
+            for e, table in zip(eps, tables, strict=True):
                 rec = {"task": e.task_id, "mode": e.mode, "seed": e.seed, "rounds": e.rounds,
                        "raw_reward": e.raw_reward, "reward": e.reward, "truncated_turns": e.truncated_turns,
-                       "breakdowns": e.breakdowns, "turns": e.turns, "info": e.info}
+                       "breakdowns": e.breakdowns, "turns": e.turns, "info": e.info, "final_table": table}
                 log.write(json.dumps(rec, default=str) + "\n")
                 done.append(rec)
             log.flush()

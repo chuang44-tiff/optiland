@@ -40,6 +40,13 @@ def _worker(conn, factory):
                         out.append(float(envs[hid].final_reward()))
                     except Exception:
                         out.append(-1.0)
+            elif cmd == "table":
+                out = []
+                for hid in payload:
+                    try:
+                        out.append(envs[hid].final_table())
+                    except Exception:  # no design (e.g. malformed first round) or an env without final_table
+                        out.append(None)
             elif cmd == "render":
                 out = []
                 for hid, path in payload:
@@ -103,6 +110,10 @@ class EnvPool:
 
     def final_batch(self, hids):
         return self._scatter("final", list(hids), key=lambda h: h)
+
+    def table_batch(self, hids):
+        """Each episode's final design as a JSON-shaped table (None if it has none), for converged_score_for."""
+        return self._scatter("table", list(hids), key=lambda h: h)
 
     def render_batch(self, items):
         return self._scatter("render", items, key=lambda it: it[0])
