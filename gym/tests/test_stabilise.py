@@ -8,7 +8,12 @@ import json
 import pytest
 
 from optivibe_gym.patent_loader import RowError, row_to_design
-from optivibe_gym.stabilise import parse_stop_hint, stabilise_dir, stabilise_row
+from optivibe_gym.stabilise import (
+    parse_stop_hint,
+    stabilise_dir,
+    stabilise_row,
+    with_stop,
+)
 
 SK16 = {"name": None, "nd": "1.62041", "vd": "60.32"}
 F2 = {"name": None, "nd": "1.62004", "vd": "36.37"}
@@ -68,7 +73,8 @@ def test_triplet_is_stabilised_and_reloads(tmp_path):
     """The scan finds a stop, refocuses, keeps the row, and the row reloads."""
     rep = stabilise_row(TRIPLET, rings=4)
     assert rep["kept"], rep
-    assert rep["wfe_waves"] < 2.0
+    assert rep["mtf"]["ok"]
+    assert rep["mtf"]["axis_mtf10"] >= 0.5
     assert 30.0 < rep["last_thickness_after"] < 60.0
     out = row_to_design(rep["row"]).design
     assert out.stop_index is not None
@@ -117,3 +123,21 @@ def test_diaphragm_row_is_the_stop():
     rep = stabilise_row(row, rings=4)
     assert rep["stop_label"] == "4(Diaphragm)"
     assert rep["stop_source"] == "patent table"
+
+
+def test_scaling_keeps_shape_and_scales_efl():
+    """Scaling a design scales its EFL and keeps its form."""
+    from optivibe_gym.stabilise import scale_design
+    from optivibe_gym.to_optiland import objective_efl
+
+    d = with_stop(row_to_design(TRIPLET).design, 3)
+    assert objective_efl(scale_design(d, 2.0)) == pytest.approx(2 * objective_efl(d))
+
+
+def test_bad_camera_lens_fails_the_mtf_gate():
+    """Strong defocus of the middle element ruins the MTF and the row drops."""
+    row = copy.deepcopy(TRIPLET)
+    row["surfaces"][3]["radius"] = "-15.0"
+    rep = stabilise_row(row, rings=4)
+    assert not rep["kept"]
+    assert "MTF" in rep["reason"]

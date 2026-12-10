@@ -4,6 +4,8 @@ Source values: "owner, direct" = said to a session by the owner. "owner, relayed
 
 | Date | Topic | Decision | Source |
 |---|---|---|---|
+| 2026-12-10 | Camera quality gate | Camera lenses are gated by MTF, not waves: scaled to a full-frame image circle, focused for MTF on-axis and at 0.7 field, kept when on-axis MTF10 >= 0.5 and the 0.7-field T/S mean MTF10 >= 0.4. Other classes keep the 2-wave gate | owner, direct |
+| 2026-12-10 | Data provenance | Gym rows (reward targets) may come only from local-model transcriptions; the Claude-transcribed pilot was deleted and purged from git history | owner, direct |
 | 2026-12-10 | Performance metric | RMS wavefront, relative to the patent lens | owner, relayed via the training session |
 | 2026-12-10 | Form vs performance | Weighted equally (form is noisy) | owner, direct |
 | 2026-12-10 | Sensitivity term | Low weight, uncapped (less sensitive than the patent lens is better), only when the patent lens is a valid reference | owner, direct |

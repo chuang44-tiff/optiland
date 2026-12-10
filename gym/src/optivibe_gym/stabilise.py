@@ -10,8 +10,15 @@ kept. A stop position stated in the patent's text (``stop_as_printed``) is a
 hint, checked against the scan: it is used when it is nearly as good as the
 best surface, and the disagreement is flagged otherwise.
 
-Rows whose stabilised RMS wavefront error is above the gate (2 waves by
-default) are rejected. Every decision is written to ``stabilise_report.json``.
+Quality gate. Camera lenses (object at infinity, field as a half-angle) are
+judged by MTF, the way photographic lenses are: each is scaled so its image
+circle is full-frame 35 mm, focused for the best MTF on-axis and at 0.7 field
+(the edge is left out: with no semi-diameters it would be traced unvignetted),
+and kept when the on-axis MTF at 10 lp/mm is at least 0.5 and the 0.7-field
+mean of tangential and sagittal MTF at 10 lp/mm is at least 0.4 (owner, direct,
+2026-12-10). The MTF is the mean over the design's wavelengths, an
+approximation of the polychromatic MTF. Other lenses keep the RMS wavefront
+gate (2 waves by default). Every decision is written to ``stabilise_report.json``.
 
 Usage::
 
@@ -40,6 +47,132 @@ GATE_WAVES = 2.0
 # The patent's stop is used when its error is within this of the scan's best.
 HINT_TOLERANCE = 1.25
 HINT_SLACK_WAVES = 0.1
+
+# Camera MTF gate (owner, direct, 2026-12-10).
+FULL_FRAME_HALF_DIAGONAL_MM = 21.63
+CAMERA_AXIS_MTF10 = 0.5
+CAMERA_FIELD07_MTF10 = 0.4
+
+
+def is_camera(design: Design) -> bool:
+    """Whether a design is judged as a camera lens (MTF gate)."""
+    spec = design.spec
+    return (
+        spec.field_type == "half_angle_deg"
+        and not spec.image_at_infinity
+        and math.isinf(spec.object_distance)
+    )
+
+
+def scale_design(design: Design, factor: float) -> Design:
+    """The design scaled in size by ``factor`` (aspheric terms included)."""
+    surfaces = [
+        replace(
+            s,
+            radius=s.radius * factor,
+            thickness=s.thickness * factor,
+            asph={p: v * factor ** (1 - p) for p, v in s.asph.items()},
+            semi_diameter=None if s.semi_diameter is None else s.semi_diameter * factor,
+        )
+        for s in design.surfaces
+    ]
+    media = [(g, t * factor) for g, t in design.object_medium]
+    return replace(
+        design, surfaces=surfaces, object_medium=media, flags=list(design.flags)
+    )
+
+
+def _mtf(optic, wavelength: float, fields, freqs) -> list[list[tuple[float, float]]]:
+    """Tangential and sagittal FFT MTF per field at each frequency (lp/mm)."""
+    import numpy as np
+
+    from optiland.mtf import FFTMTF
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m = FFTMTF(optic, fields=fields, wavelength=wavelength, num_rays=64)
+    out = []
+    for k in range(len(fields)):
+        ft, fs = np.asarray(m.freq_tang[k]), np.asarray(m.freq_sag[k])
+        tan, sag = (np.asarray(a) for a in m.mtf[k])
+        out.append(
+            [
+                (float(np.interp(f, ft, tan)), float(np.interp(f, fs, sag)))
+                for f in freqs
+            ]
+        )
+    return out
+
+
+def _with_last(design: Design, thickness: float) -> Design:
+    surfaces = list(design.surfaces)
+    surfaces[-1] = replace(surfaces[-1], thickness=thickness)
+    return replace(design, surfaces=surfaces, flags=list(design.flags))
+
+
+def camera_mtf(design: Design) -> dict[str, Any]:
+    """Full-frame MTF check of a camera lens.
+
+    Args:
+        design: The stabilised design (stop placed), at the patent's scale.
+
+    Returns:
+        ``scale``, ``efl_mm`` (at full-frame scale), ``focus_shift``
+        (at the patent's scale), the MTF values, and ``ok`` when both
+        thresholds are met; ``error`` if the MTF could not be traced.
+    """
+    import numpy as np
+
+    from optivibe_gym.to_optiland import objective_efl, to_optic
+
+    efl = objective_efl(design)
+    factor = FULL_FRAME_HALF_DIAGONAL_MM / (
+        abs(efl) * math.tan(math.radians(design.spec.field_max))
+    )
+    big = scale_design(design, factor)
+    t0 = big.surfaces[-1].thickness
+    fields = [(0.0, 0.0), (0.0, 0.7)]
+    primary = design.spec.primary_um
+
+    def merit(dz: float) -> float:
+        try:
+            m = _mtf(to_optic(_with_last(big, t0 + dz)), primary, fields, [30.0])
+        except Exception:  # noqa: BLE001 - an untraceable focus is the worst
+            return -1.0
+        return m[0][0][0] + 0.5 * (m[1][0][0] + m[1][0][1])
+
+    reach = max(0.5, 0.01 * abs(efl) * factor)
+    coarse = np.linspace(-reach, reach, 41)
+    best = float(coarse[int(np.argmax([merit(z) for z in coarse]))])
+    step = coarse[1] - coarse[0]
+    fine = np.linspace(best - step, best + step, 11)
+    best = float(fine[int(np.argmax([merit(z) for z in fine]))])
+
+    report: dict[str, Any] = {
+        "scale": round(factor, 6),
+        "efl_mm": round(abs(efl) * factor, 3),
+        "focus_shift": best / factor,
+    }
+    try:
+        optic = to_optic(_with_last(big, t0 + best))
+        per_wl = [
+            _mtf(optic, w, fields, [10.0, 30.0]) for w in design.spec.wavelengths_um
+        ]
+    except Exception as exc:  # noqa: BLE001 - reported as a failed gate
+        report.update(ok=False, error=f"MTF trace failed: {type(exc).__name__}")
+        return report
+    mean = np.mean(np.asarray(per_wl), axis=0)  # field x freq x (tan, sag)
+    report.update(
+        axis_mtf10=round(float(mean[0, 0, 0]), 3),
+        axis_mtf30=round(float(mean[0, 1, 0]), 3),
+        field07_mtf10=[round(float(v), 3) for v in mean[1, 0]],
+        field07_mtf30=[round(float(v), 3) for v in mean[1, 1]],
+    )
+    report["ok"] = (
+        report["axis_mtf10"] >= CAMERA_AXIS_MTF10
+        and float(np.mean(mean[1, 0])) >= CAMERA_FIELD07_MTF10
+    )
+    return report
 
 
 def _wfe_total(design: Design, rings: int) -> float:
@@ -268,7 +401,18 @@ def stabilise_row(
         "last_thickness_after": round(last_after, 6),
         "flags": flags,
     }
-    if not math.isfinite(wfe) or wfe > gate:
+    if is_camera(base):
+        mtf = camera_mtf(final)
+        report["mtf"] = mtf
+        if not mtf["ok"]:
+            why = mtf.get("error") or (
+                f"MTF10 axis {mtf['axis_mtf10']}, 0.7 field {mtf['field07_mtf10']}"
+            )
+            report.update(kept=False, reason=f"camera MTF gate: {why}")
+            return report
+        last_after += mtf["focus_shift"]
+        report["last_thickness_after"] = round(last_after, 6)
+    elif not math.isfinite(wfe) or wfe > gate:
         report.update(kept=False, reason=f"gate: {wfe:.2f} waves > {gate}")
         return report
 
@@ -284,6 +428,8 @@ def stabilise_row(
         "last_thickness_before": last_before,
         "flags": flags,
     }
+    if "mtf" in report:
+        out["stabilised"]["mtf"] = report["mtf"]
     report.update(kept=True, reason="ok", row=out)
     return report
 
