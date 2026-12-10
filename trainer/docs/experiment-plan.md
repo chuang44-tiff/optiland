@@ -12,7 +12,7 @@ All numbers below are on **held-out patent families** unless marked otherwise.
 - [ ] Stock 9B on fix tasks: pass@1 and pass@8, malformed rate, thinking length.
 - [ ] Stock 27B on the same tasks and flags (for the later A/B).
 - [ ] Optimizer-only baseline per task (the no-edit fix baseline the reward already uses).
-- [ ] Decision: does 9B pass@8 clearly beat the optimizer alone?
+- [ ] Decision: do the 9B's setups (pass@8) clearly improve on the optimizer polishing the unedited lens?
   - Yes: go to Stage 1.
   - No: warm-start first (easier perturbations, or SFT on agy-written fix trajectories), then re-run Stage 0.
 
