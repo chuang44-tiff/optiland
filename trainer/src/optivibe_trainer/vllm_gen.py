@@ -54,7 +54,8 @@ class VLLMSwapGenerator:
         os.environ.setdefault("VLLM_ENABLE_V1_MULTIPROCESSING", "0")
         from vllm import LLM, SamplingParams
         self.train_model, self.log = train_model, log
-        self.device = device or next(train_model.parameters()).device   # where the training copy lives
+        # train_model=None: plain generator for evaluation (no swapping, vLLM keeps the card)
+        self.device = device or (next(train_model.parameters()).device if train_model is not None else None)
         self.llm = LLM(model=model_path, dtype="bfloat16", enable_sleep_mode=True, gpu_memory_utilization=gpu_util,
                        max_model_len=max_model_len, max_num_seqs=max_num_seqs, enforce_eager=enforce_eager,
                        enable_prefix_caching=True, seed=seed)
@@ -62,7 +63,8 @@ class VLLMSwapGenerator:
                                        logprobs=0, skip_special_tokens=False)
         self.awake = True
         self.stats = {"gen_tokens": 0, "gen_s": 0.0, "swap_s": 0.0}
-        self.sleep()   # the trainer is about to place / use its model on the GPU
+        if train_model is not None:
+            self.sleep()   # the trainer is about to place / use its model on the GPU
 
     def _runner_model(self):
         return self.llm.llm_engine.model_executor.driver_worker.model_runner.model
@@ -74,6 +76,8 @@ class VLLMSwapGenerator:
             self.awake = False
 
     def begin(self):
+        if self.train_model is None:
+            return
         t = time.time()
         self.train_model.to("cpu")
         torch.cuda.empty_cache()
@@ -86,6 +90,8 @@ class VLLMSwapGenerator:
         self.stats["swap_s"] += time.time() - t
 
     def end(self):
+        if self.train_model is None:
+            return
         t = time.time()
         self.sleep()
         self.train_model.to(self.device)
