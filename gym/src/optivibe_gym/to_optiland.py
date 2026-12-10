@@ -1,0 +1,158 @@
+"""Convert a tool-neutral Design into an optiland Optic.
+
+This is the only module that knows optiland's conventions: even-asphere
+coefficient lists start at r^2, aperture and field type names, and the ideal
+(paraxial) surface used as a tube lens for infinity-corrected designs.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+
+from optiland.materials import AbbeMaterial, AbbeMaterialE
+from optiland.optic import Optic
+from optivibe_gym.design import Design, Glass
+
+_APERTURE = {"EPD": "EPD", "image_FNO": "imageFNO", "object_NA": "objectNA"}
+_FIELD = {
+    "half_angle_deg": "angle",
+    "object_height": "object_height",
+    "image_height": "paraxial_image_height",
+}
+FIELD_POINTS = (0.0, 0.7, 1.0)
+
+
+def material(glass: Glass | None):
+    """Optiland material for a Glass, or ``"air"`` for None.
+
+    Args:
+        glass: The glass, or None for air.
+
+    Returns:
+        An optiland material or the string ``"air"``.
+    """
+    if glass is None:
+        return "air"
+    if glass.line == "e":
+        return AbbeMaterialE(glass.n, glass.v)
+    return AbbeMaterial(glass.n, glass.v, model="buchdahl")
+
+
+def _coefficients(asph: dict[int, float]) -> list[float]:
+    """Power-keyed terms to optiland's list, whose index 0 is the r^2 term."""
+    if not asph:
+        return []
+    coeffs = [0.0] * (max(asph) // 2)
+    for power, value in asph.items():
+        coeffs[power // 2 - 1] = value
+    return coeffs
+
+
+def to_optic(design: Design, field_points: tuple[float, ...] = FIELD_POINTS) -> Optic:
+    """Build an optiland Optic from a Design.
+
+    Args:
+        design: The design to convert.
+        field_points: Field positions as fractions of the maximum field.
+
+    Returns:
+        The optic. For ``image_at_infinity`` designs an ideal lens of focal
+        length ``tube_lens_efl`` follows the last surface and the image lies
+        at its focus.
+
+    Raises:
+        ValueError: If the design has no stop or an infinite-output design
+            has no tube lens focal length.
+    """
+    spec = design.spec
+    if design.stop_index is None:
+        raise ValueError("design has no stop")
+    lens = Optic()
+    media = design.object_medium or [(None, spec.object_distance)]
+    first_glass, first_t = media[0]
+    lens.surfaces.add(
+        index=0, radius=math.inf, thickness=first_t, material=material(first_glass)
+    )
+    idx = 1
+    for glass, t in media[1:]:
+        lens.surfaces.add(
+            index=idx, radius=math.inf, thickness=t, material=material(glass)
+        )
+        idx += 1
+    for s in design.surfaces:
+        kwargs = {
+            "index": idx,
+            "radius": s.radius,
+            "thickness": s.thickness,
+            "material": material(s.glass),
+            "is_stop": s.is_stop,
+            "conic": s.conic,
+        }
+        if s.asph:
+            kwargs["surface_type"] = "even_asphere"
+            kwargs["coefficients"] = _coefficients(s.asph)
+        lens.surfaces.add(**kwargs)
+        idx += 1
+    if spec.image_at_infinity:
+        if not spec.tube_lens_efl:
+            raise ValueError("image_at_infinity needs tube_lens_efl")
+        lens.surfaces.add(
+            index=idx,
+            surface_type="paraxial",
+            f=spec.tube_lens_efl,
+            thickness=spec.tube_lens_efl,
+        )
+        idx += 1
+    lens.surfaces.add(index=idx)
+
+    lens.set_aperture(_APERTURE[spec.aperture_type], spec.aperture_value)
+    lens.fields.set_type(_FIELD[spec.field_type])
+    for frac in field_points:
+        lens.fields.add(y=frac * spec.field_max)
+    for w in spec.wavelengths_um:
+        lens.wavelengths.add(w, is_primary=math.isclose(w, spec.primary_um))
+    return lens
+
+
+def objective_efl(design: Design) -> float:
+    """Paraxial focal length of the lens surfaces alone, without a tube lens.
+
+    Args:
+        design: The design.
+
+    Returns:
+        The effective focal length at the primary wavelength.
+    """
+    spec = design.spec
+    bare = Design(
+        spec=type(spec)(**{**spec.__dict__, "image_at_infinity": False}),
+        surfaces=design.surfaces,
+        object_medium=design.object_medium,
+    )
+    return float(to_optic(bare).paraxial.f2())
+
+
+def as_d_line(design: Design) -> Design:
+    """A copy of the design with every glass restated at the d-line.
+
+    The model reads and writes nd/vd only, so e-line patent glasses are
+    converted through optiland's e-line Abbe model before they are shown.
+
+    Args:
+        design: The design, with glasses at any supported line.
+
+    Returns:
+        A new design; glasses already at the d-line are kept as they are.
+    """
+
+    def convert(glass: Glass | None) -> Glass | None:
+        if glass is None or glass.line == "d":
+            return glass
+        mat = material(glass)
+        nd, nf, nc = (float(mat.n(w)) for w in (0.5876, 0.4861, 0.6563))
+        return Glass(n=nd, v=(nd - 1) / (nf - nc), line="d", assumed=glass.assumed)
+
+    surfaces = [replace(s, glass=convert(s.glass)) for s in design.surfaces]
+    media = [(convert(g), t) for g, t in design.object_medium]
+    return replace(design, surfaces=surfaces, object_medium=media)

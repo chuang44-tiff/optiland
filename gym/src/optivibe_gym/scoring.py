@@ -1,0 +1,403 @@
+"""Score a design against a reference lens: optimize briefly, then measure.
+
+Every design, the model's and the reference alike, gets the same short
+optimization before it is measured, so scores reflect the starting point the
+model chose rather than numeric polish. Weights live in ``ScoreConfig``
+because the reward is still being tuned.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import difflib
+import math
+import signal
+import warnings
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
+
+from optiland.optimization import LeastSquares, OptimizationProblem
+from optivibe_gym.to_optiland import FIELD_POINTS, to_optic
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from optivibe_gym.design import Design
+
+CROWN_ABBE = 50.0
+
+
+@dataclass
+class ScoreConfig:
+    """Knobs for scoring.
+
+    Attributes:
+        opt_evals: Function-evaluation budget of the short optimization.
+        opt_timeout_s: Wall-clock limit for one optimization.
+        rings: Pupil rings for wavefront sampling when measuring.
+        opt_rings: Pupil rings while optimizing (fewer is faster).
+        efl_weight: Weight of the EFL target during optimization.
+        efl_tol: Relative EFL error allowed before the gate penalty starts.
+        vary_glass_thickness: Whether glass thicknesses are variables; False
+            varies only radii and air gaps (the faster smoke-test setting).
+        w_structure: Weight of the structure comparison.
+        w_principles: Weight of the design-principle checks.
+        w_performance: Weight of the wavefront performance term.
+    """
+
+    opt_evals: int = 20
+    opt_timeout_s: float = 120.0
+    rings: int = 6
+    opt_rings: int = 6
+    efl_weight: float = 10.0
+    efl_tol: float = 0.02
+    vary_glass_thickness: bool = True
+    w_structure: float = 0.25
+    w_principles: float = 0.20
+    w_performance: float = 0.45
+
+    @classmethod
+    def smoke(cls) -> ScoreConfig:
+        """The faster settings approved for smoke tests only."""
+        return cls(vary_glass_thickness=False, opt_rings=4)
+
+
+@dataclass
+class Measurement:
+    """What one optimized design measures.
+
+    Attributes:
+        design: The design after the short optimization.
+        wfe_waves: RMS wavefront per (field, wavelength), in waves.
+        wfe_total: Root-mean-square of ``wfe_waves``.
+        efl: Paraxial EFL of the lens surfaces.
+        achromat: |sum(phi/V)| / |sum(phi)| over the glass elements.
+        petzval: |SIV| Seidel sum.
+        seidel_peak: Largest |coefficient| on any surface, SI to SV.
+        ok: False when tracing failed or timed out.
+        issue: Failure code when ``ok`` is False.
+    """
+
+    design: Design
+    wfe_waves: list[float] = field(default_factory=list)
+    wfe_total: float = math.inf
+    efl: float = math.nan
+    achromat: float = math.nan
+    petzval: float = math.nan
+    seidel_peak: float = math.nan
+    ok: bool = True
+    issue: str | None = None
+
+
+class _Timeout(Exception):
+    """Raised by the alarm when an optimization runs too long."""
+
+
+@contextlib.contextmanager
+def time_limit(seconds: float) -> Iterator[None]:
+    """Raise ``_Timeout`` after ``seconds`` (main thread of a process only).
+
+    Args:
+        seconds: The limit; zero or less disables it.
+
+    Yields:
+        Nothing; the body runs under the alarm.
+    """
+    if seconds <= 0 or not hasattr(signal, "setitimer"):
+        yield
+        return
+
+    def _raise(signum: int, frame: Any) -> None:
+        raise _Timeout
+
+    old = signal.signal(signal.SIGALRM, _raise)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def _lens_range(design: Design) -> tuple[int, int]:
+    """Optiland indices of the first and last lens surfaces."""
+    first = max(len(design.object_medium), 1)
+    return first, first + len(design.surfaces) - 1
+
+
+def _wfe(optic, rings: int) -> list[float]:
+    """RMS wavefront (waves) at each field point and wavelength."""
+    from optiland.optimization.operand.image_quality import ImageQualityOperand
+
+    out = []
+    for hy in FIELD_POINTS:
+        for wl in optic.wavelengths.get_wavelengths():
+            value = float(ImageQualityOperand.rms_wavefront(optic, 0.0, hy, rings, wl))
+            out.append(value)
+    return out
+
+
+def optimize(design: Design, target_efl: float, cfg: ScoreConfig) -> Design:
+    """Run the short, fixed-budget optimization.
+
+    Args:
+        design: The starting design; it is not modified.
+        target_efl: EFL to hold during optimization.
+        cfg: Scoring configuration.
+
+    Returns:
+        The optimized design (radii and thicknesses updated).
+    """
+    optic = to_optic(design)
+    first, last = _lens_range(design)
+    problem = OptimizationProblem()
+    for k, s in enumerate(design.surfaces):
+        idx = first + k
+        if math.isfinite(s.radius):
+            problem.add_variable(optic, "radius", surface_number=idx)
+        is_glass = s.glass is not None
+        if is_glass and not cfg.vary_glass_thickness:
+            continue
+        lo = 0.3 if is_glass else 0.0
+        problem.add_variable(
+            optic,
+            "thickness",
+            surface_number=idx,
+            min_val=lo,
+            max_val=max(2.0 * s.thickness, s.thickness + 20.0),
+        )
+    problem.add_operand(
+        "f2_range",
+        target=target_efl,
+        weight=cfg.efl_weight,
+        input_data={"optic": optic, "start": first, "end": last},
+    )
+    for hy in FIELD_POINTS:
+        for wl in optic.wavelengths.get_wavelengths():
+            problem.add_operand(
+                "rms_wavefront",
+                target=0.0,
+                weight=1.0,
+                input_data={
+                    "optic": optic,
+                    "Hx": 0.0,
+                    "Hy": hy,
+                    "wavelength": wl,
+                    "num_rays": cfg.opt_rings,
+                },
+            )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        LeastSquares(problem).optimize(
+            maxiter=cfg.opt_evals, method_choice="trf", tol=1e-12
+        )
+    surfaces = []
+    for k, s in enumerate(design.surfaces):
+        idx = first + k
+        geom = optic.surfaces[idx].geometry
+        radius = float(geom.radius) if math.isfinite(s.radius) else s.radius
+        thickness = float(optic.surfaces.get_thickness(idx))
+        surfaces.append(replace(s, radius=radius, thickness=thickness))
+    return replace(design, surfaces=surfaces, flags=list(design.flags))
+
+
+def element_powers(design: Design) -> list[tuple[float, float]]:
+    """Thin-lens power and Abbe number of each glass layer.
+
+    Args:
+        design: The design.
+
+    Returns:
+        ``(phi, V)`` per glass, with phi = (n - 1)(1/R1 - 1/R2).
+    """
+    out = []
+    for i, s in enumerate(design.surfaces[:-1]):
+        if s.glass is None:
+            continue
+        r2 = design.surfaces[i + 1].radius
+        phi = (s.glass.n - 1.0) * (1.0 / s.radius - 1.0 / r2)
+        out.append((phi, s.glass.v))
+    return out
+
+
+def measure(design: Design, target_efl: float, cfg: ScoreConfig) -> Measurement:
+    """Optimize a design briefly, then measure it.
+
+    Args:
+        design: The design to measure.
+        target_efl: EFL held during the optimization.
+        cfg: Scoring configuration.
+
+    Returns:
+        The measurement; ``ok`` is False if tracing failed or timed out.
+    """
+    try:
+        with time_limit(cfg.opt_timeout_s):
+            opt = optimize(design, target_efl, cfg)
+            optic = to_optic(opt)
+            wfe = _wfe(optic, cfg.rings)
+    except _Timeout:
+        return Measurement(design=design, ok=False, issue="timeout")
+    except Exception:  # noqa: BLE001 - any trace failure is a failed design
+        return Measurement(design=design, ok=False, issue="trace_failed")
+    if not wfe or not all(math.isfinite(w) for w in wfe):
+        return Measurement(design=opt, ok=False, issue="trace_failed")
+    from optivibe_gym.to_optiland import objective_efl
+
+    powers = element_powers(opt)
+    total = sum(p for p, _ in powers)
+    achromat = abs(sum(p / v for p, v in powers)) / abs(total) if total else math.inf
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        seidel = optic.aberrations.seidels_per_surface()
+    peak = float(abs(seidel).max())
+    petzval = abs(float(seidel[3].sum()))
+    return Measurement(
+        design=opt,
+        wfe_waves=wfe,
+        wfe_total=math.sqrt(sum(w * w for w in wfe) / len(wfe)),
+        efl=objective_efl(opt),
+        achromat=achromat,
+        petzval=petzval,
+        seidel_peak=peak,
+    )
+
+
+def structure_signature(design: Design) -> dict[str, Any]:
+    """The structural features compared against the reference lens.
+
+    Args:
+        design: The design.
+
+    Returns:
+        Power sign pattern, crown/flint pattern, element and cemented counts,
+        stop position as a fraction of elements before it, asphere count.
+    """
+    signs, kinds = [], []
+    for phi, v in element_powers(design):
+        signs.append("+" if phi > 0 else "-")
+        kinds.append("C" if v >= CROWN_ABBE else "F")
+    cemented = sum(
+        1
+        for i, s in enumerate(design.surfaces[:-1])
+        if s.glass is not None and design.surfaces[i + 1].glass is not None
+    )
+    n = len(signs)
+    stop = design.stop_index or 0
+    before = sum(1 for i, s in enumerate(design.surfaces[:stop]) if s.glass is not None)
+    return {
+        "signs": "".join(signs),
+        "kinds": "".join(kinds),
+        "elements": n,
+        "cemented": cemented,
+        "stop_fraction": before / n if n else 0.0,
+        "aspheres": sum(1 for s in design.surfaces if s.asph or s.conic),
+    }
+
+
+def _count_sim(a: float, b: float) -> float:
+    """1 when equal, falling with the relative difference."""
+    return 1.0 - abs(a - b) / max(a, b, 1.0)
+
+
+def structure_score(model: Design, ref: Design) -> float:
+    """Partial-credit similarity of structure, in [0, 1].
+
+    Args:
+        model: The model's design.
+        ref: The reference (patent) design.
+
+    Returns:
+        Mean of the per-feature similarities.
+    """
+    a, b = structure_signature(model), structure_signature(ref)
+    parts = [
+        difflib.SequenceMatcher(None, a["signs"], b["signs"]).ratio(),
+        difflib.SequenceMatcher(None, a["kinds"], b["kinds"]).ratio(),
+        _count_sim(a["elements"], b["elements"]),
+        _count_sim(a["cemented"], b["cemented"]),
+        1.0 - abs(a["stop_fraction"] - b["stop_fraction"]),
+        _count_sim(a["aspheres"], b["aspheres"]),
+    ]
+    return sum(parts) / len(parts)
+
+
+def _ratio_score(value: float, ref: float) -> float:
+    """1 at or below the reference, halving for each doubling above it."""
+    if not math.isfinite(value):
+        return 0.0
+    if value <= ref:
+        return 1.0
+    return 1.0 / (1.0 + math.log2(value / ref))
+
+
+def principles_score(model: Measurement, ref: Measurement) -> float:
+    """Design-principle checks relative to the reference lens, in [0, 1].
+
+    Args:
+        model: The model's measurement.
+        ref: The reference measurement.
+
+    Returns:
+        Mean of colour correction, Petzval and Seidel-spread scores.
+    """
+    parts = [
+        _ratio_score(model.achromat, max(ref.achromat, 1e-3)),
+        _ratio_score(model.petzval, max(ref.petzval, 1e-6)),
+        _ratio_score(model.seidel_peak, max(ref.seidel_peak, 1e-6)),
+    ]
+    return sum(parts) / len(parts)
+
+
+def performance_score(model: Measurement, ref: Measurement) -> float:
+    """Wavefront performance relative to the reference, in [0, 1.2].
+
+    1 when equal to the reference, 0 when 100 times worse.
+
+    Args:
+        model: The model's measurement.
+        ref: The reference measurement.
+
+    Returns:
+        The score.
+    """
+    if not math.isfinite(model.wfe_total) or model.wfe_total <= 0:
+        return 0.0
+    rel = math.log10(model.wfe_total / max(ref.wfe_total, 1e-6))
+    return min(max(1.0 - rel / 2.0, 0.0), 1.2)
+
+
+def score(
+    model: Measurement, ref: Measurement, target_efl: float, cfg: ScoreConfig
+) -> dict[str, float]:
+    """Combine the terms into one score with a breakdown.
+
+    Args:
+        model: The model's measurement.
+        ref: The reference measurement.
+        target_efl: The spec EFL.
+        cfg: Scoring configuration.
+
+    Returns:
+        ``total`` plus every term, for the dashboard. A failed design scores
+        -1.
+    """
+    if not model.ok:
+        return {"total": -1.0, "failed": 1.0}
+    efl_err = abs(abs(model.efl) - abs(target_efl)) / abs(target_efl)
+    gate = -min(1.0, max(0.0, efl_err / cfg.efl_tol - 1.0))
+    terms = {
+        "structure": structure_score(model.design, ref.design),
+        "principles": principles_score(model, ref),
+        "performance": performance_score(model, ref),
+        "gate_efl": gate,
+    }
+    terms["total"] = (
+        cfg.w_structure * terms["structure"]
+        + cfg.w_principles * terms["principles"]
+        + cfg.w_performance * terms["performance"]
+        + gate
+    )
+    terms["wfe_waves"] = model.wfe_total
+    terms["efl_err"] = efl_err
+    return terms

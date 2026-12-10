@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "optivibe-gym"
+version = "0.1.0"
+description = "RL environment for lens design, scored with optiland"
+requires-python = ">=3.11"
+# Install optiland from this fork first (pip install <repo root>); pip then
+# keeps that copy instead of fetching optiland from PyPI.
+dependencies = ["optiland"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/optivibe_gym"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
