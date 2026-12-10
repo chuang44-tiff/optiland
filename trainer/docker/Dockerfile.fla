@@ -1,0 +1,5 @@
+# optivibe-rl:dev + flash-linear-attention (Triton kernels for the DeltaNet layers; transformers otherwise falls back
+# to a slow PyTorch reference). Build after the base image:
+#   docker build -f trainer/docker/Dockerfile.fla -t optivibe-rl:fla .
+FROM optivibe-rl:dev
+RUN python3 -m pip install --no-cache-dir -c /opt/keep.txt flash-linear-attention

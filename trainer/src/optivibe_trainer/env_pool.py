@@ -49,9 +49,7 @@ def _worker(conn, factory):
                     except Exception as exc:
                         out.append(f"render failed: {exc!r}"[:200])
             elif cmd == "close":
-                for hid in payload:
-                    envs.pop(hid, None)
-                out = None
+                out = [envs.pop(hid, None) is not None for hid in payload]
             elif cmd == "stop":
                 conn.send(("ok", None))
                 return

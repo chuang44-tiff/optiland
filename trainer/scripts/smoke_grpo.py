@@ -1,0 +1,233 @@
+"""GRPO smoke run on one GPU: Qwen3.8-27B + LoRA, vLLM rollouts swapped with the training copy, gym envs in a pool.
+
+    python smoke_grpo.py --data <patent_gym dir> --out <run dir> [--steps 6 --tasks 2 --group 4]
+    python smoke_grpo.py --dry --data ... --out ...      # CPU, tiny random model of the same architecture
+
+Each step: `tasks` patent tasks x `group` episodes (one GRPO group per task), alternating design and fix mode.
+Writes <out>/episodes.jsonl, <out>/renders/*.png, <out>/adapter/ and a GPU-console job file (~/.gpu-console/jobs).
+Stops cleanly at --steps or when --budget-min runs out (the step in flight finishes first).
+"""
+import argparse
+import functools
+import json
+import os
+import random
+import re
+import threading
+import time
+
+T0 = time.time()
+TARGET_LEAVES = ("q_proj", "k_proj", "v_proj", "o_proj", "in_proj_qkv", "in_proj_z", "out_proj",
+                 "gate_proj", "up_proj", "down_proj")
+NOT_TEXT = re.compile(r"(visual|vision|vit|image|mm_projector|merger|lm_head|embed|mtp)", re.I)
+
+
+def text_targets(model):
+    return [n for n, m in model.named_modules()
+            if n.rsplit(".", 1)[-1] in TARGET_LEAVES and not NOT_TEXT.search(n) and type(m).__name__.endswith("Linear")]
+
+
+class Job:
+    """GPU-console job file (~/vllm-dash/JOB-SCHEMA.md, kind "rl"), rewritten on every change and every 20 s."""
+
+    def __init__(self, path, **fixed):
+        self.path, self.d, self.lock = path, {"kind": "rl", "algo": "grpo", "owner": "llmtrainer",
+                                              "pid": os.getpid(), "started": int(T0), "history_rl": [], **fixed}, threading.Lock()
+        if path:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            threading.Thread(target=self._beat, daemon=True).start()
+
+    def set(self, **kv):
+        with self.lock:
+            self.d.update(kv)
+        self.write()
+
+    def write(self):
+        if not self.path:
+            return
+        with self.lock:
+            self.d["updated"] = int(time.time())
+            tmp = self.path + ".tmp"
+            with open(tmp, "w") as fh:
+                json.dump(self.d, fh)
+            os.replace(tmp, self.path)
+
+    def _beat(self):
+        while True:
+            time.sleep(20)
+            self.write()
+
+
+def tiny_model(model_path):
+    """Random-weight model of the real architecture (hybrid linear/full attention), small enough for CPU tests."""
+    import torch
+    from transformers import AutoConfig, AutoModelForImageTextToText
+    cfg = AutoConfig.from_pretrained(model_path)
+    t = cfg.text_config
+    t.num_hidden_layers = 4
+    t.layer_types = t.layer_types[:4]
+    t.hidden_size, t.intermediate_size, t.head_dim = 64, 128, 16
+    t.num_attention_heads, t.num_key_value_heads = 4, 1
+    t.linear_num_key_heads, t.linear_num_value_heads = 2, 4
+    t.linear_key_head_dim = t.linear_value_head_dim = 16
+    if hasattr(t, "mtp_num_hidden_layers"):
+        t.mtp_num_hidden_layers = 0
+    v = cfg.vision_config
+    v.depth, v.hidden_size, v.intermediate_size, v.num_heads, v.out_hidden_size = 1, 32, 64, 2, 64
+    if hasattr(v, "deepstack_visual_indexes"):
+        v.deepstack_visual_indexes = []
+    torch.manual_seed(0)
+    return AutoModelForImageTextToText.from_config(cfg, dtype=torch.float32)
+
+
+def task_keys(data_dir, n_steps, tasks_per_step, group, seed):
+    """Prompt keys "task|mode|seed", one per task slot; TRL repeats each `group` times. Modes alternate."""
+    from optivibe_gym.patent_loader import load_dataset
+    rows = load_dataset(data_dir)
+    rng = random.Random(seed)
+    keys = []
+    for i in range(n_steps * tasks_per_step):
+        r = rng.choice(rows)
+        keys.append(f"{r.id}|{'design' if i % 2 == 0 else 'fix'}|{rng.randrange(10_000)}")
+    return keys
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", default="/media/linuxmachine/SSDVolume1/models/Qwen3.8-27B")
+    ap.add_argument("--data", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--dry", action="store_true", help="CPU, tiny random model, transformers generate")
+    ap.add_argument("--steps", type=int, default=6)
+    ap.add_argument("--tasks", type=int, default=2, help="tasks (GRPO groups) per step")
+    ap.add_argument("--group", type=int, default=4, help="episodes per task (G)")
+    ap.add_argument("--max-edit-rounds", type=int, default=3)
+    ap.add_argument("--max-new", type=int, default=3072, help="token cap per model turn (thinking + answer)")
+    ap.add_argument("--max-total", type=int, default=14000, help="token cap per episode (prompt + all turns)")
+    ap.add_argument("--workers", type=int, default=12)
+    ap.add_argument("--lr", type=float, default=1e-5)
+    ap.add_argument("--rank", type=int, default=16)
+    ap.add_argument("--gpu-util", type=float, default=0.80)
+    ap.add_argument("--eager", action="store_true", help="vLLM without CUDA graphs (faster load, slower decode)")
+    ap.add_argument("--budget-min", type=float, default=100)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--job-file", default=os.path.expanduser("~/.gpu-console/jobs/llmtrainer-grpo-smoke.json"))
+    args = ap.parse_args()
+    os.makedirs(args.out, exist_ok=True)
+    job = Job(None if args.dry else args.job_file, name="GRPO smoke Qwen3.8-27B (optiland gym)",
+              note=f"{args.tasks} tasks x G={args.group}, {args.max_edit_rounds} edit rounds, smoke scorer",
+              group_size=args.group, rollouts_per_step=args.tasks * args.group, total_steps=args.steps,
+              state="loading", phase="idle")
+    try:
+        run(args, job)
+        job.set(state="done", phase="idle")
+    except BaseException as exc:
+        job.set(state="failed", note=f"{type(exc).__name__}: {exc}"[:200])
+        raise
+
+
+def run(args, job):
+    import torch
+    from datasets import Dataset
+    from peft import LoraConfig, get_peft_model
+    from transformers import AutoTokenizer, TrainerCallback
+    from trl import GRPOConfig, GRPOTrainer
+
+    from optivibe_trainer.env_pool import EnvPool
+    from optivibe_trainer.gym_factory import make_gym_env
+    from optivibe_trainer.rollout import HFGenerator, env_reward_func, make_rollout_func
+
+    tok = AutoTokenizer.from_pretrained(args.model)
+    tok.padding_side = "left"
+    if tok.pad_token is None:
+        tok.pad_token = tok.eos_token
+    if args.dry:
+        model = tiny_model(args.model)
+    else:
+        from transformers import AutoModelForImageTextToText
+        model = AutoModelForImageTextToText.from_pretrained(args.model, dtype=torch.bfloat16, device_map={"": 0})
+    targets = text_targets(model)
+    model = get_peft_model(model, LoraConfig(r=args.rank, lora_alpha=2 * args.rank, lora_dropout=0.0,
+                                             target_modules=targets, bias="none", task_type="CAUSAL_LM"))
+    print(f"[{time.time()-T0:.0f}s] model ready, {len(targets)} LoRA targets", flush=True)
+
+    if args.dry:
+        gen = HFGenerator(model, tok, max_new_tokens=args.max_new)
+    else:
+        from optivibe_trainer.vllm_gen import VLLMSwapGenerator
+        job.set(note=job.d["note"] + " | loading vLLM")
+        gen = VLLMSwapGenerator(args.model, model, max_new_tokens=args.max_new, gpu_util=args.gpu_util,
+                                max_model_len=args.max_total + args.max_new, max_num_seqs=args.tasks * args.group,
+                                enforce_eager=args.eager, seed=args.seed)
+    print(f"[{time.time()-T0:.0f}s] generator ready", flush=True)
+
+    factory = functools.partial(make_gym_env, args.data, smoke=True, max_edit_rounds=args.max_edit_rounds,
+                                max_edit_cost=3, cache_dir=os.path.join(args.out, "gym-cache"))
+    pool = EnvPool(factory, n_workers=args.workers)
+    G, B = args.group, args.tasks * args.group
+
+    # phase tracking for the console: the rollout is "generate" (includes env steps), the rest is "train"
+    inner = make_rollout_func(None, gen, tok, num_generations=G, max_rounds=args.max_edit_rounds + 2,
+                              max_total_tokens=args.max_total, log_path=os.path.join(args.out, "episodes.jsonl"),
+                              pool=pool, render_dir=os.path.join(args.out, "renders"))
+    def rollout(prompts, trainer):
+        job.set(state="running", phase="generate")
+        g0 = dict(getattr(gen, "stats", {}))
+        t = time.time()
+        out = inner(prompts, trainer)
+        st = getattr(gen, "stats", {})
+        toks = st.get("gen_tokens", 0) - g0.get("gen_tokens", 0)
+        secs = st.get("gen_s", 0) - g0.get("gen_s", 0)
+        r = out["env_reward"]
+        mean = sum(r) / len(r)
+        std = (sum((x - mean) ** 2 for x in r) / len(r)) ** 0.5
+        lens = [sum(m) for m in out["env_mask"]]
+        print(f"[{time.time()-T0:.0f}s] rollout {time.time()-t:.0f}s ({secs:.0f}s generating {toks} tok, "
+              f"swap {st.get('swap_s', 0):.0f}s total) reward mean {mean:.3f} std {std:.3f} rewards "
+              f"{[round(x, 2) for x in r]}", flush=True)
+        job.set(phase="train", reward_mean=round(mean, 4), reward_std=round(std, 4),
+                completion_len_mean=round(sum(lens) / len(lens)), gen_tok_s=round(toks / secs, 1) if secs else None)
+        return out
+
+    class Progress(TrainerCallback):
+        def on_log(self, a, state, control, logs=None, **kw):
+            logs = logs or {}
+            if "loss" not in logs:
+                return
+            step = state.global_step
+            elapsed = time.time() - T0
+            hist = job.d["history_rl"] + [{"step": step, "reward_mean": job.d.get("reward_mean"),
+                                           "reward_std": job.d.get("reward_std"), "loss": logs.get("loss"),
+                                           "kl": logs.get("kl")}]
+            job.set(step=step, loss=logs.get("loss"), kl=logs.get("kl"), history_rl=hist[-600:],
+                    eta_s=round(elapsed / max(step, 1) * (args.steps - step)))
+            print(f"[{elapsed:.0f}s] step {step}: " + json.dumps({k: v for k, v in logs.items()
+                                                                     if isinstance(v, (int, float))}), flush=True)
+
+        def on_step_end(self, a, state, control, **kw):
+            if (time.time() - T0) / 60 > args.budget_min:
+                print(f"time budget {args.budget_min} min reached after step {state.global_step}", flush=True)
+                control.should_training_stop = True
+
+    keys = task_keys(args.data, args.steps, args.tasks, G, args.seed)
+    cfg = GRPOConfig(output_dir=os.path.join(args.out, "trainer"), per_device_train_batch_size=1,
+                     gradient_accumulation_steps=B, num_generations=G, max_steps=args.steps,
+                     learning_rate=args.lr, lr_scheduler_type="constant", beta=0.0, logging_steps=1,
+                     save_strategy="no", report_to=[], max_completion_length=args.max_total, shuffle_dataset=False,
+                     bf16=not args.dry, use_cpu=args.dry, gradient_checkpointing=True,
+                     gradient_checkpointing_kwargs={"use_reentrant": False}, seed=args.seed)
+    trainer = GRPOTrainer(model=model, reward_funcs=env_reward_func, args=cfg,
+                          train_dataset=Dataset.from_list([{"prompt": k} for k in keys]),
+                          processing_class=tok, rollout_func=rollout, callbacks=[Progress()])
+    job.set(state="running", phase="generate")
+    try:
+        trainer.train()
+    finally:
+        pool.shutdown()
+    job.set(state="saving", phase="idle")
+    model.save_pretrained(os.path.join(args.out, "adapter"))
+    print(f"[{time.time()-T0:.0f}s] done; adapter saved", flush=True)
+
+
+if __name__ == "__main__":
+    main()

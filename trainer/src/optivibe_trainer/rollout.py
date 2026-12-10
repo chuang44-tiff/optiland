@@ -39,8 +39,14 @@ def make_rollout_func(env_factory, generate, tokenizer, num_generations, max_rou
                 ep.hid = counter["hid"]
                 counter["hid"] += 1
             episodes.append(ep)
-        run_episodes(episodes, tokenizer, generate, max_rounds=max_rounds, max_total_tokens=max_total_tokens,
-                     envs=pool)
+        if hasattr(generate, "begin"):   # e.g. VLLMSwapGenerator: hand the GPU to vLLM for this rollout
+            generate.begin()
+        try:
+            run_episodes(episodes, tokenizer, generate, max_rounds=max_rounds, max_total_tokens=max_total_tokens,
+                         envs=pool)
+        finally:
+            if hasattr(generate, "end"):
+                generate.end()
         step = getattr(getattr(trainer, "state", None), "global_step", None)
         renders = {}
         if pool is not None:
