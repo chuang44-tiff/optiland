@@ -4,6 +4,8 @@ Source values: "owner, direct" = said to a session by the owner. "owner, relayed
 
 | Date | Topic | Decision | Source |
 |---|---|---|---|
+| 2026-12-10 | Focus subset | Microscope objectives are the headline subset (paper focus); the 9B model trains on that one subset. A bigger microscope crawl runs first; the other classes keep being added to the dataset as they come | owner, direct |
+| 2026-12-10 | Patent pipeline | The gym session owns the patent pipeline (crawl, agy two-reader transcription, conversion, stabilise) at ~/optivibe-pipeline/; eyepieces parked (no field printed, failed checks, curved image surfaces) | owner, direct |
 | 2026-12-10 | Eyepiece aperture | For an eyepiece, the aperture is the stop outside the system: the eye's pupil at the exit pupil. Model the eyepiece reversed (light from the eye side, object at infinity), with a flat stop surface at the eye relief, sized by the exit pupil diameter; field = apparent half-angle | owner, direct (stop outside the system); modelling details by the gym session |
 | 2026-12-10 | Camera quality gate | Camera lenses are gated by MTF, not waves: scaled to a full-frame image circle, focused for MTF on-axis and at 0.7 field, kept when on-axis MTF10 >= 0.5 and the 0.7-field T/S mean MTF10 >= 0.4. Other classes keep the 2-wave gate | owner, direct |
 | 2026-12-10 | Data provenance | Gym rows (reward targets) may come only from local-model transcriptions; the Claude-transcribed pilot was deleted and purged from git history | owner, direct |
