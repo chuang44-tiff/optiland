@@ -15,7 +15,7 @@ import os
 import pickle
 import re
 import string
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -65,10 +65,12 @@ class EnvConfig:
             only for gains beyond re-optimizing the previous design without
             edits (one extra optimization per round). Fix mode always uses
             its no-edit baseline.
-        converged_iters: Optimizer iterations for the evaluation-only
-            converged comparison (``converged_score``); never used in the
-            training reward.
-        converged_timeout_s: Wall-clock limit of each converged polish.
+        converged_runs: Most short optimizations chained, one after another,
+            in the evaluation-only converged comparison (``converged_score``);
+            never used in the training reward. Chained short runs polish
+            further than one long run of the same total length.
+        converged_tol: The chain stops once a run improves the score by less
+            than this.
     """
 
     max_edit_rounds: int = 5
@@ -80,8 +82,8 @@ class EnvConfig:
     fix_min_gap: float = 0.1
     fix_tries: int = 5
     design_no_edit_baseline: bool = False
-    converged_iters: int = 200
-    converged_timeout_s: float = 900.0
+    converged_runs: int = 10
+    converged_tol: float = 1e-3
 
 
 def load_phrases(path: str | Path | None = None) -> dict[str, str]:
@@ -499,30 +501,53 @@ class Env:
             raise RuntimeError("no design yet")
         return design_to_table(self._ep.base)
 
+    def _polished(
+        self,
+        design: Design,
+        ref: Measurement,
+        efl: float,
+        limits: Limits,
+    ) -> tuple[Measurement, float]:
+        """Chain short optimizations until the score stops improving."""
+        m = self._measure(design, efl, limits)
+        best = score(m, ref, efl, self.scfg)["total"] if m.ok else -math.inf
+        for _ in range(self.cfg.converged_runs - 1):
+            if not m.ok:
+                break
+            nxt = self._measure(m.design, efl, limits)
+            total = score(nxt, ref, efl, self.scfg)["total"] if nxt.ok else -math.inf
+            if total < best + self.cfg.converged_tol:
+                break
+            m, best = nxt, total
+        return m, best
+
     def _converged(
         self, row: PatentRow, efl: float, limits: Limits, start: Design, final: Design
     ) -> dict[str, Any]:
-        """Polish reference, start and final design for longer; gap closed."""
-        long = replace(
-            self.scfg,
-            opt_iters=self.cfg.converged_iters,
-            opt_evals=None,
-            opt_timeout_s=self.cfg.converged_timeout_s,
-        )
-        ref = self._measure(row.design, efl, limits, long)
-        base = self._measure(start, efl, limits, long)
-        model = self._measure(final, efl, limits, long)
-        totals = {
-            name: score(m, ref, efl, long)["total"]
-            for name, m in (("ref", ref), ("baseline", base), ("model", model))
-        }
+        """Polish reference, start and final design to convergence; gap closed.
+
+        The reference is polished the same way, and every total is scored
+        against that converged reference.
+        """
+        ref0 = self._measure(row.design, efl, limits)
+        ref, _ = self._polished(row.design, ref0, efl, limits)
+        totals = {}
+        oks = [ref.ok]
+        for name, design in (
+            ("ref", row.design),
+            ("baseline", start),
+            ("model", final),
+        ):
+            m, _ = self._polished(design, ref, efl, limits)
+            oks.append(m.ok)
+            totals[name] = score(m, ref, efl, self.scfg)["total"] if m.ok else -1.0
         gap = max(totals["ref"] - totals["baseline"], 1e-6)
         return {
             "closed": (totals["model"] - totals["baseline"]) / gap,
             "ref_total": totals["ref"],
             "baseline_total": totals["baseline"],
             "model_total": totals["model"],
-            "ok": ref.ok and base.ok and model.ok,
+            "ok": all(oks),
         }
 
     def converged_score_for(
@@ -559,7 +584,8 @@ class Env:
         short optimizations as the model's episode. This check removes
         optimizer time from the comparison altogether: the reference, the
         unedited broken start and the model's final design are each polished
-        for ``converged_iters`` iterations under the task's limits, and the
+        by chained short runs until the score stops improving (at most
+        ``converged_runs``), under the task's limits, and the
         gap closed is computed from those. What survives is the effect of the
         model's decisions alone. It is slow, so it is never part of the
         reward.

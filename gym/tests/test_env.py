@@ -146,9 +146,10 @@ def test_phrase_with_unknown_slot_is_refused(tmp_path):
 
 
 def test_converged_score_is_evaluation_only(tmp_path):
-    """The converged check polishes the reference, the unedited start and the
-    model's design for longer, and leaves the training reward unchanged."""
-    env = make_env(tmp_path, max_edit_rounds=3, converged_iters=6)
+    """The converged check chains short polishes on the reference, the
+    unedited start and the model's design, and leaves the training reward
+    unchanged."""
+    env = make_env(tmp_path, max_edit_rounds=3, converged_runs=3)
     env.reset("TEST-doublet", mode="fix", seed=0)
     env.step("SET R2 -60")
     reward = env.final_reward()
@@ -170,12 +171,12 @@ def test_converged_score_needs_a_fix_round(tmp_path):
 def test_offline_converged_score_matches_the_live_one(tmp_path):
     """Scoring a logged episode (task, seed, final table) offline gives the
     same numbers as scoring it live."""
-    env = make_env(tmp_path, max_edit_rounds=3, converged_iters=6)
+    env = make_env(tmp_path, max_edit_rounds=3, converged_runs=3)
     env.reset("TEST-doublet", mode="fix", seed=1)
     env.step("SET R2 -60")
     live = env.converged_score()
     table = env.final_table()
-    fresh = make_env(tmp_path, max_edit_rounds=3, converged_iters=6)
+    fresh = make_env(tmp_path, max_edit_rounds=3, converged_runs=3)
     offline = fresh.converged_score_for("TEST-doublet", 1, json.dumps(table))
     assert offline["ok"]
     for key in ("ref_total", "baseline_total"):
