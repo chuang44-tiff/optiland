@@ -1,0 +1,69 @@
+# Experiment plan: optical-design RL (checklist)
+
+Goal: a paper for an optical conference plus an open-source release of the optical RL
+pipeline (gym + trainer). The claim to support: **RL on a small model improves lens
+fixing beyond what the optimizer achieves alone, and the gain has not saturated with
+compute or data**, so a larger run (27B on a cluster) is justified.
+
+All numbers below are on **held-out patent families** unless marked otherwise.
+
+## Stage 0: Baseline (stock models, no training)
+
+- [ ] Stock 9B on fix tasks: pass@1 and pass@8, malformed rate, thinking length.
+- [ ] Stock 27B on the same tasks and flags (for the later A/B).
+- [ ] Optimizer-only baseline per task (the no-edit fix baseline the reward already uses).
+- [ ] Decision: does 9B pass@8 clearly beat the optimizer alone?
+  - Yes: go to Stage 1.
+  - No: warm-start first (easier perturbations, or SFT on agy-written fix trajectories), then re-run Stage 0.
+
+## Stage 1: Main RL run (9B, fix mode)
+
+- [ ] Set the real-run config: `epsilon_high`, `scale_rewards`, loss type; record it in the run dir.
+- [ ] Difficulty-weighted sampler; family-level train/test split frozen before training.
+- [ ] Save a checkpoint every N steps.
+- [ ] Log the collapse monitors: reward std per group, entropy, gradient-norm spikes, template drift.
+- [ ] Track per-family scores, not only the mean.
+- [ ] 3 seeds.
+
+## Stage 2: Evidence that RL works and would scale
+
+- [ ] **Learning curve:** held-out gap closed vs GPU-hours, from the saved checkpoints;
+      optimizer-only as a flat line; train-set curve on the same axes. Shows whether it
+      is still rising at the end of budget.
+- [ ] **pass@k:** pass@1 *and* pass@8 before vs after RL. pass@8 rising = new capability
+      (strongest scaling argument); only pass@1 rising = sharpening.
+- [ ] **Data scaling:** train on 25% / 50% / 100% of training families, same held-out set.
+- [ ] **Difficulty:** gain over the optimizer vs perturbation size (surfaces broken, magnitude).
+- [ ] **Model size (optional on one GPU):** a smaller sibling with the same recipe, if time allows.
+- [ ] Error bars from seeds on every curve; no claims smaller than the seed spread.
+
+## Stage 3: Comparisons and ablations
+
+- [ ] Arms on matched tasks and budget: optimizer alone; retrieval + optimizer;
+      LensDesigner-style prompted agent rebuilt on optiland; stock 9B; RL 9B.
+- [ ] Reward ablation: three-level vs continuous gap reward (SAFTAC question).
+- [ ] Forgetting check: general reasoning / tool-calling probe before vs after RL.
+- [ ] Contamination and provenance notes (patent sources; agy-written prompts; no Claude text in training data).
+
+## Stage 4: Scale-up to 27B (cluster)
+
+- [ ] Expand the training set (more patents, systems beyond microscope objectives).
+- [ ] Package the pipeline for a cluster run (images, configs, data manifest).
+- [ ] Argument for 27B: the stock 27B's tool calling is already strong (tested); RL adds
+      the optical-design judgment. Same recipe as the 9B, with the 9B curves as the case for it.
+- [ ] Re-run Stage 2 curves at 27B where budget allows.
+
+## Stage 5: A/B design challenge
+
+- [ ] Fix the challenge set: held-out briefs/broken lenses, written before either model trains on them.
+- [ ] Two models head to head (e.g. stock 27B vs RL 27B, or RL 9B vs RL 27B), matched
+      tool budget and optimizer budget, blind scoring by the gym scorer.
+- [ ] Tool-calling transfer: run the RL checkpoint through the real OptiVibe MCP on a
+      handful of lenses (adapter or short SFT on the tool schema if needed).
+
+## Stage 6: Release and paper
+
+- [ ] Open-source gym + trainer: README, install, one-command reproduce of a small run.
+- [ ] Release checkpoints and eval logs if licensing allows.
+- [ ] Figures: learning curve, pass@k bars, data-scaling, difficulty, A/B table.
+- [ ] Wording: "has not saturated", no power-law extrapolation from 3–4 points.
