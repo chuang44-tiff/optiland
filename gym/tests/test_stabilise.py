@@ -141,3 +141,12 @@ def test_bad_camera_lens_fails_the_mtf_gate():
     rep = stabilise_row(row, rings=4)
     assert not rep["kept"]
     assert "MTF" in rep["reason"]
+
+
+def test_misprinted_abbe_number_is_dropped():
+    """An Abbe number printed a decade off (8.16 for 81.6) is caught before tracing."""
+    row = copy.deepcopy(TRIPLET)
+    row["surfaces"][1]["material"] = {"name": None, "nd": "1.497", "vd": "8.16"}
+    rep = stabilise_row(row, rings=4)
+    assert not rep["kept"]
+    assert "glass line" in rep["reason"]

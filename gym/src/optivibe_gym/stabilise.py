@@ -54,6 +54,23 @@ CAMERA_AXIS_MTF10 = 0.5
 CAMERA_FIELD07_MTF10 = 0.4
 
 
+def off_glass_line(nd: float, vd: float) -> bool:
+    """Whether an nd/vd pair lies far off the optical-glass map.
+
+    Catches misprints such as an Abbe number printed as 8.16 for 81.6. No
+    catalogue glass has vd below 15 or above 96, and glasses below nd 1.6
+    have vd above 30.
+
+    Args:
+        nd: Refractive index at the d-line.
+        vd: Abbe number.
+
+    Returns:
+        True when the pair is implausible.
+    """
+    return vd < 15.0 or vd > 96.0 or (nd < 1.6 and vd < 30.0)
+
+
 def is_camera(design: Design) -> bool:
     """Whether a design is judged as a camera lens (MTF gate)."""
     spec = design.spec
@@ -330,6 +347,19 @@ def stabilise_row(
     except (RowError, KeyError, ValueError) as exc:
         return {"id": rid, "kept": False, "reason": f"load: {exc}"}
     base = loaded.design
+    odd = [
+        f"{k + 1}: {s.glass.n}/{s.glass.v}"
+        for k, s in enumerate(base.surfaces)
+        if s.glass is not None
+        and s.glass.line == "d"
+        and off_glass_line(s.glass.n, s.glass.v)
+    ]
+    if odd:
+        return {
+            "id": rid,
+            "kept": False,
+            "reason": f"load: glass off the glass line (surface: nd/vd) {odd}",
+        }
     lens_rows = [
         k
         for k, s in enumerate(row["surfaces"])
