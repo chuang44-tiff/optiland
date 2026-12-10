@@ -150,3 +150,28 @@ def test_misprinted_abbe_number_is_dropped():
     rep = stabilise_row(row, rings=4)
     assert not rep["kept"]
     assert "glass line" in rep["reason"]
+
+
+def test_zero_gap_equal_radius_pair_is_merged():
+    """A cemented contact written as two surfaces becomes one."""
+    from optivibe_gym.stabilise import merge_contact_pairs
+
+    row = copy.deepcopy(TRIPLET)
+    row["surfaces"].insert(
+        2, {"label_in_patent": "1a", "radius": "-435.76044", "thickness": "0", "material": AIR}
+    )
+    row["surfaces"][3]["material"] = F2
+    out, merged = merge_contact_pairs(row)
+    assert merged == ["1a+2"]
+    assert len(out["surfaces"]) == len(TRIPLET["surfaces"])
+    assert out["surfaces"][2]["material"] == F2
+    assert merge_contact_pairs(TRIPLET)[1] == []
+
+
+def test_row_failing_the_data_check_is_dropped():
+    """A row shipped with check.pass false is dropped with the reason."""
+    row = copy.deepcopy(TRIPLET)
+    row["check"] = {"pass": False, "rel_error": 0.02, "reason": "EFL 2% off"}
+    rep = stabilise_row(row)
+    assert not rep["kept"]
+    assert "EFL 2% off" in rep["reason"]

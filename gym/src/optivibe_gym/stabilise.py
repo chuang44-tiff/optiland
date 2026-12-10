@@ -107,7 +107,19 @@ def _mtf(optic, wavelength: float, fields, freqs) -> list[list[tuple[float, floa
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        m = FFTMTF(optic, fields=fields, wavelength=wavelength, num_rays=64)
+        try:
+            m = FFTMTF(optic, fields=fields, wavelength=wavelength, num_rays=64)
+        except ValueError as exc:
+            # Exit pupil at infinity (e.g. fisheyes): no chief-ray reference.
+            if "exit pupil" not in str(exc):
+                raise
+            m = FFTMTF(
+                optic,
+                fields=fields,
+                wavelength=wavelength,
+                num_rays=64,
+                strategy="best_fit",
+            )
     out = []
     for k in range(len(fields)):
         ft, fs = np.asarray(m.freq_tang[k]), np.asarray(m.freq_sag[k])
@@ -127,6 +139,33 @@ def _with_last(design: Design, thickness: float) -> Design:
     return replace(design, surfaces=surfaces, flags=list(design.flags))
 
 
+def image_height(design: Design) -> float:
+    """Image height of the full field, from the real chief ray.
+
+    The real ray handles any projection (a fisheye at 90 degrees has no
+    f*tan(theta) height). Falls back to f*tan(theta) if the ray fails.
+
+    Args:
+        design: The design, stop placed.
+
+    Returns:
+        The image height in the design's units (positive).
+    """
+    from optivibe_gym.to_optiland import objective_efl, scalar, to_optic
+
+    try:
+        optic = to_optic(design)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            optic.trace_generic(0.0, 1.0, 0.0, 0.0, design.spec.primary_um)
+        h = abs(scalar(optic.surfaces.y[-1]))
+        if math.isfinite(h) and h > 0:
+            return h
+    except Exception:  # noqa: BLE001 - fall back to the paraxial height
+        pass
+    return abs(objective_efl(design)) * math.tan(math.radians(design.spec.field_max))
+
+
 def camera_mtf(design: Design) -> dict[str, Any]:
     """Full-frame MTF check of a camera lens.
 
@@ -143,9 +182,7 @@ def camera_mtf(design: Design) -> dict[str, Any]:
     from optivibe_gym.to_optiland import objective_efl, to_optic
 
     efl = objective_efl(design)
-    factor = FULL_FRAME_HALF_DIAGONAL_MM / (
-        abs(efl) * math.tan(math.radians(design.spec.field_max))
-    )
+    factor = FULL_FRAME_HALF_DIAGONAL_MM / image_height(design)
     big = scale_design(design, factor)
     t0 = big.surfaces[-1].thickness
     fields = [(0.0, 0.0), (0.0, 0.7)]
@@ -319,6 +356,47 @@ def _stop_hint_text(row: dict[str, Any]) -> str | None:
     return None if hint is None else str(hint)
 
 
+def merge_contact_pairs(row: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Merge cemented surfaces written as two equal radii with a zero air gap.
+
+    Some tables print a cemented contact as surface ``a`` (air, thickness 0)
+    followed by surface ``b`` of the same radius. Traced literally, off-axis
+    rays fail at the grazing double surface. The pair becomes one surface
+    carrying ``b``'s glass and thickness and ``a``'s label.
+
+    Args:
+        row: The JSON row; not modified.
+
+    Returns:
+        The (possibly) merged row and the merged label pairs.
+    """
+    from optivibe_gym.patent_loader import num
+
+    out = copy.deepcopy(row)
+    rows = out["surfaces"]
+    merged: list[str] = []
+    k = 0
+    while k < len(rows) - 1:
+        a, b = rows[k], rows[k + 1]
+        ra, rb, ta = num(a.get("radius")), num(b.get("radius")), num(a.get("thickness"))
+        air = ((a.get("material") or {}).get("name") or "").upper() == "AIR"
+        if (
+            a.get("role") not in ("object", "object_space")
+            and air
+            and ta == 0
+            and ra is not None
+            and rb is not None
+            and math.isfinite(ra)
+            and math.isclose(ra, rb, rel_tol=1e-6)
+        ):
+            merged.append(f"{a.get('label_in_patent')}+{b.get('label_in_patent')}")
+            a["material"], a["thickness"] = b["material"], b.get("thickness")
+            a["is_stop"] = bool(a.get("is_stop")) or bool(b.get("is_stop"))
+            del rows[k + 1]
+        k += 1
+    return out, merged
+
+
 def stabilise_row(
     row: dict[str, Any],
     rings: int = 6,
@@ -340,6 +418,11 @@ def stabilise_row(
         the scan, flags, and (when kept) ``row``: the stabilised JSON row.
     """
     rid = row.get("id", "?")
+    row, merged = merge_contact_pairs(row)
+    check = row.get("check") or {}
+    if check.get("pass") is False:
+        why = check.get("reason") or f"rel_error {check.get('rel_error')}"
+        return {"id": rid, "kept": False, "reason": f"load: data check failed: {why}"}
     if any("not structured" in n and "asphere" in n for n in notes or []):
         return {"id": rid, "kept": False, "reason": "load: aspheres not structured"}
     try:
@@ -370,6 +453,7 @@ def stabilise_row(
         for n, k in enumerate(lens_rows)
     ]
     flags = [f for f in base.flags if not f.startswith("stop:")]
+    flags += [f"contact pair merged: surfaces {m}" for m in merged]
     table_stop = [k for k, s in enumerate(base.surfaces) if s.is_stop]
     table_stop = table_stop if "stop: PLACEHOLDER" not in " ".join(base.flags) else []
     # A table row labelled as the diaphragm is the patent's own stop.
@@ -378,13 +462,22 @@ def stabilise_row(
     ]
 
     scan: dict[int, float] = {}
+    scan_error = ""
     for k in range(len(base.surfaces)):
         try:
             d = refocus(with_stop(base, k), rings)
             scan[k] = _wfe_total(d, rings)
-        except Exception:  # noqa: BLE001 - this stop position fails to trace
+        except Exception as exc:  # noqa: BLE001 - this stop position fails to trace
             scan[k] = math.inf
+            scan_error = scan_error or f"{type(exc).__name__}: {exc}"
     best = min(scan, key=lambda k: scan[k])
+    if not math.isfinite(scan[best]):
+        why = (
+            "exit pupil at infinity: the wavefront scorer cannot score it"
+            if "exit pupil" in scan_error
+            else f"no stop position traces ({scan_error or 'non-finite'})"
+        )
+        return {"id": rid, "kept": False, "reason": f"trace: {why}"}
     hint_text = _stop_hint_text(row)
     hints = parse_stop_hint(hint_text, labels)
 
@@ -465,7 +558,15 @@ def stabilise_row(
 
 
 def _work(args: tuple[dict[str, Any], int, float, list[str]]) -> dict[str, Any]:
-    return stabilise_row(*args)
+    try:
+        return stabilise_row(*args)
+    except Exception as exc:  # noqa: BLE001 - one bad row must not stop the run
+        rid = args[0].get("id", "?")
+        return {
+            "id": rid,
+            "kept": False,
+            "reason": f"error: {type(exc).__name__}: {exc}",
+        }
 
 
 def stabilise_dir(
