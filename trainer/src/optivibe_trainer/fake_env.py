@@ -18,8 +18,8 @@ class FakeEnv:
         self.target = random.Random(f"{task_id}:{seed}").randint(self.lo, self.hi)
         self.rounds, self.last_score, self.done = 0, -1.0, False
         self.mode = mode
-        return (f"[toy task {task_id}] Answer with one integer between {self.lo} and {self.hi}. "
-                f"After each answer you get a report; reply DONE to stop.")
+        # bare key=value text, like the gym's fallback reports: no prose for the model to learn from
+        return f"task={task_id} answer=integer range={self.lo}..{self.hi} stop=DONE"
 
     def step(self, model_text):
         self.rounds += 1
@@ -29,11 +29,11 @@ class FakeEnv:
         m = NUM.search(model_text)
         if not m:
             self.last_score = -1.0
-            return {"report_text": "No integer found.", "done": False, "score_breakdown": {"score": -1.0}}
+            return {"report_text": "score=-1 issue=no_integer", "done": False, "score_breakdown": {"score": -1.0}}
         guess = float(m.group())
         self.last_score = 1.0 - min(abs(guess - self.target) / (self.hi - self.lo), 1.0)
         hint = "correct" if guess == self.target else ("higher" if guess < self.target else "lower")
-        return {"report_text": f"score {self.last_score:.3f}; go {hint}.", "done": guess == self.target,
+        return {"report_text": f"score={self.last_score:.3f} direction={hint}", "done": guess == self.target,
                 "score_breakdown": {"score": self.last_score}}
 
     def final_reward(self):

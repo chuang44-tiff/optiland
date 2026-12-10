@@ -95,7 +95,9 @@ def task_keys(data_dir, n_steps, tasks_per_step, group, seed):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="/media/linuxmachine/SSDVolume1/models/Qwen3.8-27B")
-    ap.add_argument("--data", required=True)
+    ap.add_argument("--data", default=None, help="patent_gym dir (required for --env gym)")
+    ap.add_argument("--env", choices=["gym", "toy"], default="gym",
+                    help="toy = trainer's FakeEnv number task, no patent data (GPU bug checks)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--dry", action="store_true", help="CPU, tiny random model, transformers generate")
     ap.add_argument("--steps", type=int, default=6)
@@ -165,8 +167,12 @@ def run(args, job):
         model.to("cuda:0")
     print(f"[{time.time()-T0:.0f}s] generator ready", flush=True)
 
-    factory = functools.partial(make_gym_env, args.data, smoke=True, max_edit_rounds=args.max_edit_rounds,
-                                max_edit_cost=3, cache_dir=os.path.join(args.out, "gym-cache"))
+    if args.env == "toy":
+        from optivibe_trainer.fake_env import FakeEnv
+        factory = FakeEnv
+    else:
+        factory = functools.partial(make_gym_env, args.data, smoke=True, max_edit_rounds=args.max_edit_rounds,
+                                    max_edit_cost=3, cache_dir=os.path.join(args.out, "gym-cache"))
     pool = EnvPool(factory, n_workers=args.workers)
     G, B = args.group, args.tasks * args.group
 
@@ -219,7 +225,10 @@ def run(args, job):
                 print(f"time budget {args.budget_min} min reached after step {state.global_step}", flush=True)
                 control.should_training_stop = True
 
-    keys = task_keys(args.data, args.steps, args.tasks, G, args.seed)
+    if args.env == "toy":
+        keys = [f"toy{i}|design|{i}" for i in range(args.steps * args.tasks)]
+    else:
+        keys = task_keys(args.data, args.steps, args.tasks, G, args.seed)
     cfg = GRPOConfig(output_dir=os.path.join(args.out, "trainer"), per_device_train_batch_size=1,
                      gradient_accumulation_steps=B, num_generations=G, max_steps=args.steps,
                      learning_rate=args.lr, lr_scheduler_type="constant", beta=0.0, logging_steps=1,

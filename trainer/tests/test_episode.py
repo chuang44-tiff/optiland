@@ -43,7 +43,7 @@ def test_masks_and_template_equivalence(tok):
         assert (m == 1 and lp == -0.5) or (m == 0 and math.isnan(lp))
     # decoding only the env tokens gives back exactly the reports
     env_text = tok.decode([t for t, m in zip(ep.completion_ids, ep.env_mask) if m == 0])
-    assert env_text.count("<|im_start|>user") == 2 and "go " in env_text
+    assert env_text.count("<|im_start|>user") == 2 and "direction=" in env_text
     # the whole token sequence equals the chat template's render of the same conversation
     full = tok.decode(ep.context())
     msgs = [{"role": "user", "content": env.reset("t1", "design", 0)}]
