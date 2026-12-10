@@ -194,7 +194,12 @@ def row_to_design(row: dict[str, Any], stop_index: int | None = None) -> PatentR
 
     spec_row = row.get("spec") or {}
     last_t = num(rows[-1].get("thickness")) if rows else None
-    infinity_out = last_t is None or last_t < 0
+    # A missing or negative last thickness means "to the tube lens" only for
+    # classes that have one (microscope objectives). Elsewhere it is unknown
+    # and the stabilise pass refocuses it.
+    infinity_out = (last_t is None or last_t < 0) and "tube_lens_efl" in defaults
+    if (last_t is None or last_t < 0) and not infinity_out:
+        flags.append("last thickness: not stated, refocus needed")
     if spec_row.get("last_thickness_is") == "image_at_infinity":
         infinity_out = True
     obj_dist = object_medium[0][1] if object_medium else INF
@@ -223,6 +228,8 @@ def row_to_design(row: dict[str, Any], stop_index: int | None = None) -> PatentR
     fld_max = num(fld.get("max"))
     fld_type = fld.get("type")
     if fld_max is None:
+        if "field_number" not in defaults:
+            raise RowError("field not stated")
         fld_max = defaults.get("field_number", 22.0) / 2.0
         fld_type = "image_height"
         flags.append(f"field: default image height {fld_max} mm")

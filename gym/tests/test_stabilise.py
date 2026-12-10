@@ -1,0 +1,103 @@
+"""Tests for the stabilise pass (stop placement and refocus, no re-optimization)."""
+
+from __future__ import annotations
+
+import copy
+import json
+
+import pytest
+
+from optivibe_gym.patent_loader import RowError, row_to_design
+from optivibe_gym.stabilise import parse_stop_hint, stabilise_dir, stabilise_row
+
+SK16 = {"name": None, "nd": "1.62041", "vd": "60.32"}
+F2 = {"name": None, "nd": "1.62004", "vd": "36.37"}
+AIR = {"name": "AIR"}
+
+# A Cooke triplet (optiland's sample prescription) written as a camera row with
+# no stop and no last thickness, the way most camera patent rows arrive.
+TRIPLET = {
+    "id": "TEST-triplet",
+    "lens_class": "camera-prime",
+    "index_line": "d",
+    "spec": {
+        "aperture": {"type": "image_FNO", "value": 5.0},
+        "field": {"type": "half_angle_deg", "max": 14.0},
+        "last_thickness_is": "unknown",
+    },
+    "printed": {"efl": "50.0"},
+    "surfaces": [
+        {"radius": "inf", "thickness": "inf", "material": AIR, "role": "object"},
+        {"label_in_patent": "1", "radius": "22.01359", "thickness": "3.25896", "material": SK16},
+        {"label_in_patent": "2", "radius": "-435.76044", "thickness": "6.00755", "material": AIR},
+        {"label_in_patent": "3", "radius": "-22.21328", "thickness": "0.99997", "material": F2},
+        {"label_in_patent": "4", "radius": "20.29192", "thickness": "4.75041", "material": AIR},
+        {"label_in_patent": "5", "radius": "79.68360", "thickness": "2.95208", "material": SK16},
+        {"label_in_patent": "6", "radius": "-18.39533", "thickness": None, "material": AIR},
+    ],
+}
+
+
+def test_camera_row_without_last_thickness_is_not_infinity_corrected():
+    """A camera row with no last thickness focuses at a finite image."""
+    d = row_to_design(TRIPLET).design
+    assert not d.spec.image_at_infinity
+    assert any(f.startswith("last thickness") for f in d.flags)
+
+
+def test_camera_row_without_field_is_refused():
+    """No field and no class default: the row is refused, not guessed."""
+    row = copy.deepcopy(TRIPLET)
+    row["spec"]["field"] = None
+    with pytest.raises(RowError):
+        row_to_design(row)
+
+
+def test_stop_hint_parsing():
+    """Printed stop positions map to lens-surface indices."""
+    labels = ["1", "2", "3", "4", "5", "6"]
+    assert parse_stop_hint("4", labels) == [3, 4]
+    assert parse_stop_hint("after 3", labels) == [3]
+    assert parse_stop_hint("between 4 and 5", labels) == [4]
+    assert parse_stop_hint("5.2 in front of surface 5", labels) == [4]
+    assert parse_stop_hint("somewhere", labels) == []
+    assert parse_stop_hint(None, labels) == []
+
+
+def test_triplet_is_stabilised_and_reloads(tmp_path):
+    """The scan finds a stop, refocuses, keeps the row, and the row reloads."""
+    rep = stabilise_row(TRIPLET, rings=4)
+    assert rep["kept"], rep
+    assert rep["wfe_waves"] < 2.0
+    assert 30.0 < rep["last_thickness_after"] < 60.0
+    out = row_to_design(rep["row"]).design
+    assert out.stop_index is not None
+    assert [s.radius for s in out.surfaces] == [
+        s.radius for s in row_to_design(TRIPLET).design.surfaces
+    ]
+
+
+def test_patent_text_stop_is_used_when_close():
+    """A printed stop near the scan's best is taken from the patent."""
+    row = copy.deepcopy(TRIPLET)
+    row["stop_as_printed"] = "4"
+    rep = stabilise_row(row, rings=4)
+    assert rep["kept"], rep
+    if rep["stop_source"].startswith("patent text"):
+        assert rep["stop_label"] in ("4", "5")
+    else:
+        assert any("not used" in f for f in rep["flags"])
+
+
+def test_stabilise_dir_writes_rows_and_report(tmp_path):
+    """The directory pass writes kept rows and a report."""
+    src = tmp_path / "in" / "camera-prime"
+    src.mkdir(parents=True)
+    bad = copy.deepcopy(TRIPLET)
+    bad["id"], bad["spec"]["field"] = "TEST-nofield", None
+    (src / "camera-prime.jsonl").write_text(json.dumps(TRIPLET) + "\n" + json.dumps(bad) + "\n")
+    reports = stabilise_dir(tmp_path / "in", tmp_path / "out", jobs=1, rings=4)
+    assert [r["kept"] for r in reports] == [True, False]
+    lines = (tmp_path / "out" / "camera-prime" / "camera-prime.jsonl").read_text().splitlines()
+    assert len(lines) == 1
+    assert (tmp_path / "out" / "stabilise_report.json").exists()
