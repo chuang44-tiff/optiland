@@ -39,6 +39,9 @@ def main():
     ap.add_argument("--thresholds", default="0,0.3,0.5,0.7")
     ap.add_argument("--budget-min", type=float, default=50, help="stop starting new batches after this")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--mtp", type=int, default=0,
+                    help="speculative decoding with the model's own MTP head, N draft tokens (eval only: same output "
+                         "distribution, faster; RL rollouts keep it off until their logprobs are verified)")
     ap.add_argument("--dry", action="store_true", help="CPU: tiny random model of --model's architecture")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
@@ -76,7 +79,9 @@ def main():
     else:
         gen = VLLMSwapGenerator(args.model, None, max_new_tokens=args.max_new, gpu_util=args.gpu_util,
                                 max_model_len=args.max_total + args.max_new, max_num_seqs=args.batch,
-                                seed=args.seed)
+                                seed=args.seed,
+                                **({"speculative_config": {"method": "mtp", "num_speculative_tokens": args.mtp}}
+                                   if args.mtp else {}))
     print(f"[{time.time()-T0:.0f}s] vLLM ready", flush=True)
     log = open(os.path.join(args.out, "episodes.jsonl"), "a", encoding="utf-8")
     done, hid = [], 0

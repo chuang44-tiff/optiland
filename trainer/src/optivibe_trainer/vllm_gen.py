@@ -57,7 +57,8 @@ def lora_merged_weights(model, compute_device=None):
 
 class VLLMSwapGenerator:
     def __init__(self, model_path, train_model, max_new_tokens=2048, temperature=1.0, gpu_util=0.80,
-                 max_model_len=16384, max_num_seqs=32, enforce_eager=False, seed=0, device=None, log=print):
+                 max_model_len=16384, max_num_seqs=32, enforce_eager=False, seed=0, device=None, log=print,
+                 **llm_kwargs):
         os.environ.setdefault("VLLM_ENABLE_V1_MULTIPROCESSING", "0")
         from vllm import LLM, SamplingParams
         self.train_model, self.log = train_model, log
@@ -65,7 +66,7 @@ class VLLMSwapGenerator:
         self.device = device or (next(train_model.parameters()).device if train_model is not None else None)
         self.llm = LLM(model=model_path, dtype="bfloat16", enable_sleep_mode=True, gpu_memory_utilization=gpu_util,
                        max_model_len=max_model_len, max_num_seqs=max_num_seqs, enforce_eager=enforce_eager,
-                       enable_prefix_caching=True, seed=seed)
+                       enable_prefix_caching=True, seed=seed, **llm_kwargs)
         self.sampling = SamplingParams(temperature=temperature, top_p=1.0, top_k=-1, max_tokens=max_new_tokens,
                                        logprobs=0, skip_special_tokens=False)
         self.awake = True
