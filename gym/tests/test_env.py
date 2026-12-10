@@ -182,3 +182,15 @@ def test_offline_converged_score_matches_the_live_one(tmp_path):
     for key in ("ref_total", "baseline_total"):
         assert offline[key] == pytest.approx(live[key])
     assert offline["model_total"] == pytest.approx(live["model_total"], abs=1e-3)
+
+
+def test_ray_block_is_off_by_default_and_on_when_asked(tmp_path):
+    """The per-surface ray table follows the start table only when switched
+    on, with one row per lens surface."""
+    off = make_env(tmp_path).reset("TEST-doublet", mode="fix", seed=0)
+    assert "aoi_mar" not in off
+    on = make_env(tmp_path, ray_report=True).reset("TEST-doublet", mode="fix", seed=0)
+    assert "surf y_mar aoi_mar y_chf aoi_chf" in on
+    header = on.index("surf y_mar aoi_mar")
+    rows = [ln for ln in on[header:].splitlines()[1:] if ln and ln[0].isdigit()]
+    assert len(rows) >= 2

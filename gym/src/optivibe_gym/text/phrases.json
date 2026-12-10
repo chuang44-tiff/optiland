@@ -12,6 +12,7 @@
       "report_metrics": "Performance after the short optimization. Slots: wfe_waves (RMS wavefront, waves), efl (mm), efl_target (mm), efl_err_pct.",
       "report_principles": "Design checks. Slots: achromat (|sum phi/V| / |sum phi|), petzval, seidel_peak.",
       "report_current_table": "Introduces the current design (the optimized result, when shown); the JSON table follows. No slots.",
+      "report_raydata": "Introduces the per-surface real-ray table that follows the current lens table (only when ray data is switched on). Columns: surf (surface number), y_mar (marginal ray height, the on-axis ray through the edge of the pupil), aoi_mar (its real angle of incidence on the surface, degrees, signed), y_chf (chief ray height, the full-field ray through the centre of the pupil), aoi_chf (its angle of incidence, degrees, signed). Say briefly what the columns mean and that large marginal-ray angles mark surfaces that make spherical aberration, large chief-ray angles surfaces that make field aberrations (coma, astigmatism, distortion). No slots.",
       "report_done": "Sent when the episode ends. Slots: round.",
       "issue_empty_output": "The turn had no answer. No slots.",
       "issue_no_json": "No JSON table was found. No slots.",
@@ -85,6 +86,7 @@
       "seidel_peak"
     ],
     "report_current_table": [],
+    "report_raydata": [],
     "report_done": [
       "round"
     ],
@@ -168,6 +170,7 @@
   "report_metrics": "After optimization: RMS WFE {wfe_waves} waves (lower is better); EFL {efl} mm (target {efl_target} mm, error {efl_err_pct}%).",
   "report_principles": "Design checks: achromat |sum(phi/V)|/|sum(phi)| = {achromat} (lower is better); Petzval = {petzval} (closer to 0 is better); peak Seidel = {seidel_peak}.",
   "report_current_table": "Current optimized lens (next round's edits apply to this table):",
+  "report_raydata": "Per-surface real-ray table: surf = surface number; y_mar, aoi_mar = height and signed angle of incidence in degrees for the marginal ray (on-axis, pupil edge); y_chf, aoi_chf = same for the chief ray (full-field, pupil center). Large |aoi_mar| marks surfaces causing spherical aberration; large |aoi_chf| marks surfaces causing field aberrations (coma, astigmatism, distortion).",
   "report_done": "Episode ended after round {round}.",
   "issue_empty_output": "Your response was empty; reply with a valid lens table, an edit list, or DONE.",
   "issue_no_json": "No valid JSON lens table was found; output a JSON object inside a ```json block.",

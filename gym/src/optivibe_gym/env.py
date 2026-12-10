@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import pickle
@@ -23,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from optivibe_gym.edits import STRUCTURAL_COST, apply_edits
 from optivibe_gym.patent_loader import PatentRow, load_dataset
 from optivibe_gym.perturb import perturb, rng_for
+from optivibe_gym.raydata import surface_table
 from optivibe_gym.scoring import (
     Limits,
     Measurement,
@@ -42,6 +44,7 @@ from optivibe_gym.to_optiland import as_d_line, objective_efl, to_optic
 if TYPE_CHECKING:
     from optivibe_gym.design import Design
 
+log = logging.getLogger(__name__)
 _DONE = re.compile(r"^\s*DONE\s*$", re.M)
 
 
@@ -66,6 +69,9 @@ class EnvConfig:
             only for gains beyond re-optimizing the previous design without
             edits (one extra optimization per round). Fix mode always uses
             its no-edit baseline.
+        ray_report: Add the per-surface real-ray block (marginal and chief
+            ray height and angle of incidence) after every table the model
+            is shown. Off for the stock baseline.
         converged_runs: Most short optimizations chained, one after another,
             in the evaluation-only converged comparison (``converged_score``);
             never used in the training reward. Chained short runs polish
@@ -83,6 +89,7 @@ class EnvConfig:
     fix_min_gap: float = 0.1
     fix_tries: int = 5
     design_no_edit_baseline: bool = False
+    ray_report: bool = False
     converged_runs: int = 10
     converged_tol: float = 1e-3
 
@@ -303,6 +310,7 @@ class Env:
             ep.start = broken
             ep.chain, ep.current_total = [start], start_total
             parts += [self._say("start_table"), self._table_text(broken)]
+            parts += self._ray_block(broken)
         self._ep = ep
         self.info = {
             "task_id": task_id,
@@ -399,6 +407,7 @@ class Env:
                         lines += [
                             self._say("report_current_table"),
                             self._table_text(ep.base),
+                            *self._ray_block(ep.base),
                         ]
                 else:
                     lines.append(self._say(f"issue_{m.issue}"))
@@ -485,6 +494,17 @@ class Env:
             if start.ok and start_total <= ref_total - self.cfg.fix_min_gap:
                 break
         return broken, log, start, start_total
+
+    def _ray_block(self, design: Design) -> list[str]:
+        """The optional per-surface ray block for a table, or nothing."""
+        if not self.cfg.ray_report:
+            return []
+        try:
+            table = surface_table(design)
+        except Exception:  # noqa: BLE001 - an untraceable lens has no ray data
+            log.debug("ray block failed", exc_info=True)
+            return []
+        return [self._say("report_raydata"), table]
 
     def final_table(self) -> dict[str, Any]:
         """The current design of the running episode as a JSON table.
