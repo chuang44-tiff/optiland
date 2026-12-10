@@ -23,7 +23,14 @@ from typing import TYPE_CHECKING, Any
 from optivibe_gym.edits import STRUCTURAL_COST, apply_edits
 from optivibe_gym.patent_loader import PatentRow, load_dataset
 from optivibe_gym.perturb import perturb, rng_for
-from optivibe_gym.scoring import Measurement, ScoreConfig, measure, score
+from optivibe_gym.scoring import (
+    Limits,
+    Measurement,
+    ScoreConfig,
+    limits_from,
+    measure,
+    score,
+)
 from optivibe_gym.table_parser import (
     ParseIssue,
     TableError,
@@ -114,6 +121,7 @@ class _Episode:
     ref: Measurement
     ref_total: float
     target_efl: float
+    limits: Limits | None = None
     base: Design | None = None
     current_total: float = -1.0
     n_opt: int = 0
@@ -206,14 +214,18 @@ class Env:
 
     # ----- references -----
 
-    def _measure(self, design: Design, efl: float) -> Measurement:
+    def _measure(
+        self, design: Design, efl: float, limits: Limits | None = None
+    ) -> Measurement:
         """Measure a design, cached by its content and the score config.
 
         The key is a hash of the design itself, so a re-stabilised lens never
         reuses a stale entry, and GRPO rollouts sharing a fix-mode start share
         its measurement through ``cache_dir``.
         """
-        key = hashlib.sha256(f"{design!r}|{efl!r}|{self.scfg!r}".encode()).hexdigest()
+        key = hashlib.sha256(
+            f"{design!r}|{efl!r}|{self.scfg!r}|{limits!r}".encode()
+        ).hexdigest()
         key = key[:24]
         if key in self._memo:
             return self._memo[key]
@@ -222,7 +234,7 @@ class Env:
             with open(path, "rb") as fh:
                 self._memo[key] = pickle.load(fh)
             return self._memo[key]
-        m = measure(design, efl, self.scfg)
+        m = measure(design, efl, self.scfg, limits)
         self._memo[key] = m
         if path and m.error is None:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -252,9 +264,10 @@ class Env:
             raise ValueError(f"unknown mode {mode!r}")
         row = self.tasks[task_id]
         efl = objective_efl(row.design)
-        ref = self._measure(row.design, efl)
+        limits = limits_from(row.design, self.scfg)
+        ref = self._measure(row.design, efl, limits)
         ref_total = score(ref, ref, efl, self.scfg)["total"]
-        ep = _Episode(row, mode, seed, ref, ref_total, efl)
+        ep = _Episode(row, mode, seed, ref, ref_total, efl, limits)
         parts = [
             self._say(
                 f"instructions_{mode}",
@@ -272,7 +285,7 @@ class Env:
             rng = rng_for(task_id, seed)
             for _ in range(self.cfg.fix_tries):
                 broken, log = perturb(row.design, rng, self.cfg.fix_changes)
-                start = self._measure(broken, efl)
+                start = self._measure(broken, efl, limits)
                 start_total = score(start, ref, efl, self.scfg)["total"]
                 if start_total <= ref_total - self.cfg.fix_min_gap:
                     break
@@ -334,7 +347,7 @@ class Env:
                 breakdown = {"total": ep.current_total, "malformed": 1.0}
             else:
                 previous = ep.base
-                m = self._measure(design, ep.target_efl)
+                m = self._measure(design, ep.target_efl, ep.limits)
                 breakdown = score(m, ep.ref, ep.target_efl, self.scfg)
                 if m.ok:
                     if (
@@ -342,7 +355,7 @@ class Env:
                         and previous is not None
                         and self.cfg.design_no_edit_baseline
                     ):
-                        still = self._measure(previous, ep.target_efl)
+                        still = self._measure(previous, ep.target_efl, ep.limits)
                         still_total = score(still, ep.ref, ep.target_efl, self.scfg)
                         gain = breakdown["total"] - still_total["total"]
                         breakdown["no_edit_total"] = still_total["total"]
@@ -424,7 +437,9 @@ class Env:
         """
         k = max(1, ep.n_opt) if self.cfg.edits_on_optimized else 1
         while len(ep.chain) < k:
-            ep.chain.append(self._measure(ep.chain[-1].design, ep.target_efl))
+            ep.chain.append(
+                self._measure(ep.chain[-1].design, ep.target_efl, ep.limits)
+            )
         m = ep.chain[k - 1]
         return score(m, ep.ref, ep.target_efl, self.scfg)["total"]
 

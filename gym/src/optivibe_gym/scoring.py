@@ -46,6 +46,13 @@ class ScoreConfig:
             0.1 percent of EFL error, so it holds whatever the lens scale and
             however large the wavefront residuals are.
         efl_tol: Relative EFL error allowed before the gate penalty starts.
+        bfd_frac: Image clearance kept during optimization, as a fraction of
+            the reference lens's own back focal distance.
+        track_frac: Total track allowed during optimization, as a multiple of
+            the reference lens's own track.
+        glass_t_floor: Thinnest glass the optimizer may make, in lens units;
+            lowered to half the reference's thinnest glass for lenses printed
+            at a small scale, and never above a glass's starting value.
         vary_glass_thickness: Whether glass thicknesses are variables; False
             varies only radii and air gaps (the faster smoke-test setting).
         w_structure: Weight of the structure comparison.
@@ -60,6 +67,9 @@ class ScoreConfig:
     opt_rings: int = 6
     efl_weight: float = 10.0
     efl_tol: float = 0.02
+    bfd_frac: float = 0.95
+    track_frac: float = 1.05
+    glass_t_floor: float = 0.3
     vary_glass_thickness: bool = True
     w_structure: float = 0.25
     w_principles: float = 0.20
@@ -135,6 +145,79 @@ def time_limit(seconds: float) -> Iterator[None]:
         signal.signal(signal.SIGALRM, old)
 
 
+@dataclass(frozen=True)
+class Limits:
+    """Mechanical limits of one lens, held while the optimizer runs.
+
+    They come from the reference (patent) lens of the task, so every lens gets
+    its own: the same limits apply to the no-edit baseline and to every
+    design the model proposes for that task.
+
+    Attributes:
+        bfd_min: Smallest back focal distance (image clearance); None when the
+            lens has no image at a finite distance.
+        track_max: Largest total track, first lens surface to image (to the
+            last lens surface for afocal-output lenses).
+        glass_t_min: Thinnest glass the optimizer may make.
+    """
+
+    bfd_min: float | None
+    track_max: float | None
+    glass_t_min: float
+
+
+def _track(design: Design) -> float:
+    """First lens surface to image; to the last surface for afocal output."""
+    surfaces = (
+        design.surfaces[:-1] if design.spec.image_at_infinity else design.surfaces
+    )
+    return sum(s.thickness for s in surfaces)
+
+
+def limits_from(reference: Design, cfg: ScoreConfig) -> Limits:
+    """The mechanical limits a task's reference lens sets.
+
+    Args:
+        reference: The task's reference lens.
+        cfg: Scoring configuration (the fractions).
+
+    Returns:
+        The limits held while optimizing any design for this task.
+    """
+    glass = [s.thickness for s in reference.surfaces if s.glass is not None]
+    t_min = min([cfg.glass_t_floor] + [0.5 * t for t in glass if t > 0])
+    bfd = reference.surfaces[-1].thickness
+    finite = not reference.spec.image_at_infinity and math.isfinite(bfd) and bfd > 0
+    track = _track(reference)
+    return Limits(
+        bfd_min=cfg.bfd_frac * bfd if finite else None,
+        track_max=cfg.track_frac * track if track > 0 else None,
+        glass_t_min=t_min,
+    )
+
+
+def _range_track(optic: Any, start: int, end: int) -> float:
+    """Sum of thicknesses from surface ``start`` through ``end``."""
+    return sum(scalar(optic.surfaces.get_thickness(i)) for i in range(start, end + 1))
+
+
+def _thickness(optic: Any, surface: int) -> float:
+    """Thickness after one surface."""
+    return scalar(optic.surfaces.get_thickness(surface))
+
+
+def _register_operands() -> None:
+    """Add the gym's limit operands to optiland's registry, once."""
+    from optiland.optimization.operand.operand import operand_registry
+
+    for name, func in (
+        ("optivibe_track", _range_track),
+        ("optivibe_thickness", _thickness),
+    ):
+        if name not in operand_registry:
+            operand_registry.register(name, func)
+
+
 def _lens_range(design: Design) -> tuple[int, int]:
     """Optiland indices of the first and last lens surfaces."""
     first = max(len(design.object_medium), 1)
@@ -153,17 +236,27 @@ def _wfe(optic, rings: int) -> list[float]:
     return out
 
 
-def optimize(design: Design, target_efl: float, cfg: ScoreConfig) -> Design:
+def optimize(
+    design: Design,
+    target_efl: float,
+    cfg: ScoreConfig,
+    limits: Limits | None = None,
+) -> Design:
     """Run the short, fixed-budget optimization.
 
     Args:
         design: The starting design; it is not modified.
         target_efl: EFL to hold during optimization.
         cfg: Scoring configuration.
+        limits: Mechanical limits of the task's lens (image clearance, total
+            track, thinnest glass); None takes them from ``design`` itself.
 
     Returns:
         The optimized design (radii and thicknesses updated).
     """
+    if limits is None:
+        limits = limits_from(design, cfg)
+    _register_operands()
     optic = to_optic(design)
     first, last = _lens_range(design)
     problem = OptimizationProblem()
@@ -174,7 +267,7 @@ def optimize(design: Design, target_efl: float, cfg: ScoreConfig) -> Design:
         is_glass = s.glass is not None
         if is_glass and not cfg.vary_glass_thickness:
             continue
-        lo = 0.3 if is_glass else 0.0
+        lo = min(limits.glass_t_min, s.thickness) if is_glass else 0.0
         problem.add_variable(
             optic,
             "thickness",
@@ -188,6 +281,21 @@ def optimize(design: Design, target_efl: float, cfg: ScoreConfig) -> Design:
         weight=cfg.efl_weight * 1000.0 / abs(target_efl),
         input_data={"optic": optic, "start": first, "end": last},
     )
+    if limits.bfd_min is not None:
+        problem.add_operand(
+            "optivibe_thickness",
+            min_val=limits.bfd_min,
+            weight=cfg.efl_weight * 1000.0 / limits.bfd_min,
+            input_data={"optic": optic, "surface": last},
+        )
+    if limits.track_max is not None:
+        end = last - 1 if design.spec.image_at_infinity else last
+        problem.add_operand(
+            "optivibe_track",
+            max_val=limits.track_max,
+            weight=cfg.efl_weight * 1000.0 / limits.track_max,
+            input_data={"optic": optic, "start": first, "end": end},
+        )
     for hy in FIELD_POINTS:
         for wl in optic.wavelengths.get_wavelengths():
             problem.add_operand(
@@ -247,20 +355,27 @@ def element_powers(design: Design) -> list[tuple[float, float]]:
     return out
 
 
-def measure(design: Design, target_efl: float, cfg: ScoreConfig) -> Measurement:
+def measure(
+    design: Design,
+    target_efl: float,
+    cfg: ScoreConfig,
+    limits: Limits | None = None,
+) -> Measurement:
     """Optimize a design briefly, then measure it.
 
     Args:
         design: The design to measure.
         target_efl: EFL held during the optimization.
         cfg: Scoring configuration.
+        limits: Mechanical limits of the task's lens; None takes them from
+            ``design`` itself.
 
     Returns:
         The measurement; ``ok`` is False if tracing failed or timed out.
     """
     try:
         with time_limit(cfg.opt_timeout_s):
-            opt = optimize(design, target_efl, cfg)
+            opt = optimize(design, target_efl, cfg, limits)
             optic = to_optic(opt)
             wfe = _wfe(optic, cfg.rings)
     except _Timeout:
