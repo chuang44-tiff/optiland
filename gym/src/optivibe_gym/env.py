@@ -59,7 +59,8 @@ class EnvConfig:
             round (shown in the report) rather than the model's own table.
         fix_changes: Breakages stacked on a fix-mode starting lens.
         fix_min_gap: A breakage must leave the optimized start at least this
-            far below the reference score, or it is redrawn.
+            far below the reference score, or it is redrawn; so is one that
+            leaves a lens that does not trace.
         fix_tries: Redraws allowed before the last breakage is kept anyway.
         design_no_edit_baseline: In design mode, pay the improvement bonus
             only for gains beyond re-optimizing the previous design without
@@ -473,15 +474,15 @@ class Env:
     ) -> tuple[Design, list[dict[str, Any]], Measurement, float]:
         """The broken starting lens of a fix task, fixed by (task, seed).
 
-        Breakages the optimizer alone nearly repairs are redrawn, up to
-        ``fix_tries`` times.
+        Breakages the optimizer alone nearly repairs, or that leave a lens
+        that does not trace, are redrawn, up to ``fix_tries`` times.
         """
         rng = rng_for(row.id, seed)
         for _ in range(self.cfg.fix_tries):
             broken, log = perturb(row.design, rng, self.cfg.fix_changes)
             start = self._measure(broken, efl, limits)
             start_total = score(start, ref, efl, self.scfg)["total"]
-            if start_total <= ref_total - self.cfg.fix_min_gap:
+            if start.ok and start_total <= ref_total - self.cfg.fix_min_gap:
                 break
         return broken, log, start, start_total
 

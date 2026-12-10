@@ -5,7 +5,7 @@
     "keys": {
       "instructions_design": "First message of a design task, before the spec. Explain the JSON table format (a 'surfaces' list; per surface: radius ('inf' for flat), thickness, nd and vd for glass or material 'air', optional conic, optional asph with keys A4, A6, ...; exactly one surface with stop true), that the spec is fixed by the task, the round limit {max_rounds}, that later rounds use edit lists with at most {max_edit_cost} edit points, and that writing DONE ends the episode. Slots: max_rounds, max_edit_cost.",
       "instructions_fix": "First message of a fix task. Same table format; the starting lens follows and must be improved with edit lists from round 1. Slots: max_rounds, max_edit_cost.",
-      "edit_grammar": "Explains the edit ops, one per line: SET R<i> <value>, SET T<i> <value>, GLASS <i> <nd>/<vd>, INSERT ELEMENT AFTER <i> <R1> <T> <nd>/<vd> <R2>, REMOVE ELEMENT <i>, MOVE STOP <i>. Structural ops (insert, remove, stop) cost {structural_cost}, others 1. Surface numbers start at 1. Slots: structural_cost, max_edit_cost.",
+      "edit_grammar": "Explains the edit ops, one per line: SET R<i> <value>, SET T<i> <value>, GLASS <i> <nd>/<vd>, INSERT ELEMENT AFTER <i> <R1> <T> <nd>/<vd> <R2>, REMOVE ELEMENT <i>, MOVE STOP <i>, CEMENT <i> (closes the air gap after surface i, the back of one element followed by another, and cements the two there). Structural ops (insert, remove, stop, cement) cost {structural_cost}, others 1. Surface numbers start at 1. Slots: structural_cost, max_edit_cost.",
       "spec": "The task spec. Slots: efl (mm), aperture_type, aperture_value, field_type, field_max, wavelengths (comma list, um), object_distance, object_media (description of cover glass/immersion layers, may be empty).",
       "start_table": "Introduces the starting lens in fix tasks; the JSON table follows. No slots.",
       "report_header": "Start of the feedback after a round. Slots: round, max_rounds.",
@@ -40,7 +40,8 @@
       "issue_last_element": "Cannot remove the only element. No slots.",
       "issue_timeout": "The design took too long to evaluate. No slots.",
       "issue_trace_failed": "Rays could not be traced through the design. No slots.",
-      "issue_no_change": "The edits leave the design exactly as it was. No slots."
+      "issue_no_change": "The edits leave the design exactly as it was. No slots.",
+      "issue_not_cementable": "CEMENT needs an air gap between two elements: surface i must be the back of one element with another element right after it. Slots: surface."
     },
     "slots_rule": "Each template may use only the slots listed for its key in _slots; the gym refuses to start otherwise."
   },
@@ -153,7 +154,10 @@
     "issue_last_element": [],
     "issue_timeout": [],
     "issue_trace_failed": [],
-    "issue_no_change": []
+    "issue_no_change": [],
+    "issue_not_cementable": [
+      "surface"
+    ]
   },
   "instructions_design": "",
   "instructions_fix": "",
@@ -190,6 +194,7 @@
   "issue_bad_insert": "",
   "issue_not_element": "",
   "issue_last_element": "",
+  "issue_not_cementable": "",
   "issue_timeout": "",
   "issue_trace_failed": "",
   "issue_no_change": ""

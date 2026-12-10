@@ -12,12 +12,44 @@ import hashlib
 import random
 from typing import TYPE_CHECKING, Any
 
-from optivibe_gym.design import Glass
+from optivibe_gym.design import Glass, Surface
 
 if TYPE_CHECKING:
     from optivibe_gym.design import Design
 
-KINDS = ("remove_element", "move_stop", "scale_radii", "swap_glass")
+KINDS = (
+    "remove_element",
+    "move_stop",
+    "split_cemented",
+    "merge_doublet",
+    "insert_element",
+    "scale_radii",
+    "swap_glass",
+    "scale_air_gap",
+)
+STRUCTURAL = (
+    "remove_element",
+    "move_stop",
+    "split_cemented",
+    "merge_doublet",
+    "insert_element",
+)
+# Replacement glasses for swap_glass: a spread, so no single value can be
+# learned as "the broken one".
+CROWNS = (
+    (1.4875, 70.4),
+    (1.5168, 64.2),
+    (1.5891, 61.3),
+    (1.6204, 60.3),
+    (1.5638, 60.8),
+)
+FLINTS = (
+    (1.6200, 36.4),
+    (1.6727, 32.2),
+    (1.7174, 29.5),
+    (1.7552, 27.6),
+    (1.8052, 25.4),
+)
 
 
 def rng_for(task_id: str, seed: int) -> random.Random:
@@ -120,7 +152,8 @@ def scale_radii(design: Design, rng: random.Random) -> dict[str, Any] | None:
 
 
 def swap_glass(design: Design, rng: random.Random) -> dict[str, Any] | None:
-    """Swap one element between crown-like and flint-like glass.
+    """Swap one element between crown-like and flint-like glass, drawn from
+    a small spread of common glasses.
 
     Args:
         design: Modified in place.
@@ -134,7 +167,8 @@ def swap_glass(design: Design, rng: random.Random) -> dict[str, Any] | None:
         return None
     i = rng.choice(glassy)
     g = design.surfaces[i].glass
-    new = Glass(1.72, 29.5, g.line) if g.v >= 50 else Glass(1.52, 64.0, g.line)
+    n, v = rng.choice(FLINTS if g.v >= 50 else CROWNS)
+    new = Glass(n, v, g.line)
     design.surfaces[i].glass = new
     return {
         "kind": "swap_glass",
@@ -144,11 +178,119 @@ def swap_glass(design: Design, rng: random.Random) -> dict[str, Any] | None:
     }
 
 
+def _cemented(design: Design) -> list[int]:
+    """Indices of cemented interfaces (glass on both sides)."""
+    s = design.surfaces
+    return [k for k in range(1, len(s) - 1) if s[k - 1].glass and s[k].glass]
+
+
+def split_cemented(design: Design, rng: random.Random) -> dict[str, Any] | None:
+    """Break a cemented doublet into two singlets with a small air gap.
+
+    The fix is ``CEMENT`` on the new air surface.
+
+    Args:
+        design: Modified in place.
+        rng: Random generator.
+
+    Returns:
+        A log record, or None if the lens has no cemented interface.
+    """
+    picks = _cemented(design)
+    if not picks:
+        return None
+    k = rng.choice(picks)
+    s = design.surfaces
+    thinner = min(s[k - 1].thickness, s[k].thickness)
+    gap = rng.uniform(0.2, 1.0) * thinner
+    s.insert(k, Surface(radius=s[k].radius, thickness=gap))
+    return {"kind": "split_cemented", "surface": k + 1}
+
+
+def merge_doublet(design: Design, rng: random.Random) -> dict[str, Any] | None:
+    """Turn a cemented doublet into one singlet of its first glass.
+
+    The fix is ``INSERT ELEMENT`` behind it, then ``CEMENT``.
+
+    Args:
+        design: Modified in place.
+        rng: Random generator.
+
+    Returns:
+        A log record, or None if the lens has no cemented interface.
+    """
+    picks = [k for k in _cemented(design) if not design.surfaces[k + 1].glass]
+    if not picks:
+        return None
+    k = rng.choice(picks)
+    s = design.surfaces
+    s[k - 1].thickness += s[k].thickness
+    s[k + 1].is_stop = s[k + 1].is_stop or s[k].is_stop
+    del s[k]
+    return {"kind": "merge_doublet", "surface": k + 1}
+
+
+def insert_element(design: Design, rng: random.Random) -> dict[str, Any] | None:
+    """Put a weak stray singlet into an air gap.
+
+    The fix is ``REMOVE ELEMENT``.
+
+    Args:
+        design: Modified in place.
+        rng: Random generator.
+
+    Returns:
+        A log record, or None if no air gap is wide enough.
+    """
+    s = design.surfaces
+    gaps = [i for i in range(len(s) - 1) if s[i].glass is None and s[i].thickness > 0]
+    if not gaps:
+        return None
+    i = rng.choice(gaps)
+    scale = sum(abs(x.thickness) for x in s) or 1.0
+    t = min(0.4 * s[i].thickness, 0.05 * scale)
+    gap = (s[i].thickness - t) / 2.0
+    n, v = rng.choice(CROWNS + FLINTS)
+    r1 = rng.choice((-1, 1)) * scale * rng.uniform(1.5, 4.0)
+    r2 = rng.choice((-1, 1)) * scale * rng.uniform(1.5, 4.0)
+    s[i].thickness = gap
+    s[i + 1 : i + 1] = [
+        Surface(radius=r1, thickness=t, glass=Glass(n, v)),
+        Surface(radius=r2, thickness=gap),
+    ]
+    return {"kind": "insert_element", "after": i + 1, "glass": [n, v]}
+
+
+def scale_air_gap(design: Design, rng: random.Random) -> dict[str, Any] | None:
+    """Stretch or shrink one inner air gap by 1.5-3x.
+
+    Args:
+        design: Modified in place.
+        rng: Random generator.
+
+    Returns:
+        A log record, or None if the lens has no inner air gap.
+    """
+    s = design.surfaces
+    gaps = [i for i in range(len(s) - 1) if s[i].glass is None and s[i].thickness > 0]
+    if not gaps:
+        return None
+    i = rng.choice(gaps)
+    f = rng.uniform(1.5, 3.0)
+    f = f if rng.random() < 0.5 else 1.0 / f
+    s[i].thickness *= f
+    return {"kind": "scale_air_gap", "surface": i + 1, "factor": round(f, 3)}
+
+
 _FUNCS = {
     "remove_element": remove_element,
     "move_stop": move_stop,
     "scale_radii": scale_radii,
     "swap_glass": swap_glass,
+    "split_cemented": split_cemented,
+    "merge_doublet": merge_doublet,
+    "insert_element": insert_element,
+    "scale_air_gap": scale_air_gap,
 }
 
 
@@ -167,15 +309,18 @@ def perturb(
     """
     broken = copy.deepcopy(design)
     log: list[dict[str, Any]] = []
-    structural = ["remove_element", "move_stop"]
-    rng.shuffle(structural)
-    others = [k for k in KINDS if k not in structural]
-    rng.shuffle(others)
-    for kind in structural + others:
+    first = list(STRUCTURAL)
+    rng.shuffle(first)
+    for kind in first:
+        record = _FUNCS[kind](broken, rng)
+        if record:
+            log.append(record)
+            break
+    rest = [k for k in KINDS if not log or k != log[0]["kind"]]
+    rng.shuffle(rest)
+    for kind in rest:
         if len(log) >= n_changes:
             break
-        if len(log) == 0 and kind not in ("remove_element", "move_stop"):
-            continue
         record = _FUNCS[kind](broken, rng)
         if record:
             log.append(record)

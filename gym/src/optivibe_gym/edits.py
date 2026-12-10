@@ -13,6 +13,11 @@ Grammar, one op per line::
     INSERT ELEMENT AFTER <i> <R1> <T> <nd>/<vd> <R2>
     REMOVE ELEMENT <i>
     MOVE STOP <i>
+    CEMENT <i>
+
+``CEMENT <i>`` closes the air gap after surface ``i`` (the back of one
+element, followed by another element) and cements the two elements there:
+surface ``i`` becomes the cemented interface, keeping its own radius.
 """
 
 from __future__ import annotations
@@ -46,8 +51,9 @@ _OPS = [
     ),
     ("remove", re.compile(r"REMOVE\s+ELEMENT\s+(\d+)$", re.I), STRUCTURAL_COST),
     ("stop", re.compile(r"MOVE\s+STOP\s+(\d+)$", re.I), STRUCTURAL_COST),
+    ("cement", re.compile(r"CEMENT\s+(\d+)$", re.I), STRUCTURAL_COST),
 ]
-_START = re.compile(r"^(SET|GLASS|INSERT|REMOVE|MOVE)\b", re.I)
+_START = re.compile(r"^(SET|GLASS|INSERT|REMOVE|MOVE|CEMENT)\b", re.I)
 
 
 def _f(text: str) -> float:
@@ -174,4 +180,18 @@ def apply_edits(design: Design, text: str, max_cost: int) -> tuple[Design, list[
             for surf in s:
                 surf.is_stop = False
             s[k].is_stop = True
+        elif name == "cement":
+            k = _surface(new, int(args[0]))
+            ok = (
+                0 < k < len(s) - 1
+                and s[k].glass is None
+                and s[k - 1].glass is not None
+                and s[k + 1].glass is not None
+            )
+            if not ok:
+                raise TableError([ParseIssue("not_cementable", {"surface": k + 1})])
+            nxt = s[k + 1]
+            s[k].glass, s[k].thickness = nxt.glass, nxt.thickness
+            s[k].is_stop = s[k].is_stop or nxt.is_stop
+            del s[k + 1]
     return new, [name for name, _, _ in ops]
