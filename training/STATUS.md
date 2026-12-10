@@ -36,7 +36,7 @@ Trainer (`trainer/`):
 
 ## Open questions
 
-- Pilot rows: committed as test data in gym/tests/data/patent_gym_pilot (owner, direct).
+- Pilot rows: the 11 Claude-transcribed rows were removed. Gym rows may come only from local-model transcriptions (owner). The data test is skipped until a local-model pilot is set via PATENT_GYM_DATA.
 - Gate tolerances.
 - Sensitivity perturbation sizes.
 - When to enable the rationale term.
