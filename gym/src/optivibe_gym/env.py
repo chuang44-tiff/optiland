@@ -1,0 +1,407 @@
+"""The RL environment: reset(task_id, mode, seed) / step(text) / final_reward().
+
+One ``Env`` runs one episode at a time and keeps no global state, so worker
+processes can each own one. Every sentence the model reads comes from
+``text/phrases.json``; with an empty phrase the env falls back to bare
+``key: slot=value`` lines.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import pickle
+import re
+from dataclasses import dataclass, field
+from importlib import resources
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from optivibe_gym.edits import STRUCTURAL_COST, apply_edits
+from optivibe_gym.patent_loader import PatentRow, load_dataset
+from optivibe_gym.perturb import perturb, rng_for
+from optivibe_gym.scoring import Measurement, ScoreConfig, measure, score
+from optivibe_gym.table_parser import TableError, design_to_table, parse_table
+from optivibe_gym.to_optiland import as_d_line, objective_efl, to_optic
+
+if TYPE_CHECKING:
+    from optivibe_gym.design import Design
+
+_DONE = re.compile(r"^\s*DONE\s*$", re.M)
+
+
+@dataclass
+class EnvConfig:
+    """Episode settings.
+
+    Attributes:
+        max_edit_rounds: Edit rounds per episode (5 baseline, up to 10).
+            Design episodes add one first round for the full table.
+        max_edit_cost: Edit points per revision round; structural ops cost 2.
+        round_cost: Reward cost of each round after the first.
+        improvement_bonus: Weight of the design-mode improvement bonus.
+        edits_on_optimized: Revisions edit the optimized result of the last
+            round (shown in the report) rather than the model's own table.
+        fix_changes: Breakages stacked on a fix-mode starting lens.
+        fix_min_gap: A breakage must leave the optimized start at least this
+            far below the reference score, or it is redrawn.
+        fix_tries: Redraws allowed before the last breakage is kept anyway.
+    """
+
+    max_edit_rounds: int = 5
+    max_edit_cost: int = 3
+    round_cost: float = 0.02
+    improvement_bonus: float = 0.1
+    edits_on_optimized: bool = True
+    fix_changes: int = 2
+    fix_min_gap: float = 0.1
+    fix_tries: int = 5
+
+
+def load_phrases(path: str | Path | None = None) -> dict[str, str]:
+    """Load the phrase file.
+
+    Args:
+        path: A phrases JSON file; the packaged one by default.
+
+    Returns:
+        Phrase key to template, without the ``_brief`` block.
+    """
+    if path is None:
+        text = resources.files("optivibe_gym").joinpath("text/phrases.json").read_text()
+    else:
+        text = Path(path).read_text(encoding="utf-8")
+    data = json.loads(text)
+    return {k: v for k, v in data.items() if not k.startswith("_")}
+
+
+@dataclass
+class _Episode:
+    """State of the running episode."""
+
+    row: PatentRow
+    mode: str
+    seed: int
+    ref: Measurement
+    ref_total: float
+    target_efl: float
+    base: Design | None = None
+    round: int = 0
+    scores: list[float] = field(default_factory=list)
+    breakdowns: list[dict[str, float]] = field(default_factory=list)
+    start_total: float | None = None
+    perturbation: list[dict[str, Any]] = field(default_factory=list)
+    done: bool = False
+
+
+class Env:
+    """Lens-design environment over a set of patent tasks."""
+
+    def __init__(
+        self,
+        tasks: list[PatentRow] | None = None,
+        data_dir: str | Path | None = None,
+        score_config: ScoreConfig | None = None,
+        config: EnvConfig | None = None,
+        phrases: str | Path | None = None,
+        cache_dir: str | Path | None = None,
+    ):
+        """Create the environment.
+
+        Args:
+            tasks: Loaded (stabilised) tasks; if None, loaded from
+                ``data_dir`` or the ``PATENT_GYM_DATA`` variable.
+            data_dir: Dataset folder, when ``tasks`` is None.
+            score_config: Scoring settings (``ScoreConfig.smoke()`` for smoke
+                tests).
+            config: Episode settings.
+            phrases: Phrase file path; the packaged file by default.
+            cache_dir: Where reference measurements are cached across
+                processes; no disk cache when None.
+        """
+        if tasks is None:
+            data_dir = data_dir or os.environ.get("PATENT_GYM_DATA")
+            if not data_dir:
+                raise ValueError("pass tasks, data_dir, or set PATENT_GYM_DATA")
+            tasks = load_dataset(data_dir)
+        self.tasks = {t.id: t for t in tasks}
+        self.scfg = score_config or ScoreConfig()
+        self.cfg = config or EnvConfig()
+        self.phrases = load_phrases(phrases)
+        self.cache_dir = Path(cache_dir) if cache_dir else None
+        self._refs: dict[str, Measurement] = {}
+        self._ep: _Episode | None = None
+        self.info: dict[str, Any] = {}
+
+    # ----- text -----
+
+    def _max_rounds(self, mode: str) -> int:
+        """Total rounds: the edit rounds, plus the table round in design mode."""
+        return self.cfg.max_edit_rounds + (1 if mode == "design" else 0)
+
+    def _say(self, key: str, **slots: Any) -> str:
+        """Render one phrase, or ``key: slot=value`` when it is empty."""
+        template = self.phrases.get(key, "")
+        if template:
+            return template.format(**slots)
+        args = " ".join(f"{k}={v}" for k, v in slots.items())
+        return f"{key}: {args}".rstrip(": ").rstrip()
+
+    def _table_text(self, design: Design) -> str:
+        """The design as the JSON table the model reads and writes."""
+        return json.dumps(design_to_table(as_d_line(design)))
+
+    def _spec_text(self, row: PatentRow, efl: float) -> str:
+        """The task spec in the spec phrase."""
+        spec = row.design.spec
+        media = ", ".join(
+            f"{t} mm " + (f"n={g.n:.4f} v={g.v:.1f}" if g else "air")
+            for g, t in row.design.object_medium[1:]
+        )
+        obj = spec.object_distance
+        return self._say(
+            "spec",
+            efl=round(efl, 4),
+            aperture_type=spec.aperture_type,
+            aperture_value=spec.aperture_value,
+            field_type=spec.field_type,
+            field_max=round(spec.field_max, 4),
+            wavelengths=", ".join(str(w) for w in spec.wavelengths_um),
+            object_distance="inf" if math.isinf(obj) else round(obj, 4),
+            object_media=media,
+        )
+
+    # ----- references -----
+
+    def _ref(self, row: PatentRow, efl: float) -> Measurement:
+        """The reference lens measured once, from memory or the disk cache."""
+        if row.id in self._refs:
+            return self._refs[row.id]
+        path = None
+        if self.cache_dir:
+            key = hashlib.sha256(f"{row.id}|{self.scfg!r}".encode()).hexdigest()[:16]
+            path = self.cache_dir / f"ref-{key}.pkl"
+            if path.exists():
+                with open(path, "rb") as fh:
+                    self._refs[row.id] = pickle.load(fh)
+                return self._refs[row.id]
+        m = measure(row.design, efl, self.scfg)
+        self._refs[row.id] = m
+        if path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(f".{os.getpid()}.tmp")
+            with open(tmp, "wb") as fh:
+                pickle.dump(m, fh)
+            tmp.replace(path)
+        return m
+
+    # ----- the contract -----
+
+    def reset(self, task_id: str, mode: str = "design", seed: int = 0) -> str:
+        """Start an episode.
+
+        Args:
+            task_id: Task (embodiment) id.
+            mode: ``"design"`` (from spec) or ``"fix"`` (repair a broken lens).
+            seed: Fixes the fix-mode breakage; the same (task_id, seed) always
+                gives the same episode.
+
+        Returns:
+            The first user message. ``self.info`` then holds task features
+            for the trainer (class, element count, reference score, and the
+            breakage for fix mode).
+        """
+        if mode not in ("design", "fix"):
+            raise ValueError(f"unknown mode {mode!r}")
+        row = self.tasks[task_id]
+        efl = objective_efl(row.design)
+        ref = self._ref(row, efl)
+        ref_total = score(ref, ref, efl, self.scfg)["total"]
+        ep = _Episode(row, mode, seed, ref, ref_total, efl)
+        parts = [
+            self._say(
+                f"instructions_{mode}",
+                max_rounds=self._max_rounds(mode),
+                max_edit_cost=self.cfg.max_edit_cost,
+            ),
+            self._say(
+                "edit_grammar",
+                structural_cost=STRUCTURAL_COST,
+                max_edit_cost=self.cfg.max_edit_cost,
+            ),
+            self._spec_text(row, efl),
+        ]
+        if mode == "fix":
+            rng = rng_for(task_id, seed)
+            for _ in range(self.cfg.fix_tries):
+                broken, log = perturb(row.design, rng, self.cfg.fix_changes)
+                start = measure(broken, efl, self.scfg)
+                start_total = score(start, ref, efl, self.scfg)["total"]
+                if start_total <= ref_total - self.cfg.fix_min_gap:
+                    break
+            ep.base, ep.perturbation, ep.start_total = broken, log, start_total
+            parts += [self._say("start_table"), self._table_text(broken)]
+        self._ep = ep
+        self.info = {
+            "task_id": task_id,
+            "mode": mode,
+            "seed": seed,
+            "lens_class": row.lens_class,
+            "family_id": row.family_id,
+            "element_count": len(row.design.elements()),
+            "ref_wfe_waves": ref.wfe_total,
+            "ref_total": ref_total,
+            "flags": list(row.design.flags),
+            "perturbation": ep.perturbation,
+            "start_total": ep.start_total,
+        }
+        return "\n\n".join(p for p in parts if p)
+
+    def step(self, text: str) -> dict[str, Any]:
+        """Play one round.
+
+        Args:
+            text: The model's turn after its reasoning; ``""`` (cut off by the
+                token cap) is a malformed round.
+
+        Returns:
+            ``report_text`` (the next user message), ``done``, and
+            ``score_breakdown`` (raw terms for the dashboard).
+        """
+        ep = self._ep
+        if ep is None or ep.done:
+            raise RuntimeError("call reset() first")
+        ep.round += 1
+        lines = [
+            self._say(
+                "report_header",
+                round=ep.round,
+                max_rounds=self._max_rounds(ep.mode),
+            )
+        ]
+        quit_now = bool(_DONE.search(text or "")) and ep.base is not None
+        breakdown: dict[str, float] = {}
+        if not quit_now:
+            try:
+                if ep.base is None:
+                    design = parse_table(
+                        text, ep.row.design.spec, ep.row.design.object_medium
+                    )
+                else:
+                    design, _ = apply_edits(ep.base, text, self.cfg.max_edit_cost)
+            except TableError as err:
+                lines += [self._say(f"issue_{i.code}", **i.slots) for i in err.issues]
+                breakdown = {
+                    "total": ep.scores[-1] if ep.scores else -1.0,
+                    "malformed": 1.0,
+                }
+            else:
+                m = measure(design, ep.target_efl, self.scfg)
+                breakdown = score(m, ep.ref, ep.target_efl, self.scfg)
+                if m.ok:
+                    ep.base = m.design if self.cfg.edits_on_optimized else design
+                    lines.append(
+                        self._say(
+                            "report_metrics",
+                            wfe_waves=round(m.wfe_total, 4),
+                            efl=round(m.efl, 4),
+                            efl_target=round(ep.target_efl, 4),
+                            efl_err_pct=round(100 * breakdown["efl_err"], 3),
+                        )
+                    )
+                    lines.append(
+                        self._say(
+                            "report_principles",
+                            achromat=round(m.achromat, 5),
+                            petzval=f"{m.petzval:.3g}",
+                            seidel_peak=f"{m.seidel_peak:.3g}",
+                        )
+                    )
+                    if self.cfg.edits_on_optimized:
+                        lines += [
+                            self._say("report_current_table"),
+                            self._table_text(ep.base),
+                        ]
+                else:
+                    lines.append(self._say(f"issue_{m.issue}"))
+                    if ep.base is None:
+                        ep.base = design
+            ep.scores.append(breakdown["total"])
+            ep.breakdowns.append(breakdown)
+        ep.done = quit_now or ep.round >= self._max_rounds(ep.mode)
+        if ep.done:
+            lines.append(self._say("report_done", round=ep.round))
+        return {
+            "report_text": "\n".join(p for p in lines if p),
+            "done": ep.done,
+            "score_breakdown": breakdown,
+        }
+
+    def final_reward(self) -> float:
+        """The episode reward (unclipped; the trainer clips).
+
+        Design mode: final score plus a small bonus for improvement over the
+        first round, minus a cost per extra round. Fix mode: the fraction of
+        the gap closed between the optimized broken start and the reference,
+        minus the same round cost.
+
+        Returns:
+            The reward.
+        """
+        ep = self._ep
+        if ep is None:
+            raise RuntimeError("no episode")
+        if not ep.scores:
+            return -1.0
+        final = ep.scores[-1]
+        cost = self.cfg.round_cost * max(0, ep.round - 1)
+        if ep.mode == "fix":
+            gap = max(ep.ref_total - (ep.start_total or 0.0), 1e-6)
+            return (final - (ep.start_total or 0.0)) / gap - cost
+        bonus = self.cfg.improvement_bonus * max(0.0, final - ep.scores[0])
+        return final + bonus - cost
+
+    def render(self, path: str | Path) -> None:
+        """Save the current design beside the reference lens as a PNG.
+
+        Args:
+            path: Output PNG path.
+        """
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        ep = self._ep
+        if ep is None or ep.base is None:
+            raise RuntimeError("nothing to render")
+        fig, axes = plt.subplots(2, 1, figsize=(10, 8))
+        for ax, design, title in (
+            (axes[0], ep.base, f"model ({ep.mode}, round {ep.round})"),
+            (axes[1], ep.ref.design, f"reference {ep.row.id}"),
+        ):
+            to_optic(design).draw(ax=ax, show=False, title=title)
+        fig.tight_layout()
+        fig.savefig(path, dpi=110)
+        plt.close(fig)
+
+
+def split_tasks(
+    rows: list[PatentRow], test_fraction: float = 0.2
+) -> dict[str, list[str]]:
+    """Split task ids by patent family, so no family is in both halves.
+
+    Args:
+        rows: The tasks.
+        test_fraction: Share of families held out.
+
+    Returns:
+        ``{"train": [...], "test": [...]}`` task ids.
+    """
+    out: dict[str, list[str]] = {"train": [], "test": []}
+    for row in rows:
+        h = int(hashlib.sha256(row.family_id.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+        out["test" if h < test_fraction else "train"].append(row.id)
+    return out

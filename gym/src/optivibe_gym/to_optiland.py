@@ -23,6 +23,28 @@ _FIELD = {
 FIELD_POINTS = (0.0, 0.7, 1.0)
 
 
+def scalar(value) -> float:
+    """A Python float from an optiland result (number, 0-d or 1-element array).
+
+    NumPy 2.5 refuses ``float()`` on 1-element arrays, which optiland returns
+    in several places, so every conversion goes through here.
+
+    Args:
+        value: A number, array or tensor holding exactly one value.
+
+    Returns:
+        The value as a float.
+    """
+    import numpy as np
+
+    if hasattr(value, "detach"):
+        value = value.detach().cpu().numpy()
+    arr = np.asarray(value, dtype=float).reshape(-1)
+    if arr.size != 1:
+        raise ValueError(f"expected one value, got {arr.size}")
+    return float(arr[0])
+
+
 def material(glass: Glass | None):
     """Optiland material for a Glass, or ``"air"`` for None.
 
@@ -130,7 +152,7 @@ def objective_efl(design: Design) -> float:
         surfaces=design.surfaces,
         object_medium=design.object_medium,
     )
-    return float(to_optic(bare).paraxial.f2())
+    return scalar(to_optic(bare).paraxial.f2())
 
 
 def as_d_line(design: Design) -> Design:
@@ -150,7 +172,7 @@ def as_d_line(design: Design) -> Design:
         if glass is None or glass.line == "d":
             return glass
         mat = material(glass)
-        nd, nf, nc = (float(mat.n(w)) for w in (0.5876, 0.4861, 0.6563))
+        nd, nf, nc = (scalar(mat.n(w)) for w in (0.5876, 0.4861, 0.6563))
         return Glass(n=nd, v=(nd - 1) / (nf - nc), line="d", assumed=glass.assumed)
 
     surfaces = [replace(s, glass=convert(s.glass)) for s in design.surfaces]

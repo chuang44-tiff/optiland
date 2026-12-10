@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from optiland.optimization import LeastSquares, OptimizationProblem
-from optivibe_gym.to_optiland import FIELD_POINTS, to_optic
+from optivibe_gym.to_optiland import FIELD_POINTS, scalar, to_optic
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -132,7 +132,7 @@ def _wfe(optic, rings: int) -> list[float]:
     out = []
     for hy in FIELD_POINTS:
         for wl in optic.wavelengths.get_wavelengths():
-            value = float(ImageQualityOperand.rms_wavefront(optic, 0.0, hy, rings, wl))
+            value = scalar(ImageQualityOperand.rms_wavefront(optic, 0.0, hy, rings, wl))
             out.append(value)
     return out
 
@@ -195,8 +195,8 @@ def optimize(design: Design, target_efl: float, cfg: ScoreConfig) -> Design:
     for k, s in enumerate(design.surfaces):
         idx = first + k
         geom = optic.surfaces[idx].geometry
-        radius = float(geom.radius) if math.isfinite(s.radius) else s.radius
-        thickness = float(optic.surfaces.get_thickness(idx))
+        radius = scalar(geom.radius) if math.isfinite(s.radius) else s.radius
+        thickness = scalar(optic.surfaces.get_thickness(idx))
         surfaces.append(replace(s, radius=radius, thickness=thickness))
     return replace(design, surfaces=surfaces, flags=list(design.flags))
 
@@ -250,8 +250,8 @@ def measure(design: Design, target_efl: float, cfg: ScoreConfig) -> Measurement:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         seidel = optic.aberrations.seidels_per_surface()
-    peak = float(abs(seidel).max())
-    petzval = abs(float(seidel[3].sum()))
+    peak = scalar(abs(seidel).max())
+    petzval = abs(scalar(seidel[3].sum()))
     return Measurement(
         design=opt,
         wfe_waves=wfe,
