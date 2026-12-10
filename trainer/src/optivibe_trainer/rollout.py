@@ -6,6 +6,7 @@ group), runs them, and returns token ids, per-token sampling logprobs (NaN on en
 reward. The env reward reaches GRPO through env_reward_func, which reads the forwarded "env_reward" field.
 """
 import json
+import os
 
 from optivibe_trainer.episode import Episode, run_episodes
 
@@ -17,24 +18,47 @@ def parse_key(key):
     return task_id, mode, int(seed)
 
 
-def make_rollout_func(env_factory, generate, tokenizer, num_generations, max_rounds=5, max_total_tokens=None,
-                      log_path=None):
+def make_rollout_func(env_factory, generate, tokenizer, num_generations, max_rounds=6, max_total_tokens=None,
+                      log_path=None, pool=None, render_dir=None, render_every=1):
+    """env_factory makes a local env per episode (tests); pool (env_pool.EnvPool) runs envs in worker processes.
+
+    render_dir: if set and a pool is used, the first episode of each group is rendered (model vs reference PNG)
+    every render_every steps, for the dashboard.
+    """
+    counter = {"hid": 0}
+
     def rollout_func(prompts, trainer):
         # trl 1.19 passes prompts ALREADY repeated num_generations times by its RepeatSampler (despite the
         # docstring), so one episode per entry; repeats carry the same key, hence the same task, mode and seed.
         episodes = []
         for key in prompts:
             task_id, mode, seed = parse_key(key)
-            episodes.append(Episode(task_id, mode, seed, env_factory()))
-        run_episodes(episodes, tokenizer, generate, max_rounds=max_rounds, max_total_tokens=max_total_tokens)
+            ep = Episode(task_id, mode, seed, env=None if pool else env_factory())
+            if pool:
+                ep.hid = counter["hid"]
+                counter["hid"] += 1
+            episodes.append(ep)
+        run_episodes(episodes, tokenizer, generate, max_rounds=max_rounds, max_total_tokens=max_total_tokens,
+                     envs=pool)
+        step = getattr(getattr(trainer, "state", None), "global_step", None)
+        renders = {}
+        if pool is not None:
+            if render_dir and step is not None and step % render_every == 0:
+                os.makedirs(render_dir, exist_ok=True)
+                firsts = [ep for i, ep in enumerate(episodes) if i % num_generations == 0]
+                paths = pool.render_batch([(ep.hid, os.path.join(render_dir, f"step{step:05d}-{ep.task_id}-{ep.mode}"
+                                                                 f"-s{ep.seed}.png")) for ep in firsts])
+                renders = {ep.hid: p for ep, p in zip(firsts, paths)}
+            pool.close_batch([ep.hid for ep in episodes])
         if log_path:
-            step = getattr(getattr(trainer, "state", None), "global_step", None)
             with open(log_path, "a", encoding="utf-8") as fh:
                 for ep in episodes:
                     fh.write(json.dumps({"step": step, "task": ep.task_id, "mode": ep.mode, "seed": ep.seed,
                                          "rounds": ep.rounds, "truncated_turns": ep.truncated_turns,
-                                         "reward": ep.reward, "breakdowns": ep.breakdowns,
-                                         "model_tokens": sum(ep.env_mask)}) + "\n")
+                                         "reward": ep.reward, "raw_reward": ep.raw_reward,
+                                         "breakdowns": ep.breakdowns, "info": ep.info,
+                                         "model_tokens": sum(ep.env_mask), "render": renders.get(ep.hid)},
+                                        default=str) + "\n")
         return {"prompt_ids": [ep.prompt_ids for ep in episodes],
                 "completion_ids": [ep.completion_ids for ep in episodes],
                 "logprobs": [ep.logprobs for ep in episodes],

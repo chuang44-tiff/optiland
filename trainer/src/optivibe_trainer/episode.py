@@ -34,7 +34,8 @@ class Episode:
     task_id: str
     mode: str
     seed: int
-    env: object
+    env: object = None            # a local env object (LocalEnvs), or None when the env lives in a worker pool
+    hid: int = -1                 # handle of this episode's env in the env batch
     prompt_ids: list[int] = field(default_factory=list)
     completion_ids: list[int] = field(default_factory=list)
     logprobs: list[float] = field(default_factory=list)
@@ -43,10 +44,28 @@ class Episode:
     done: bool = False
     truncated_turns: int = 0
     breakdowns: list = field(default_factory=list)
+    info: dict = field(default_factory=dict)
+    raw_reward: float = 0.0
     reward: float = 0.0
 
     def context(self) -> list[int]:
         return self.prompt_ids + self.completion_ids
+
+
+class LocalEnvs:
+    """Env batch over env objects held in this process (tests, FakeEnv). Same interface as env_pool.EnvPool."""
+
+    def __init__(self, envs):
+        self.envs = list(envs)
+
+    def reset_batch(self, items):          # [(hid, task_id, mode, seed)] -> [(text, info)]
+        return [(self.envs[h].reset(t, m, s), dict(getattr(self.envs[h], "info", {}) or {})) for h, t, m, s in items]
+
+    def step_batch(self, items):           # [(hid, text)] -> [result dict]
+        return [self.envs[h].step(x) for h, x in items]
+
+    def final_batch(self, hids):           # [hid] -> [float]
+        return [float(self.envs[h].final_reward()) for h in hids]
 
 
 def _append(ep, ids, lps, mask_value):
@@ -55,16 +74,30 @@ def _append(ep, ids, lps, mask_value):
     ep.env_mask += [mask_value] * len(ids)
 
 
-def run_episodes(episodes, tokenizer, generate: Generator, max_rounds=5, max_total_tokens=None,
-                 decode=None):
-    """Advance all episodes in lock-step rounds: one batched generate call per round for the still-open episodes.
+def answer_text(text, ended):
+    """What the env sees: the text after the think block. A turn cut off by the token cap gives ""."""
+    if not ended:
+        return ""
+    return text.split("</think>", 1)[1] if "</think>" in text else text
 
-    episodes must already hold env and (task_id, mode, seed); prompt_ids are filled here from env.reset().
+
+def run_episodes(episodes, tokenizer, generate: Generator, max_rounds=6, max_total_tokens=None, envs=None,
+                 reward_clip=(-1.0, 1.2), decode=None):
+    """Advance all episodes in lock-step rounds: one batched generate call per round for the open episodes, then
+    one batched env step (in parallel when envs is a worker pool).
+
+    max_rounds is a safety cap; the env normally ends an episode itself (done) after its configured rounds.
+    envs: an env batch (LocalEnvs or env_pool.EnvPool); if None, a LocalEnvs over each episode's .env.
     """
+    if envs is None:
+        envs = LocalEnvs([ep.env for ep in episodes])
+        for i, ep in enumerate(episodes):
+            ep.hid = i
     im_end = tokenizer.convert_tokens_to_ids("<|im_end|>")
     decode = decode or (lambda ids: tokenizer.decode(ids, skip_special_tokens=True))
-    for ep in episodes:
-        first = ep.env.reset(ep.task_id, ep.mode, ep.seed)
+    firsts = envs.reset_batch([(ep.hid, ep.task_id, ep.mode, ep.seed) for ep in episodes])
+    for ep, (first, info) in zip(episodes, firsts):
+        ep.info = info
         text = tokenizer.apply_chat_template([{"role": "user", "content": first}], tokenize=False,
                                              add_generation_prompt=True)
         ep.prompt_ids = list(tokenizer(text, add_special_tokens=False)["input_ids"])
@@ -73,6 +106,7 @@ def run_episodes(episodes, tokenizer, generate: Generator, max_rounds=5, max_tot
         if not open_eps:
             break
         outs = generate([ep.context() for ep in open_eps])
+        answers = []
         for ep, (ids, lps) in zip(open_eps, outs):
             ids, lps = list(ids), list(lps)
             _append(ep, ids, lps, 1)
@@ -81,10 +115,9 @@ def run_episodes(episodes, tokenizer, generate: Generator, max_rounds=5, max_tot
                 ep.truncated_turns += 1
                 _append(ep, [im_end], [ENV_LOGP], 0)
             ep.rounds += 1
-            text = decode(ids)
-            # the env sees only the answer after the think block
-            answer = text.split("</think>", 1)[1] if "</think>" in text else ("" if not ended else text)
-            res = ep.env.step(answer if ended else "")
+            answers.append(answer_text(decode(ids), ended))
+        results = envs.step_batch([(ep.hid, a) for ep, a in zip(open_eps, answers)])
+        for ep, res in zip(open_eps, results):
             ep.breakdowns.append(res.get("score_breakdown"))
             too_long = max_total_tokens is not None and len(ep.context()) >= max_total_tokens
             if res.get("done") or ep.rounds >= max_rounds or too_long:
@@ -92,7 +125,9 @@ def run_episodes(episodes, tokenizer, generate: Generator, max_rounds=5, max_tot
             else:
                 rep = tokenizer(REPORT_PREFIX + res["report_text"] + REPORT_SUFFIX, add_special_tokens=False)["input_ids"]
                 _append(ep, rep, [ENV_LOGP] * len(rep), 0)
-    for ep in episodes:
+    lo, hi = reward_clip
+    for ep, r in zip(episodes, envs.final_batch([ep.hid for ep in episodes])):
         ep.done = True
-        ep.reward = float(ep.env.final_reward())
+        ep.raw_reward = float(r)
+        ep.reward = max(lo, min(hi, ep.raw_reward))
     return episodes
