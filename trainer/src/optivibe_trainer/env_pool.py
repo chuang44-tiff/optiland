@@ -85,13 +85,16 @@ class EnvPool:
         for w, share in enumerate(shares):
             if share:
                 self.conns[w].send((cmd, share))
-        results = [None] * self.n
+        # read EVERY worker's reply before raising, so no stale message is left in a pipe for the next batch
+        results, errors = [None] * self.n, []
         for w, share in enumerate(shares):
             if share:
                 status, out = self.conns[w].recv()
                 if status != "ok":
-                    raise RuntimeError(f"env worker {w} failed:\n{out}")
+                    errors.append(f"env worker {w} failed:\n{out}")
                 results[w] = out
+        if errors:
+            raise RuntimeError("\n".join(errors))
         return [results[w][j] for w, j in where]
 
     def reset_batch(self, items):

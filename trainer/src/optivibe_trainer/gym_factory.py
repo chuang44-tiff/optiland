@@ -6,7 +6,11 @@ _TASKS = {}
 
 
 def make_gym_env(data_dir, smoke=True, max_edit_rounds=5, max_edit_cost=3, cache_dir=None, task_ids=None):
-    from optivibe_gym.env import Env, EnvConfig
+    try:
+        from optivibe_gym.env import Env, EnvConfig
+    except ImportError as exc:
+        raise ImportError("optivibe_gym is not installed. From the repo root: pip install . ./gym "
+                          "\"./trainer[vllm]\" (optiland fork first, then gym, then trainer)") from exc
     from optivibe_gym.patent_loader import load_dataset
     from optivibe_gym.scoring import ScoreConfig
 

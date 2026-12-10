@@ -1,8 +1,9 @@
 """Glue between the episode runner and TRL's GRPOTrainer (trl 1.19, rollout_func + env_mask).
 
 A dataset row's "prompt" is a task key "task_id|mode|seed"; the environment writes the real first message in
-reset(). rollout_func expands each key into num_generations episodes that share task, mode and seed (one GRPO
-group), runs them, and returns token ids, per-token sampling logprobs (NaN on env tokens), env_mask and the env
+reset(). TRL's sampler already repeats each key num_generations times (verified on trl 1.19; its docstring says
+otherwise), so rollout_func makes ONE episode per incoming key; the repeats share task, mode and seed and form one
+GRPO group (tests/test_grpo_cpu.py checks this). It runs them and returns token ids, per-token sampling logprobs (NaN on env tokens), env_mask and the env
 reward. The env reward reaches GRPO through env_reward_func, which reads the forwarded "env_reward" field.
 """
 import json

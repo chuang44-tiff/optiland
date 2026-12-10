@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "optivibe-trainer"
 version = "0.0.1"
-description = "GRPO trainer for the optivibe gym: token-exact multi-turn episodes, TRL rollout_func glue"
+description = "GRPO trainer for the optivibe gym. Install order from the repo root: pip install . ./gym \"./trainer[vllm]\" (optivibe-gym is a local package, not on PyPI, so it is not a declared dependency)"
 requires-python = ">=3.11"
 dependencies = ["trl==1.19.0", "peft==0.22.0", "transformers>=5.2", "datasets", "pyyaml"]
 
