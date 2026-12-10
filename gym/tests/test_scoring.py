@@ -17,7 +17,7 @@ from optivibe_gym.scoring import (
 )
 from optivibe_gym.to_optiland import objective_efl
 
-CFG = ScoreConfig(opt_evals=8, rings=4, opt_rings=4)
+CFG = ScoreConfig(opt_iters=4, rings=4, opt_rings=4)
 
 
 @pytest.fixture(scope="module")

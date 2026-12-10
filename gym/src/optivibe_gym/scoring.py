@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import contextlib
 import difflib
+import logging
 import math
 import signal
+import threading
 import warnings
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
@@ -25,6 +27,7 @@ if TYPE_CHECKING:
     from optivibe_gym.design import Design
 
 CROWN_ABBE = 50.0
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -32,11 +35,16 @@ class ScoreConfig:
     """Knobs for scoring.
 
     Attributes:
-        opt_evals: Function-evaluation budget of the short optimization.
+        opt_iters: Iteration budget of the short optimization (Jacobian
+            evaluations, the owner's "20 steps").
+        opt_evals: Safety cap on function evaluations; None means
+            ``10 * opt_iters``.
         opt_timeout_s: Wall-clock limit for one optimization.
         rings: Pupil rings for wavefront sampling when measuring.
         opt_rings: Pupil rings while optimizing (fewer is faster).
-        efl_weight: Weight of the EFL target during optimization.
+        efl_weight: Weight of the EFL target during optimization, per
+            0.1 percent of EFL error, so it holds whatever the lens scale and
+            however large the wavefront residuals are.
         efl_tol: Relative EFL error allowed before the gate penalty starts.
         vary_glass_thickness: Whether glass thicknesses are variables; False
             varies only radii and air gaps (the faster smoke-test setting).
@@ -45,7 +53,8 @@ class ScoreConfig:
         w_performance: Weight of the wavefront performance term.
     """
 
-    opt_evals: int = 20
+    opt_iters: int = 20
+    opt_evals: int | None = None
     opt_timeout_s: float = 120.0
     rings: int = 6
     opt_rings: int = 6
@@ -76,6 +85,8 @@ class Measurement:
         seidel_peak: Largest |coefficient| on any surface, SI to SV.
         ok: False when tracing failed or timed out.
         issue: Failure code when ``ok`` is False.
+        error: Exception class name behind a failure, so a gym or install
+            bug shows on the dashboard instead of passing as a bad design.
     """
 
     design: Design
@@ -87,6 +98,7 @@ class Measurement:
     seidel_peak: float = math.nan
     ok: bool = True
     issue: str | None = None
+    error: str | None = None
 
 
 class _Timeout(Exception):
@@ -95,7 +107,10 @@ class _Timeout(Exception):
 
 @contextlib.contextmanager
 def time_limit(seconds: float) -> Iterator[None]:
-    """Raise ``_Timeout`` after ``seconds`` (main thread of a process only).
+    """Raise ``_Timeout`` after ``seconds``.
+
+    The alarm only works in a process's main thread. Elsewhere it is skipped
+    and the iteration and evaluation caps are the only limits.
 
     Args:
         seconds: The limit; zero or less disables it.
@@ -103,7 +118,8 @@ def time_limit(seconds: float) -> Iterator[None]:
     Yields:
         Nothing; the body runs under the alarm.
     """
-    if seconds <= 0 or not hasattr(signal, "setitimer"):
+    in_main = threading.current_thread() is threading.main_thread()
+    if seconds <= 0 or not hasattr(signal, "setitimer") or not in_main:
         yield
         return
 
@@ -169,7 +185,7 @@ def optimize(design: Design, target_efl: float, cfg: ScoreConfig) -> Design:
     problem.add_operand(
         "f2_range",
         target=target_efl,
-        weight=cfg.efl_weight,
+        weight=cfg.efl_weight * 1000.0 / abs(target_efl),
         input_data={"optic": optic, "start": first, "end": last},
     )
     for hy in FIELD_POINTS:
@@ -186,10 +202,21 @@ def optimize(design: Design, target_efl: float, cfg: ScoreConfig) -> Design:
                     "num_rays": cfg.opt_rings,
                 },
             )
+    iterations = 0
+
+    def stop_after_budget(*_: Any, **__: Any) -> None:
+        nonlocal iterations
+        iterations += 1
+        if iterations >= cfg.opt_iters:
+            raise StopIteration
+
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         LeastSquares(problem).optimize(
-            maxiter=cfg.opt_evals, method_choice="trf", tol=1e-12
+            maxiter=cfg.opt_evals or 10 * cfg.opt_iters,
+            method_choice="trf",
+            tol=1e-12,
+            callback=stop_after_budget,
         )
     surfaces = []
     for k, s in enumerate(design.surfaces):
@@ -238,8 +265,11 @@ def measure(design: Design, target_efl: float, cfg: ScoreConfig) -> Measurement:
             wfe = _wfe(optic, cfg.rings)
     except _Timeout:
         return Measurement(design=design, ok=False, issue="timeout")
-    except Exception:  # noqa: BLE001 - any trace failure is a failed design
-        return Measurement(design=design, ok=False, issue="trace_failed")
+    except Exception as exc:  # noqa: BLE001 - a failed trace is a failed design
+        log.debug("measure failed", exc_info=True)
+        return Measurement(
+            design=design, ok=False, issue="trace_failed", error=type(exc).__name__
+        )
     if not wfe or not all(math.isfinite(w) for w in wfe):
         return Measurement(design=opt, ok=False, issue="trace_failed")
     from optivibe_gym.to_optiland import objective_efl
@@ -383,7 +413,10 @@ def score(
         -1.
     """
     if not model.ok:
-        return {"total": -1.0, "failed": 1.0}
+        out = {"total": -1.0, "failed": 1.0}
+        if model.error:
+            out[f"error_{model.error}"] = 1.0
+        return out
     efl_err = abs(abs(model.efl) - abs(target_efl)) / abs(target_efl)
     gate = -min(1.0, max(0.0, efl_err / cfg.efl_tol - 1.0))
     terms = {

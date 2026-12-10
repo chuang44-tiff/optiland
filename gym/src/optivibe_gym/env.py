@@ -14,6 +14,7 @@ import math
 import os
 import pickle
 import re
+import string
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
@@ -23,7 +24,12 @@ from optivibe_gym.edits import STRUCTURAL_COST, apply_edits
 from optivibe_gym.patent_loader import PatentRow, load_dataset
 from optivibe_gym.perturb import perturb, rng_for
 from optivibe_gym.scoring import Measurement, ScoreConfig, measure, score
-from optivibe_gym.table_parser import TableError, design_to_table, parse_table
+from optivibe_gym.table_parser import (
+    ParseIssue,
+    TableError,
+    design_to_table,
+    parse_table,
+)
 from optivibe_gym.to_optiland import as_d_line, objective_efl, to_optic
 
 if TYPE_CHECKING:
@@ -48,6 +54,10 @@ class EnvConfig:
         fix_min_gap: A breakage must leave the optimized start at least this
             far below the reference score, or it is redrawn.
         fix_tries: Redraws allowed before the last breakage is kept anyway.
+        design_no_edit_baseline: In design mode, pay the improvement bonus
+            only for gains beyond re-optimizing the previous design without
+            edits (one extra optimization per round). Fix mode always uses
+            its no-edit baseline.
     """
 
     max_edit_rounds: int = 5
@@ -58,23 +68,40 @@ class EnvConfig:
     fix_changes: int = 2
     fix_min_gap: float = 0.1
     fix_tries: int = 5
+    design_no_edit_baseline: bool = False
 
 
 def load_phrases(path: str | Path | None = None) -> dict[str, str]:
-    """Load the phrase file.
+    """Load the phrase file and check every template's slots.
 
     Args:
         path: A phrases JSON file; the packaged one by default.
 
     Returns:
-        Phrase key to template, without the ``_brief`` block.
+        Phrase key to template, without the ``_brief`` and ``_slots`` blocks.
+
+    Raises:
+        ValueError: If a key is unknown or a template uses a slot its key
+            does not provide, which would otherwise fail on every round.
     """
     if path is None:
         text = resources.files("optivibe_gym").joinpath("text/phrases.json").read_text()
     else:
         text = Path(path).read_text(encoding="utf-8")
     data = json.loads(text)
-    return {k: v for k, v in data.items() if not k.startswith("_")}
+    allowed: dict[str, list[str]] = data.get("_slots", {})
+    phrases = {k: v for k, v in data.items() if not k.startswith("_")}
+    for key, template in phrases.items():
+        if key not in allowed:
+            raise ValueError(f"phrase {key!r} has no _slots entry")
+        try:
+            used = {f for _, f, _, _ in string.Formatter().parse(template) if f}
+        except ValueError as exc:
+            raise ValueError(f"phrase {key!r}: {exc}") from exc
+        extra = used - set(allowed[key])
+        if extra:
+            raise ValueError(f"phrase {key!r} uses unknown slots {sorted(extra)}")
+    return phrases
 
 
 @dataclass
@@ -88,6 +115,10 @@ class _Episode:
     ref_total: float
     target_efl: float
     base: Design | None = None
+    current_total: float = -1.0
+    n_opt: int = 0
+    chain: list[Measurement] = field(default_factory=list)
+    gains: list[float] = field(default_factory=list)
     round: int = 0
     scores: list[float] = field(default_factory=list)
     breakdowns: list[dict[str, float]] = field(default_factory=list)
@@ -131,7 +162,7 @@ class Env:
         self.cfg = config or EnvConfig()
         self.phrases = load_phrases(phrases)
         self.cache_dir = Path(cache_dir) if cache_dir else None
-        self._refs: dict[str, Measurement] = {}
+        self._memo: dict[str, Measurement] = {}
         self._ep: _Episode | None = None
         self.info: dict[str, Any] = {}
 
@@ -175,21 +206,25 @@ class Env:
 
     # ----- references -----
 
-    def _ref(self, row: PatentRow, efl: float) -> Measurement:
-        """The reference lens measured once, from memory or the disk cache."""
-        if row.id in self._refs:
-            return self._refs[row.id]
-        path = None
-        if self.cache_dir:
-            key = hashlib.sha256(f"{row.id}|{self.scfg!r}".encode()).hexdigest()[:16]
-            path = self.cache_dir / f"ref-{key}.pkl"
-            if path.exists():
-                with open(path, "rb") as fh:
-                    self._refs[row.id] = pickle.load(fh)
-                return self._refs[row.id]
-        m = measure(row.design, efl, self.scfg)
-        self._refs[row.id] = m
-        if path:
+    def _measure(self, design: Design, efl: float) -> Measurement:
+        """Measure a design, cached by its content and the score config.
+
+        The key is a hash of the design itself, so a re-stabilised lens never
+        reuses a stale entry, and GRPO rollouts sharing a fix-mode start share
+        its measurement through ``cache_dir``.
+        """
+        key = hashlib.sha256(f"{design!r}|{efl!r}|{self.scfg!r}".encode()).hexdigest()
+        key = key[:24]
+        if key in self._memo:
+            return self._memo[key]
+        path = self.cache_dir / f"m-{key}.pkl" if self.cache_dir else None
+        if path is not None and path.exists():
+            with open(path, "rb") as fh:
+                self._memo[key] = pickle.load(fh)
+            return self._memo[key]
+        m = measure(design, efl, self.scfg)
+        self._memo[key] = m
+        if path and m.error is None:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(f".{os.getpid()}.tmp")
             with open(tmp, "wb") as fh:
@@ -217,7 +252,7 @@ class Env:
             raise ValueError(f"unknown mode {mode!r}")
         row = self.tasks[task_id]
         efl = objective_efl(row.design)
-        ref = self._ref(row, efl)
+        ref = self._measure(row.design, efl)
         ref_total = score(ref, ref, efl, self.scfg)["total"]
         ep = _Episode(row, mode, seed, ref, ref_total, efl)
         parts = [
@@ -237,11 +272,12 @@ class Env:
             rng = rng_for(task_id, seed)
             for _ in range(self.cfg.fix_tries):
                 broken, log = perturb(row.design, rng, self.cfg.fix_changes)
-                start = measure(broken, efl, self.scfg)
+                start = self._measure(broken, efl)
                 start_total = score(start, ref, efl, self.scfg)["total"]
                 if start_total <= ref_total - self.cfg.fix_min_gap:
                     break
             ep.base, ep.perturbation, ep.start_total = broken, log, start_total
+            ep.chain, ep.current_total = [start], start_total
             parts += [self._say("start_table"), self._table_text(broken)]
         self._ep = ep
         self.info = {
@@ -291,16 +327,32 @@ class Env:
                     )
                 else:
                     design, _ = apply_edits(ep.base, text, self.cfg.max_edit_cost)
+                    if design_to_table(design) == design_to_table(ep.base):
+                        raise TableError([ParseIssue("no_change")])
             except TableError as err:
                 lines += [self._say(f"issue_{i.code}", **i.slots) for i in err.issues]
-                breakdown = {
-                    "total": ep.scores[-1] if ep.scores else -1.0,
-                    "malformed": 1.0,
-                }
+                breakdown = {"total": ep.current_total, "malformed": 1.0}
             else:
-                m = measure(design, ep.target_efl, self.scfg)
+                previous = ep.base
+                m = self._measure(design, ep.target_efl)
                 breakdown = score(m, ep.ref, ep.target_efl, self.scfg)
                 if m.ok:
+                    if (
+                        ep.mode == "design"
+                        and previous is not None
+                        and self.cfg.design_no_edit_baseline
+                    ):
+                        still = self._measure(previous, ep.target_efl)
+                        still_total = score(still, ep.ref, ep.target_efl, self.scfg)
+                        gain = breakdown["total"] - still_total["total"]
+                        breakdown["no_edit_total"] = still_total["total"]
+                        ep.gains.append(max(0.0, gain))
+                    ep.current_total = breakdown["total"]
+                    ep.n_opt += 1
+                    if ep.mode == "fix":
+                        base_total = self._fix_baseline(ep)
+                        breakdown["baseline_total"] = base_total
+                        breakdown["engineering"] = self._closed(ep, base_total)
                     ep.base = m.design if self.cfg.edits_on_optimized else design
                     lines.append(
                         self._say(
@@ -328,6 +380,7 @@ class Env:
                     lines.append(self._say(f"issue_{m.issue}"))
                     if ep.base is None:
                         ep.base = design
+                    breakdown["total"] = ep.current_total
             ep.scores.append(breakdown["total"])
             ep.breakdowns.append(breakdown)
         ep.done = quit_now or ep.round >= self._max_rounds(ep.mode)
@@ -353,15 +406,36 @@ class Env:
         ep = self._ep
         if ep is None:
             raise RuntimeError("no episode")
-        if not ep.scores:
-            return -1.0
-        final = ep.scores[-1]
         cost = self.cfg.round_cost * max(0, ep.round - 1)
         if ep.mode == "fix":
-            gap = max(ep.ref_total - (ep.start_total or 0.0), 1e-6)
-            return (final - (ep.start_total or 0.0)) / gap - cost
-        bonus = self.cfg.improvement_bonus * max(0.0, final - ep.scores[0])
-        return final + bonus - cost
+            return self._closed(ep, self._fix_baseline(ep)) - cost
+        if not ep.scores:
+            return -1.0 - cost
+        final = ep.current_total
+        if self.cfg.design_no_edit_baseline:
+            gain = sum(ep.gains)
+        else:
+            gain = max(0.0, final - ep.scores[0])
+        return final + self.cfg.improvement_bonus * gain - cost
+
+    def _fix_baseline(self, ep: _Episode) -> float:
+        """Score of the broken start after as many optimizations as the model's
+        design has had, with no edits: what the optimizer alone would reach.
+        """
+        k = max(1, ep.n_opt) if self.cfg.edits_on_optimized else 1
+        while len(ep.chain) < k:
+            ep.chain.append(self._measure(ep.chain[-1].design, ep.target_efl))
+        m = ep.chain[k - 1]
+        return score(m, ep.ref, ep.target_efl, self.scfg)["total"]
+
+    def _closed(self, ep: _Episode, base_total: float) -> float:
+        """Fraction of the gap from the no-edit baseline to the reference that
+        the current design closes; 0 for no change.
+        """
+        if ep.n_opt == 0:
+            return 0.0
+        gap = max(ep.ref_total - base_total, 1e-6)
+        return (ep.current_total - base_total) / gap
 
     def render(self, path: str | Path) -> None:
         """Save the current design beside the reference lens as a PNG.

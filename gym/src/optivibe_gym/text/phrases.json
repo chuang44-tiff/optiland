@@ -39,8 +39,121 @@
       "issue_not_element": "REMOVE on a surface that does not start an uncemented element. Slots: surface.",
       "issue_last_element": "Cannot remove the only element. No slots.",
       "issue_timeout": "The design took too long to evaluate. No slots.",
-      "issue_trace_failed": "Rays could not be traced through the design. No slots."
-    }
+      "issue_trace_failed": "Rays could not be traced through the design. No slots.",
+      "issue_no_change": "The edits leave the design exactly as it was. No slots."
+    },
+    "slots_rule": "Each template may use only the slots listed for its key in _slots; the gym refuses to start otherwise."
+  },
+  "_slots": {
+    "instructions_design": [
+      "max_rounds",
+      "max_edit_cost"
+    ],
+    "instructions_fix": [
+      "max_rounds",
+      "max_edit_cost"
+    ],
+    "edit_grammar": [
+      "structural_cost",
+      "max_edit_cost"
+    ],
+    "spec": [
+      "efl",
+      "aperture_type",
+      "aperture_value",
+      "field_type",
+      "field_max",
+      "wavelengths",
+      "object_distance",
+      "object_media"
+    ],
+    "start_table": [],
+    "report_header": [
+      "round",
+      "max_rounds"
+    ],
+    "report_metrics": [
+      "wfe_waves",
+      "efl",
+      "efl_target",
+      "efl_err_pct"
+    ],
+    "report_principles": [
+      "achromat",
+      "petzval",
+      "seidel_peak"
+    ],
+    "report_current_table": [],
+    "report_done": [
+      "round"
+    ],
+    "issue_too_many_surfaces": [
+      "max"
+    ],
+    "issue_stop_count": [
+      "count"
+    ],
+    "issue_bad_edit": [
+      "line"
+    ],
+    "issue_over_budget": [
+      "cost",
+      "max"
+    ],
+    "issue_empty_output": [],
+    "issue_no_json": [],
+    "issue_no_surfaces": [],
+    "issue_surface_not_object": [
+      "surface"
+    ],
+    "issue_bad_radius": [
+      "surface"
+    ],
+    "issue_bad_thickness": [
+      "surface"
+    ],
+    "issue_bad_index": [
+      "surface"
+    ],
+    "issue_bad_abbe": [
+      "surface"
+    ],
+    "issue_zero_glass_thickness": [
+      "surface"
+    ],
+    "issue_unknown_material": [
+      "surface"
+    ],
+    "issue_bad_conic": [
+      "surface"
+    ],
+    "issue_bad_asphere": [
+      "surface"
+    ],
+    "issue_bad_asphere_term": [
+      "surface"
+    ],
+    "issue_no_edits": [],
+    "issue_no_such_surface": [
+      "surface"
+    ],
+    "issue_bad_glass": [],
+    "issue_not_glass": [
+      "surface"
+    ],
+    "issue_inside_element": [
+      "surface"
+    ],
+    "issue_bad_insert": [
+      "surface"
+    ],
+    "issue_not_element": [
+      "surface"
+    ],
+    "issue_last_element": [],
+    "issue_timeout": [],
+    "issue_trace_failed": [],
+    "issue_no_change": []
   },
   "instructions_design": "",
   "instructions_fix": "",
@@ -78,5 +191,6 @@
   "issue_not_element": "",
   "issue_last_element": "",
   "issue_timeout": "",
-  "issue_trace_failed": ""
+  "issue_trace_failed": "",
+  "issue_no_change": ""
 }

@@ -13,7 +13,7 @@ from optivibe_gym.patent_loader import row_to_design
 from optivibe_gym.scoring import ScoreConfig
 from optivibe_gym.table_parser import design_to_table
 
-SCFG = ScoreConfig(opt_evals=6, rings=4, opt_rings=3)
+SCFG = ScoreConfig(opt_iters=3, rings=4, opt_rings=3)
 
 
 def make_env(tmp_path, **cfg) -> Env:
@@ -91,3 +91,54 @@ def test_split_keeps_families_together():
     split = split_tasks(rows)
     assert sorted(split["train"] + split["test"]) == ["x-0", "x-1", "x-2"]
     assert len(split["train"]) in (0, 3)
+
+
+def test_no_op_edits_earn_nothing_in_fix_mode(tmp_path):
+    """Re-optimizing without real edits scores about 0, not the optimizer's gain."""
+    env = make_env(tmp_path, max_edit_rounds=3)
+    env.reset("TEST-doublet", mode="fix", seed=3)
+    r = env.step("SET T3 " + str(env._ep.base.surfaces[2].thickness))
+    assert "issue_no_change" in r["report_text"]
+    env.step("DONE")
+    assert env.final_reward() == pytest.approx(0.0 - 0.02)
+
+
+def test_fix_reward_measures_against_the_no_edit_chain(tmp_path):
+    """After a real edit, the breakdown carries the no-edit baseline."""
+    env = make_env(tmp_path, max_edit_rounds=2)
+    env.reset("TEST-doublet", mode="fix", seed=3)
+    r = env.step("SET T3 " + str(env._ep.base.surfaces[2].thickness + 1.0))
+    if "total" in r["score_breakdown"] and "malformed" not in r["score_breakdown"]:
+        assert "baseline_total" in r["score_breakdown"]
+        assert "engineering" in r["score_breakdown"]
+
+
+def test_step_works_off_the_main_thread(tmp_path):
+    """The timeout is skipped outside the main thread instead of failing."""
+    import threading
+
+    env = make_env(tmp_path)
+    env.reset("TEST-doublet")
+    table = json.dumps(design_to_table(env.tasks["TEST-doublet"].design))
+    out = {}
+    t = threading.Thread(target=lambda: out.update(env.step(table)))
+    t.start()
+    t.join()
+    assert out["score_breakdown"]["total"] > 0.5
+
+
+def test_phrase_with_unknown_slot_is_refused(tmp_path):
+    """A template using a slot its key does not provide stops the env early."""
+    from importlib import resources
+
+    data = json.loads(
+        resources.files("optivibe_gym").joinpath("text/phrases.json").read_text()
+    )
+    data["report_header"] = "Round {round} of {max_rounds}, {oops}"
+    path = tmp_path / "phrases.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="oops"):
+        load_phrases(path)
+    data["report_header"] = "Round {round} of {max_rounds}"
+    path.write_text(json.dumps(data))
+    assert load_phrases(path)["report_header"].startswith("Round")
