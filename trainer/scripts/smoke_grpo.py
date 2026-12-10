@@ -147,7 +147,8 @@ def run(args, job):
         model = tiny_model(args.model)
     else:
         from transformers import AutoModelForImageTextToText
-        model = AutoModelForImageTextToText.from_pretrained(args.model, dtype=torch.bfloat16, device_map={"": 0})
+        # load on CPU: vLLM must claim its memory on an empty card first, then sleeps and hands the card back
+        model = AutoModelForImageTextToText.from_pretrained(args.model, dtype=torch.bfloat16, device_map={"": "cpu"})
     targets = text_targets(model)
     model = get_peft_model(model, LoraConfig(r=args.rank, lora_alpha=2 * args.rank, lora_dropout=0.0,
                                              target_modules=targets, bias="none", task_type="CAUSAL_LM"))
@@ -160,7 +161,8 @@ def run(args, job):
         job.set(note=job.d["note"] + " | loading vLLM")
         gen = VLLMSwapGenerator(args.model, model, max_new_tokens=args.max_new, gpu_util=args.gpu_util,
                                 max_model_len=args.max_total + args.max_new, max_num_seqs=args.tasks * args.group,
-                                enforce_eager=args.eager, seed=args.seed)
+                                enforce_eager=args.eager, seed=args.seed, device="cuda:0")
+        model.to("cuda:0")
     print(f"[{time.time()-T0:.0f}s] generator ready", flush=True)
 
     factory = functools.partial(make_gym_env, args.data, smoke=True, max_edit_rounds=args.max_edit_rounds,
