@@ -44,6 +44,7 @@ class Episode:
     done: bool = False
     truncated_turns: int = 0
     breakdowns: list = field(default_factory=list)
+    turns: list = field(default_factory=list)       # per model turn: thinking stats (reasoning-health check)
     info: dict = field(default_factory=dict)
     raw_reward: float = 0.0
     reward: float = 0.0
@@ -72,6 +73,14 @@ def _append(ep, ids, lps, mask_value):
     ep.completion_ids += ids
     ep.logprobs += lps
     ep.env_mask += [mask_value] * len(ids)
+
+
+def think_stats(text, n_tokens, ended):
+    """Reasoning health of one model turn: did the think block close, how long was it, was it empty."""
+    closed = "</think>" in text
+    think = text.split("</think>", 1)[0] if closed else text
+    return {"tokens": n_tokens, "ended": ended, "think_closed": closed, "think_chars": len(think.strip()),
+            "empty_think": closed and not think.strip()}
 
 
 def answer_text(text, ended):
@@ -115,7 +124,9 @@ def run_episodes(episodes, tokenizer, generate: Generator, max_rounds=6, max_tot
                 ep.truncated_turns += 1
                 _append(ep, [im_end], [ENV_LOGP], 0)
             ep.rounds += 1
-            answers.append(answer_text(decode(ids), ended))
+            text = decode(ids)
+            ep.turns.append(think_stats(text, len(ids), ended))
+            answers.append(answer_text(text, ended))
         results = envs.step_batch([(ep.hid, a) for ep, a in zip(open_eps, answers)])
         for ep, res in zip(open_eps, results):
             ep.breakdowns.append(res.get("score_breakdown"))

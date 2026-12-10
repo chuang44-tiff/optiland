@@ -111,6 +111,7 @@ def main():
     ap.add_argument("--eager", action="store_true", help="vLLM without CUDA graphs (faster load, slower decode)")
     ap.add_argument("--budget-min", type=float, default=100)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--check-n", type=int, default=32, help="reasoning-check problems before and after (0 = skip)")
     ap.add_argument("--job-file", default=os.path.expanduser("~/.gpu-console/jobs/llmtrainer-grpo-smoke.json"))
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
@@ -135,6 +136,7 @@ def run(args, job):
 
     from optivibe_trainer.env_pool import EnvPool
     from optivibe_trainer.gym_factory import make_gym_env
+    from optivibe_trainer.reasoning_check import make_problems, run_check
     from optivibe_trainer.rollout import HFGenerator, env_reward_func, make_rollout_func
 
     tok = AutoTokenizer.from_pretrained(args.model)
@@ -182,6 +184,12 @@ def run(args, job):
         mean = sum(r) / len(r)
         std = (sum((x - mean) ** 2 for x in r) / len(r)) ** 0.5
         lens = [sum(m) for m in out["env_mask"]]
+        turns = [t for row in open(os.path.join(args.out, "episodes.jsonl")).readlines()[-len(r):]
+                 for t in json.loads(row).get("turns") or []]
+        if turns:
+            print(f"   thinking: closed {sum(t['think_closed'] for t in turns)}/{len(turns)}, empty "
+                  f"{sum(t['empty_think'] for t in turns)}, cut off {sum(not t['ended'] for t in turns)}, "
+                  f"mean {sum(t['think_chars'] for t in turns) / len(turns):.0f} chars", flush=True)
         print(f"[{time.time()-T0:.0f}s] rollout {time.time()-t:.0f}s ({secs:.0f}s generating {toks} tok, "
               f"swap {st.get('swap_s', 0):.0f}s total) reward mean {mean:.3f} std {std:.3f} rewards "
               f"{[round(x, 2) for x in r]}", flush=True)
@@ -219,6 +227,20 @@ def run(args, job):
     trainer = GRPOTrainer(model=model, reward_funcs=env_reward_func, args=cfg,
                           train_dataset=Dataset.from_list([{"prompt": k} for k in keys]),
                           processing_class=tok, rollout_func=rollout, callbacks=[Progress()])
+    problems = make_problems(args.check_n)
+    checks = {}
+
+    def check(tag):
+        job.set(state="running", phase="eval")
+        t = time.time()
+        checks[tag] = run_check(gen, tok, problems)
+        print(f"[{time.time()-T0:.0f}s] reasoning check {tag} ({time.time()-t:.0f}s): {json.dumps(checks[tag])}",
+              flush=True)
+        with open(os.path.join(args.out, "reasoning_check.json"), "w") as fh:
+            json.dump(checks, fh, indent=1)
+
+    if args.check_n:
+        check("before")
     job.set(state="running", phase="generate")
     try:
         trainer.train()
@@ -226,6 +248,13 @@ def run(args, job):
         pool.shutdown()
     job.set(state="saving", phase="idle")
     model.save_pretrained(os.path.join(args.out, "adapter"))
+    if args.check_n:
+        check("after")
+        b, a = checks["before"], checks["after"]
+        print("reasoning before -> after: " + ", ".join(f"{k} {b[k]:.3g} -> {a[k]:.3g}" for k in b if k != "n"),
+              flush=True)
+        job.set(note=job.d["note"] + f" | quiz acc {b['accuracy']:.2f}->{a['accuracy']:.2f}, "
+                                     f"empty think {b['empty_think']:.2f}->{a['empty_think']:.2f}")
     print(f"[{time.time()-T0:.0f}s] done; adapter saved", flush=True)
 
 

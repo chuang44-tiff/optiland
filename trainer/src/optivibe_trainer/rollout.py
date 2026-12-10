@@ -63,7 +63,7 @@ def make_rollout_func(env_factory, generate, tokenizer, num_generations, max_rou
                     fh.write(json.dumps({"step": step, "task": ep.task_id, "mode": ep.mode, "seed": ep.seed,
                                          "rounds": ep.rounds, "truncated_turns": ep.truncated_turns,
                                          "reward": ep.reward, "raw_reward": ep.raw_reward,
-                                         "breakdowns": ep.breakdowns, "info": ep.info,
+                                         "breakdowns": ep.breakdowns, "turns": ep.turns, "info": ep.info,
                                          "model_tokens": sum(ep.env_mask), "render": renders.get(ep.hid)},
                                         default=str) + "\n")
         return {"prompt_ids": [ep.prompt_ids for ep in episodes],
