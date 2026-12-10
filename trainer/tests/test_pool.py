@@ -74,5 +74,8 @@ def test_real_gym_episode_in_pool(tok, tmp_path):
         assert -1.0 <= ep.reward <= 1.2
         assert ep.breakdowns[0] is not None
     assert eps[0].raw_reward == eps[1].raw_reward  # same task and seed -> same score
+    # the reference's own table must score near the top (0.90 total - one 0.02 round cost); regression for the
+    # EFL-weight bug fixed in gym 715a5781
+    assert eps[0].breakdowns[0]["total"] > 0.85 and eps[0].raw_reward > 0.8, eps[0].breakdowns[0]
     assert os.path.exists(paths[0]), paths[0]
     print("task", row.id, "reward", eps[0].raw_reward, "breakdown", eps[0].breakdowns[0])
