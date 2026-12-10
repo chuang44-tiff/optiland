@@ -39,8 +39,23 @@ All numbers below are on **held-out patent families** unless marked otherwise.
 
 ## Stage 3: Comparisons and ablations
 
-- [ ] Arms on matched tasks and budget: optimizer alone; retrieval + optimizer;
-      LensDesigner-style prompted agent rebuilt on optiland; stock 9B; RL 9B.
+Framing (owner): the optimizer is the shared tool, not the competitor. What is compared
+is the judgment of what to set up and change before the same optimizer polishes it.
+
+- [ ] Arms on matched tasks and budget, every arm followed by the same optimizer:
+  - [ ] optimizer alone on the unedited lens (sanity check, not the headline);
+  - [ ] random valid edits (floor);
+  - [ ] rule-of-thumb edits: split the strongest element, achromatizing glass pair,
+        move the stop toward symmetry (the "handbook engineer" baseline);
+  - [ ] retrieval + optimizer;
+  - [ ] LensDesigner-style prompted agent rebuilt on optiland;
+  - [ ] stock 9B; RL 9B.
+- [ ] Headline: RL 9B vs rule-of-thumb edits on held-out families.
+- [ ] Reasoning analysis from the logged answer heads and env reports: does the stated
+      diagnosis match the measured report, does the edit target it, does the gain land
+      where predicted? Count agreement before vs after RL; a few annotated traces.
+- [ ] Later (design-mode work, after a good checkpoint): edit ops for "what to optimize",
+      e.g. FREEZE R<i>, field weighting, constraints.
 - [ ] Reward ablation: three-level vs continuous gap reward (SAFTAC question).
 - [ ] Forgetting check: general reasoning / tool-calling probe before vs after RL.
 - [ ] Contamination and provenance notes (patent sources; agy-written prompts; no Claude text in training data).
