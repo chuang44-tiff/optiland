@@ -175,3 +175,12 @@ def test_row_failing_the_data_check_is_dropped():
     rep = stabilise_row(row)
     assert not rep["kept"]
     assert "EFL 2% off" in rep["reason"]
+
+
+def test_eyepiece_uses_the_wave_gate():
+    """An eyepiece row is judged by RMS waves, not the camera MTF gate."""
+    row = copy.deepcopy(TRIPLET)
+    row["lens_class"] = "eyepiece"
+    rep = stabilise_row(row, rings=4)
+    assert "mtf" not in rep
+    assert rep["kept"] == (rep["wfe_waves"] <= 2.0)

@@ -524,7 +524,9 @@ def stabilise_row(
         "last_thickness_after": round(last_after, 6),
         "flags": flags,
     }
-    if is_camera(base):
+    # Eyepieces are traced from the eye like a camera lens but keep the wave gate
+    # (owner, 2026-12-10): the full-frame scaling means nothing for them.
+    if is_camera(base) and loaded.lens_class != "eyepiece":
         mtf = camera_mtf(final)
         report["mtf"] = mtf
         if not mtf["ok"]:
