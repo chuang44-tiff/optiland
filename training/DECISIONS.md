@@ -1,0 +1,22 @@
+# Decision log
+
+Source values: "owner, direct" = said to a session by the owner. "owner, relayed via the training session" = reported by the training session.
+
+| Date | Topic | Decision | Source |
+|---|---|---|---|
+| 2026-12-10 | Performance metric | RMS wavefront, relative to the patent lens | owner, relayed via the training session |
+| 2026-12-10 | Form vs performance | Weighted equally (form is noisy) | owner, direct |
+| 2026-12-10 | Sensitivity term | Low weight, uncapped (less sensitive than the patent lens is better), only when the patent lens is a valid reference | owner, direct |
+| 2026-12-10 | Performance scoring | Scored after a short optimization, not on the raw table | owner, direct |
+| 2026-12-10 | Patent lens setup | Stabilise each patent lens in optiland first (fix setup only, never re-optimize), save it, then apply the 2-wave quality gate | owner, relayed via the training session |
+| 2026-12-10 | Fix-mode baseline | No-edit baseline = broken start optimized as many times as the model's design was | owner, relayed via the training session (approved for fix mode) |
+| 2026-12-10 | Optimization budget | 20 trf iterations per round, EFL held ("maybe 20 steps") | owner, relayed via the training session |
+| 2026-12-10 | Task types | DESIGN and FIX as described in PLAN.md; edits that change nothing are malformed | owner, relayed via the training session |
+| 2026-12-10 | Round format | Round 1 full JSON (design); up to 5 edit rounds (10 on rented hardware); K=3 edit points; structural cost 2, SET R/T and GLASS cost 1; edits apply to the optimized result; DONE ends early | owner, relayed via the training session |
+| 2026-12-10 | Smoke speed cuts | Vary radii and air gaps only; fewer rays (ScoreConfig.smoke()). Full settings for the big run | owner, relayed via the training session |
+| 2026-12-10 | Hardware | Smoke on this box (one GPU); real RL on rented hardware (RunPod mentioned); runs at night | owner, relayed via the training session |
+| 2026-12-10 | Model-facing text | agy writes ALL model-facing wording (phrases.json); no Claude-written prose is shown to the trained model | owner, relayed via the training session |
+| 2026-12-10 | Stop placement | agy places stops from chief-ray drawings; cross-checked by the gym's stop scan | owner, relayed via the training session |
+| 2026-12-10 | Git | Each session commits only its own folders; nobody pushes until the owner says | owner, relayed via the training session |
+| 2026-12-10 | Output format | Model outputs a tool-neutral prescription table, never optiland code | owner, direct |
+| 2026-12-10 | Design/fix mix | About 50/50 is a suggestion, NOT ruled | open |
