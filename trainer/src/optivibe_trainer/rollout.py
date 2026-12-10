@@ -1,0 +1,70 @@
+"""Glue between the episode runner and TRL's GRPOTrainer (trl 1.19, rollout_func + env_mask).
+
+A dataset row's "prompt" is a task key "task_id|mode|seed"; the environment writes the real first message in
+reset(). rollout_func expands each key into num_generations episodes that share task, mode and seed (one GRPO
+group), runs them, and returns token ids, per-token sampling logprobs (NaN on env tokens), env_mask and the env
+reward. The env reward reaches GRPO through env_reward_func, which reads the forwarded "env_reward" field.
+"""
+import json
+
+from optivibe_trainer.episode import Episode, run_episodes
+
+
+def parse_key(key):
+    if isinstance(key, list):  # conversational prompt: take the text of the last message
+        key = key[-1]["content"]
+    task_id, mode, seed = key.split("|")
+    return task_id, mode, int(seed)
+
+
+def make_rollout_func(env_factory, generate, tokenizer, num_generations, max_rounds=5, max_total_tokens=None,
+                      log_path=None):
+    def rollout_func(prompts, trainer):
+        # trl 1.19 passes prompts ALREADY repeated num_generations times by its RepeatSampler (despite the
+        # docstring), so one episode per entry; repeats carry the same key, hence the same task, mode and seed.
+        episodes = []
+        for key in prompts:
+            task_id, mode, seed = parse_key(key)
+            episodes.append(Episode(task_id, mode, seed, env_factory()))
+        run_episodes(episodes, tokenizer, generate, max_rounds=max_rounds, max_total_tokens=max_total_tokens)
+        if log_path:
+            step = getattr(getattr(trainer, "state", None), "global_step", None)
+            with open(log_path, "a", encoding="utf-8") as fh:
+                for ep in episodes:
+                    fh.write(json.dumps({"step": step, "task": ep.task_id, "mode": ep.mode, "seed": ep.seed,
+                                         "rounds": ep.rounds, "truncated_turns": ep.truncated_turns,
+                                         "reward": ep.reward, "breakdowns": ep.breakdowns,
+                                         "model_tokens": sum(ep.env_mask)}) + "\n")
+        return {"prompt_ids": [ep.prompt_ids for ep in episodes],
+                "completion_ids": [ep.completion_ids for ep in episodes],
+                "logprobs": [ep.logprobs for ep in episodes],
+                "env_mask": [ep.env_mask for ep in episodes],
+                "env_reward": [ep.reward for ep in episodes]}
+    return rollout_func
+
+
+def env_reward_func(prompts, completions, env_reward=None, **kwargs):
+    return list(env_reward)
+
+
+class HFGenerator:
+    """CPU/GPU generator on a transformers model, for tests: samples one completion per prompt, returns token
+    ids and their logprobs under the sampling distribution (temperature 1)."""
+
+    def __init__(self, model, tokenizer, max_new_tokens=64):
+        self.model, self.tok, self.max_new = model, tokenizer, max_new_tokens
+
+    def __call__(self, prompts):
+        import torch
+        out = []
+        eos = self.tok.convert_tokens_to_ids("<|im_end|>")
+        for p in prompts:
+            ids = torch.tensor([p], device=self.model.device)
+            with torch.no_grad():
+                g = self.model.generate(ids, max_new_tokens=self.max_new, do_sample=True, temperature=1.0,
+                                        top_k=0, top_p=1.0, eos_token_id=eos, pad_token_id=eos,
+                                        output_scores=True, return_dict_in_generate=True)
+            new = g.sequences[0, len(p):].tolist()
+            lps = [torch.log_softmax(s[0].float(), -1)[t].item() for s, t in zip(g.scores, new)]
+            out.append((new, lps))
+        return out
