@@ -10,6 +10,11 @@ Key point (owner): we reward the engineer's decisions, not the optimizer's. The 
 uses the optimizer as its own tool; the ultimate goal is to reproduce the patent lens.
 Headline metric: the gain the student's decisions give its optimizer toward the patent
 lens, compared with the same optimizer on the unedited lens.
+Second headline number (eval only): the converged gain from `Env.converged_score()`. It
+polishes the reference, the unedited start and the model's final design for 200 iterations
+under the task's limits, so optimizer time is taken out and only the decisions remain.
+It costs about 1-2 min of CPU per episode: use it in held-out evals and paper tables, never
+in rollouts. Run it on CPU after the GPU is released, from saved final designs.
 
 All numbers below are on **held-out patent families** unless marked otherwise.
 
