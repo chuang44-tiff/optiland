@@ -184,3 +184,31 @@ def test_eyepiece_uses_the_wave_gate():
     rep = stabilise_row(row, rings=4)
     assert "mtf" not in rep
     assert rep["kept"] == (rep["wfe_waves"] <= 2.0)
+
+
+def test_normalised_table_is_scaled_to_the_headline_efl():
+    """A table printed at f=1 is scaled to the patent's stated focal length."""
+    from optivibe_gym.stabilise import scale_row, to_headline
+    from optivibe_gym.to_optiland import objective_efl
+
+    efl = objective_efl(row_to_design(TRIPLET).design)
+    small = scale_row(TRIPLET, 1.0 / efl, "normalise for the test")
+    small["spec"]["headline_efl"] = efl
+    small["spec"]["headline_basis"] = "printed f"
+    out, flag = to_headline(small)
+    assert flag and "scaled" in flag
+    assert objective_efl(row_to_design(out).design) == pytest.approx(efl, rel=1e-6)
+    rep = stabilise_row(small, rings=4)
+    assert rep["kept"], rep
+    assert any(f.startswith("scaled") for f in rep["flags"])
+
+
+def test_row_at_headline_is_not_scaled():
+    """No headline, or a table already at it, leaves the row alone."""
+    from optivibe_gym.stabilise import to_headline
+    from optivibe_gym.to_optiland import objective_efl
+
+    row = copy.deepcopy(TRIPLET)
+    assert to_headline(row)[1] is None
+    row["spec"]["headline_efl"] = objective_efl(row_to_design(row).design)
+    assert to_headline(row)[1] is None

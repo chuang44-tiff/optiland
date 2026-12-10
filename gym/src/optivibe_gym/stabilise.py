@@ -356,6 +356,94 @@ def _stop_hint_text(row: dict[str, Any]) -> str | None:
     return None if hint is None else str(hint)
 
 
+HEADLINE_TOLERANCE = 1e-3
+
+
+def scale_row(row: dict[str, Any], factor: float, reason: str) -> dict[str, Any]:
+    """A copy of a JSON row with every length multiplied by ``factor``.
+
+    Radii, spacings (object space included), semi-diameters, aspheric terms
+    (A_n scales as factor**(1 - n)), length-valued spec entries (EFL, track,
+    BFD, EPD, object or image height, finite object distance) and the printed
+    lengths. Angles, f-numbers, NA, magnification and the tube lens (part of
+    the instrument, not the lens) are unchanged.
+
+    Args:
+        row: The JSON row; not modified.
+        factor: The scale factor.
+        reason: Why, recorded in ``row["scaled"]``.
+
+    Returns:
+        The scaled row.
+    """
+    from optivibe_gym.patent_loader import num
+
+    def mul(v: Any) -> Any:
+        x = num(v)
+        return v if x is None or not math.isfinite(x) else x * factor
+
+    out = copy.deepcopy(row)
+    for srf in out["surfaces"]:
+        r = num(srf.get("radius"))
+        if r is not None and math.isfinite(r):
+            srf["radius"] = r * factor
+        srf["thickness"] = mul(srf.get("thickness"))
+        if srf.get("semi_diameter") is not None:
+            srf["semi_diameter"] = mul(srf["semi_diameter"])
+        asph = srf.get("asphere") or {}
+        if asph.get("coeffs"):
+            asph["coeffs"] = {
+                k: num(v) * factor ** (1 - int(str(k).lstrip("Aa")))
+                for k, v in asph["coeffs"].items()
+            }
+    spec = out.get("spec") or {}
+    for key in ("efl", "total_track", "bfd_or_image_clearance", "object_distance"):
+        if key in spec:
+            spec[key] = mul(spec[key])
+    ap = spec.get("aperture") or {}
+    if ap.get("type") == "EPD":
+        ap["value"] = mul(ap.get("value"))
+    fld = spec.get("field") or {}
+    if fld.get("type") in ("object_height", "image_height"):
+        fld["max"] = mul(fld.get("max"))
+    printed = out.get("printed") or {}
+    for key in ("efl", "track", "bfd"):
+        if key in printed:
+            printed[key] = mul(printed[key])
+    out["scaled"] = {"factor": factor, "reason": reason}
+    return out
+
+
+def to_headline(row: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """Scale a row whose table is normalised to the patent's headline EFL.
+
+    ``spec.headline_efl`` is the lens's real focal length as the patent states
+    it (for an infinity objective: tube lens f / magnification), set by the
+    converter with ``spec.headline_basis``. When the table's traced EFL
+    differs by more than ``HEADLINE_TOLERANCE``, the row is scaled to it.
+
+    Args:
+        row: The JSON row; not modified.
+
+    Returns:
+        The (possibly) scaled row and a flag describing the scaling, or None.
+    """
+    from optivibe_gym.patent_loader import num
+    from optivibe_gym.to_optiland import objective_efl
+
+    spec = row.get("spec") or {}
+    target = num(spec.get("headline_efl"))
+    if not target or not math.isfinite(target):
+        return row, None
+    efl = abs(objective_efl(row_to_design(row).design))
+    if abs(efl / abs(target) - 1.0) <= HEADLINE_TOLERANCE:
+        return row, None
+    factor = abs(target) / efl
+    basis = spec.get("headline_basis") or "headline EFL"
+    why = f"table EFL {efl:.6g} scaled x{factor:.6g} to {abs(target):.6g} ({basis})"
+    return scale_row(row, factor, why), f"scaled: {why}"
+
+
 def merge_contact_pairs(row: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """Merge cemented surfaces written as two equal radii with a zero air gap.
 
@@ -419,6 +507,10 @@ def stabilise_row(
     """
     rid = row.get("id", "?")
     row, merged = merge_contact_pairs(row)
+    try:
+        row, scaled = to_headline(row)
+    except (RowError, KeyError, ValueError) as exc:
+        return {"id": rid, "kept": False, "reason": f"load: {exc}"}
     check = row.get("check") or {}
     if check.get("pass") is False:
         why = check.get("reason") or f"rel_error {check.get('rel_error')}"
@@ -454,6 +546,8 @@ def stabilise_row(
     ]
     flags = [f for f in base.flags if not f.startswith("stop:")]
     flags += [f"contact pair merged: surfaces {m}" for m in merged]
+    if scaled:
+        flags.append(scaled)
     table_stop = [k for k, s in enumerate(base.surfaces) if s.is_stop]
     table_stop = table_stop if "stop: PLACEHOLDER" not in " ".join(base.flags) else []
     # A table row labelled as the diaphragm is the patent's own stop.
