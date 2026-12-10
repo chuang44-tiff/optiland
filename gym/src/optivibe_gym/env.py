@@ -293,13 +293,9 @@ class Env:
             self._spec_text(row, efl),
         ]
         if mode == "fix":
-            rng = rng_for(task_id, seed)
-            for _ in range(self.cfg.fix_tries):
-                broken, log = perturb(row.design, rng, self.cfg.fix_changes)
-                start = self._measure(broken, efl, limits)
-                start_total = score(start, ref, efl, self.scfg)["total"]
-                if start_total <= ref_total - self.cfg.fix_min_gap:
-                    break
+            broken, log, start, start_total = self._fix_start(
+                row, seed, efl, limits, ref, ref_total
+            )
             ep.base, ep.perturbation, ep.start_total = broken, log, start_total
             ep.start = broken
             ep.chain, ep.current_total = [start], start_total
@@ -464,6 +460,98 @@ class Env:
         gap = max(ep.ref_total - base_total, 1e-6)
         return (ep.current_total - base_total) / gap
 
+    def _fix_start(
+        self,
+        row: PatentRow,
+        seed: int,
+        efl: float,
+        limits: Limits,
+        ref: Measurement,
+        ref_total: float,
+    ) -> tuple[Design, list[dict[str, Any]], Measurement, float]:
+        """The broken starting lens of a fix task, fixed by (task, seed).
+
+        Breakages the optimizer alone nearly repairs are redrawn, up to
+        ``fix_tries`` times.
+        """
+        rng = rng_for(row.id, seed)
+        for _ in range(self.cfg.fix_tries):
+            broken, log = perturb(row.design, rng, self.cfg.fix_changes)
+            start = self._measure(broken, efl, limits)
+            start_total = score(start, ref, efl, self.scfg)["total"]
+            if start_total <= ref_total - self.cfg.fix_min_gap:
+                break
+        return broken, log, start, start_total
+
+    def final_table(self) -> dict[str, Any]:
+        """The current design of the running episode as a JSON table.
+
+        Log it at the end of an episode to score it later with
+        ``converged_score_for``.
+
+        Returns:
+            The table, in the shape the model writes.
+
+        Raises:
+            RuntimeError: Without an episode that has a design.
+        """
+        if self._ep is None or self._ep.base is None:
+            raise RuntimeError("no design yet")
+        return design_to_table(self._ep.base)
+
+    def _converged(
+        self, row: PatentRow, efl: float, limits: Limits, start: Design, final: Design
+    ) -> dict[str, Any]:
+        """Polish reference, start and final design for longer; gap closed."""
+        long = replace(
+            self.scfg,
+            opt_iters=self.cfg.converged_iters,
+            opt_evals=None,
+            opt_timeout_s=self.cfg.converged_timeout_s,
+        )
+        ref = self._measure(row.design, efl, limits, long)
+        base = self._measure(start, efl, limits, long)
+        model = self._measure(final, efl, limits, long)
+        totals = {
+            name: score(m, ref, efl, long)["total"]
+            for name, m in (("ref", ref), ("baseline", base), ("model", model))
+        }
+        gap = max(totals["ref"] - totals["baseline"], 1e-6)
+        return {
+            "closed": (totals["model"] - totals["baseline"]) / gap,
+            "ref_total": totals["ref"],
+            "baseline_total": totals["baseline"],
+            "model_total": totals["model"],
+            "ok": ref.ok and base.ok and model.ok,
+        }
+
+    def converged_score_for(
+        self, task_id: str, seed: int, final_table: str | dict[str, Any]
+    ) -> dict[str, Any]:
+        """Offline ``converged_score`` for a logged fix episode.
+
+        Rebuilds the broken start from (task, seed), so it needs no live
+        episode and can run on CPU after the GPU is released.
+
+        Args:
+            task_id: The episode's task.
+            seed: The episode's seed.
+            final_table: The episode's final design, as ``final_table()``
+                returned it (a dict or its JSON text).
+
+        Returns:
+            The same dictionary as ``converged_score``.
+        """
+        row = self.tasks[task_id]
+        efl = objective_efl(row.design)
+        limits = limits_from(row.design, self.scfg)
+        ref = self._measure(row.design, efl, limits)
+        ref_total = score(ref, ref, efl, self.scfg)["total"]
+        broken, _, _, _ = self._fix_start(row, seed, efl, limits, ref, ref_total)
+        text = final_table if isinstance(final_table, str) else json.dumps(final_table)
+        final = parse_table(text, row.design.spec, row.design.object_medium)
+        return self._converged(row, efl, limits, broken, final)
+
     def converged_score(self) -> dict[str, Any]:
         """Evaluation only: the fix result with both sides fully polished.
 
@@ -486,29 +574,7 @@ class Env:
         ep = self._ep
         if ep is None or ep.mode != "fix" or ep.start is None or ep.n_opt == 0:
             raise RuntimeError("converged_score needs a fix episode after a round")
-        long = replace(
-            self.scfg,
-            opt_iters=self.cfg.converged_iters,
-            opt_evals=None,
-            opt_timeout_s=self.cfg.converged_timeout_s,
-        )
-        efl, lim = ep.target_efl, ep.limits
-        ref = self._measure(ep.row.design, efl, lim, long)
-        base = self._measure(ep.start, efl, lim, long)
-        model = self._measure(ep.base, efl, lim, long)
-        ok = ref.ok and base.ok and model.ok
-        totals = {
-            name: score(m, ref, efl, long)["total"]
-            for name, m in (("ref", ref), ("baseline", base), ("model", model))
-        }
-        gap = max(totals["ref"] - totals["baseline"], 1e-6)
-        return {
-            "closed": (totals["model"] - totals["baseline"]) / gap,
-            "ref_total": totals["ref"],
-            "baseline_total": totals["baseline"],
-            "model_total": totals["model"],
-            "ok": ok,
-        }
+        return self._converged(ep.row, ep.target_efl, ep.limits, ep.start, ep.base)
 
     def render(self, path: str | Path) -> None:
         """Save the current design beside the reference lens as a PNG.

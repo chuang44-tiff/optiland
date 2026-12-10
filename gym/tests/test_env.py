@@ -55,7 +55,8 @@ def test_design_episode(tmp_path):
     assert r3["done"]
     assert env.final_reward() == pytest.approx(
         r2["score_breakdown"]["total"]
-        + 0.1 * max(0.0, r2["score_breakdown"]["total"] - r1["score_breakdown"]["total"])
+        + 0.1
+        * max(0.0, r2["score_breakdown"]["total"] - r1["score_breakdown"]["total"])
         - 0.02 * 2
     )
     env.render(tmp_path / "final.png")
@@ -164,3 +165,19 @@ def test_converged_score_needs_a_fix_round(tmp_path):
     env.reset("TEST-doublet", mode="fix", seed=0)
     with pytest.raises(RuntimeError):
         env.converged_score()
+
+
+def test_offline_converged_score_matches_the_live_one(tmp_path):
+    """Scoring a logged episode (task, seed, final table) offline gives the
+    same numbers as scoring it live."""
+    env = make_env(tmp_path, max_edit_rounds=3, converged_iters=6)
+    env.reset("TEST-doublet", mode="fix", seed=1)
+    env.step("SET R2 -60")
+    live = env.converged_score()
+    table = env.final_table()
+    fresh = make_env(tmp_path, max_edit_rounds=3, converged_iters=6)
+    offline = fresh.converged_score_for("TEST-doublet", 1, json.dumps(table))
+    assert offline["ok"]
+    for key in ("ref_total", "baseline_total"):
+        assert offline[key] == pytest.approx(live[key])
+    assert offline["model_total"] == pytest.approx(live["model_total"], abs=1e-3)
