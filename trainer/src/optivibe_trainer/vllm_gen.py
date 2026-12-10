@@ -19,11 +19,13 @@ import time
 import torch
 
 
-def lora_merged_weights(model):
+def lora_merged_weights(model, compute_device=None):
     """Yield (checkpoint_name, tensor) for every non-LoRA parameter, with each LoRA delta added to its base weight.
 
     model: a peft PeftModel (or a plain model, whose parameters are yielded unchanged). Names are those of the
     underlying transformers model, i.e. what vLLM's load_weights expects.
+    compute_device: where to form W + delta (e.g. "cuda:0" while the model sits on CPU). bf16 matmuls on CPU made
+    the first GPU check's push take minutes; on the GPU it is one small matmul per module.
     """
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
     lora_mods = {}
@@ -38,13 +40,18 @@ def lora_merged_weights(model):
         t = p.detach()
         mod = lora_mods.get(mod_name)
         if mod is not None and leaf == "weight" and not getattr(mod, "merged", False):
+            dev = compute_device or t.device
             delta = None
             for a in mod.active_adapters:
                 if a in mod.lora_A:
-                    d = mod.get_delta_weight(a)
+                    A = mod.lora_A[a].weight.detach().to(dev, torch.float32)
+                    B = mod.lora_B[a].weight.detach().to(dev, torch.float32)
+                    d = (B @ A) * mod.scaling[a]
+                    if getattr(mod, "fan_in_fan_out", False):
+                        d = d.T
                     delta = d if delta is None else delta + d
             if delta is not None:
-                t = (t.float() + delta.to(t.device).float()).to(t.dtype)
+                t = (t.to(dev, torch.float32) + delta).to(t.dtype)
         yield clean, t
 
 
@@ -83,7 +90,7 @@ class VLLMSwapGenerator:
         torch.cuda.empty_cache()
         self.llm.wake_up(tags=["weights"])
         with torch.no_grad():
-            self._runner_model().load_weights(lora_merged_weights(self.train_model))
+            self._runner_model().load_weights(lora_merged_weights(self.train_model, compute_device="cuda:0"))
         self.llm.wake_up(tags=["kv_cache"])
         self.llm.reset_prefix_cache()
         self.awake = True

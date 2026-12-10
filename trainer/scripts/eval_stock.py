@@ -111,6 +111,10 @@ def main():
     with open(os.path.join(args.out, "summary.json"), "w") as fh:
         json.dump(summary, fh, indent=1)
     print(json.dumps(summary["overall"], indent=1), flush=True)
+    # skip interpreter teardown: vLLM's sleep-mode allocator raises a CUDA error there (2026-12-10 GPU check)
+    import sys
+    sys.stdout.flush(); sys.stderr.flush()
+    os._exit(0)
 
 
 def is_malformed(b):

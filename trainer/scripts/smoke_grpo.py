@@ -124,6 +124,10 @@ def main():
     try:
         run(args, job)
         job.set(state="done", phase="idle")
+        # skip interpreter teardown: vLLM's sleep-mode allocator raises a CUDA error there (2026-12-10 GPU check)
+        import sys
+        sys.stdout.flush(); sys.stderr.flush()
+        os._exit(0)
     except BaseException as exc:
         job.set(state="failed", note=f"{type(exc).__name__}: {exc}"[:200])
         raise
