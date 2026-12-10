@@ -4,6 +4,7 @@ Source values: "owner, direct" = said to a session by the owner. "owner, relayed
 
 | Date | Topic | Decision | Source |
 |---|---|---|---|
+| 2026-12-10 | Default optimizer variables | The optimizer varies every radius, every air gap and every glass thickness; glass types (nd/vd) stay frozen, so glass choice is only the student's. Radius and gap edits matter as basin-choosing moves; a basin test on the camera set is measuring the size threshold | owner, direct |
 | 2026-12-10 | Key point: what is rewarded | Optical-engineer RL: the reward is for the engineer's decisions (glass, add/remove element, stop, which radius or space to change), not the optimizer's work. The student uses the optimizer too, like a real engineer; the same optimizer polishes every setup. Ultimate goal: reproduce the patent lens | owner, direct |
 | 2026-12-10 | Focus subset | Microscope objectives are the headline subset (paper focus); the 9B model trains on that one subset. A bigger microscope crawl runs first; the other classes keep being added to the dataset as they come | owner, direct |
 | 2026-12-10 | Patent pipeline | The gym session owns the patent pipeline (crawl, agy two-reader transcription, conversion, stabilise) at ~/optivibe-pipeline/; eyepieces parked (no field printed, failed checks, curved image surfaces) | owner, direct |
