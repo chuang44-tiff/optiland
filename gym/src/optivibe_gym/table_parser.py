@@ -12,9 +12,13 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from optivibe_gym.design import Design, Glass, Surface, SystemSpec
+from optivibe_gym.glassmap import glass_allowed, is_task_glass
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 MAX_SURFACES = 64
 N_RANGE = (1.3, 2.3)
@@ -87,7 +91,10 @@ def _number(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, int | float):
-        return float(value)
+        try:
+            return float(value)
+        except OverflowError:  # a JSON integer too large for a float
+            return None
     if isinstance(value, str):
         text = value.strip().lower()
         if text in {"inf", "infinity", "+inf"}:
@@ -101,7 +108,13 @@ def _number(value: Any) -> float | None:
     return None
 
 
-def _surface(i: int, raw: Any, issues: list[ParseIssue]) -> Surface | None:
+def _surface(
+    i: int,
+    raw: Any,
+    issues: list[ParseIssue],
+    check_glass_map: bool = True,
+    allowed: tuple[tuple[float, float], ...] = (),
+) -> Surface | None:
     """Validate and convert one surface row; record issues instead of raising."""
     if not isinstance(raw, dict):
         issues.append(ParseIssue("surface_not_object", {"surface": i}))
@@ -120,11 +133,17 @@ def _surface(i: int, raw: Any, issues: list[ParseIssue]) -> Surface | None:
     material = str(raw.get("material", "")).strip().lower()
     if "nd" in raw or "vd" in raw:
         n, v = _number(raw.get("nd")), _number(raw.get("vd"))
-        if n is None or not N_RANGE[0] <= n <= N_RANGE[1]:
+        own = n is not None and v is not None and is_task_glass(n, v, allowed)
+        n_ok = own or (n is not None and N_RANGE[0] <= n <= N_RANGE[1])
+        v_ok = own or (v is not None and V_RANGE[0] <= v <= V_RANGE[1])
+        if not n_ok:
             issues.append(ParseIssue("bad_index", {"surface": i}))
             ok = False
-        if v is None or not V_RANGE[0] <= v <= V_RANGE[1]:
+        if not v_ok:
             issues.append(ParseIssue("bad_abbe", {"surface": i}))
+            ok = False
+        if check_glass_map and n_ok and v_ok and not glass_allowed(n, v, allowed):  # type: ignore[arg-type]
+            issues.append(ParseIssue("off_glass_map"))
             ok = False
         if ok:
             glass = Glass(n=n, v=v, line="d")  # type: ignore[arg-type]
@@ -176,6 +195,8 @@ def parse_table(
     text: str,
     spec: SystemSpec,
     object_medium: list[tuple[Glass | None, float]] | None = None,
+    check_glass_map: bool = True,
+    allowed_glasses: Iterable[tuple[float, float]] = (),
 ) -> Design:
     """Turn the model's text into a Design under the task's spec.
 
@@ -185,6 +206,11 @@ def parse_table(
         spec: The task's system specification.
         object_medium: The task's fixed object-space media (cover glass,
             immersion), which the model does not write.
+        check_glass_map: Refuse glasses off the glass map. Pass False only for a
+            table the gym itself wrote from a dataset design, which may hold
+            real glasses the map leaves out.
+        allowed_glasses: ``(nd, vd)`` of the task's own glasses, accepted even
+            when off the glass map.
 
     Returns:
         The parsed design.
@@ -198,8 +224,12 @@ def parse_table(
         raise TableError([ParseIssue("no_surfaces")])
     if len(rows) > MAX_SURFACES:
         raise TableError([ParseIssue("too_many_surfaces", {"max": MAX_SURFACES})])
+    allowed = tuple(allowed_glasses)
     issues: list[ParseIssue] = []
-    surfaces = [_surface(i + 1, raw, issues) for i, raw in enumerate(rows)]
+    surfaces = [
+        _surface(i + 1, raw, issues, check_glass_map, allowed)
+        for i, raw in enumerate(rows)
+    ]
     stops = [
         i
         for i, raw in enumerate(rows)

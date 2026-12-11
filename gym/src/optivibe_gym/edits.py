@@ -28,9 +28,12 @@ import re
 from typing import TYPE_CHECKING
 
 from optivibe_gym.design import Glass, Surface
+from optivibe_gym.glassmap import glass_allowed, is_task_glass
 from optivibe_gym.table_parser import N_RANGE, V_RANGE, ParseIssue, TableError
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from optivibe_gym.design import Design
 
 STRUCTURAL_COST = 2
@@ -104,20 +107,31 @@ def _surface(design: Design, i: int) -> int:
     return i - 1
 
 
-def _glass(n: float, v: float) -> Glass:
-    """A d-line glass, checked against the allowed ranges."""
+def _glass(n: float, v: float, allowed: Iterable[tuple[float, float]] = ()) -> Glass:
+    """A d-line glass: a task glass, or inside the ranges and on the glass map."""
+    if is_task_glass(n, v, allowed):
+        return Glass(n=n, v=v, line="d")
     if not (N_RANGE[0] <= n <= N_RANGE[1] and V_RANGE[0] <= v <= V_RANGE[1]):
         raise TableError([ParseIssue("bad_glass")])
+    if not glass_allowed(n, v, allowed):
+        raise TableError([ParseIssue("off_glass_map")])
     return Glass(n=n, v=v, line="d")
 
 
-def apply_edits(design: Design, text: str, max_cost: int) -> tuple[Design, list[str]]:
+def apply_edits(
+    design: Design,
+    text: str,
+    max_cost: int,
+    allowed_glasses: Iterable[tuple[float, float]] = (),
+) -> tuple[Design, list[str]]:
     """Apply the model's edit list to a design.
 
     Args:
         design: The design being revised; it is not modified.
         text: The model's turn.
         max_cost: Most edit cost allowed this round (structural ops cost 2).
+        allowed_glasses: ``(nd, vd)`` of the task's own glasses, accepted even
+            when off the glass map.
 
     Returns:
         The edited design and the op names applied, for logging.
@@ -126,6 +140,7 @@ def apply_edits(design: Design, text: str, max_cost: int) -> tuple[Design, list[
         TableError: If the list is unreadable, over budget, or an op does
             not fit the design. Nothing is applied in that case.
     """
+    allowed = tuple(allowed_glasses)
     ops = parse_edits(text)
     cost = sum(c for _, _, c in ops)
     if cost > max_cost:
@@ -147,7 +162,7 @@ def apply_edits(design: Design, text: str, max_cost: int) -> tuple[Design, list[
             k = _surface(new, int(args[0]))
             if s[k].glass is None:
                 raise TableError([ParseIssue("not_glass", {"surface": k + 1})])
-            s[k].glass = _glass(_f(args[1]), _f(args[2]))
+            s[k].glass = _glass(_f(args[1]), _f(args[2]), allowed)
         elif name == "insert":
             k = _surface(new, int(args[0]))
             if s[k].glass is not None:
@@ -158,7 +173,7 @@ def apply_edits(design: Design, text: str, max_cost: int) -> tuple[Design, list[
             gap = max((s[k].thickness - t) / 2.0, 0.0)
             s[k].thickness = gap
             s[k + 1 : k + 1] = [
-                Surface(radius=r1, thickness=t, glass=_glass(n, v)),
+                Surface(radius=r1, thickness=t, glass=_glass(n, v, allowed)),
                 Surface(radius=r2, thickness=gap),
             ]
         elif name == "remove":

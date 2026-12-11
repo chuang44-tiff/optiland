@@ -147,6 +147,19 @@ def load_phrases(path: str | Path | None = None) -> dict[str, str]:
     return phrases
 
 
+def _task_glasses(row: PatentRow) -> tuple[tuple[float, float], ...]:
+    """The (nd, vd) of every lens glass in the task's reference row, at the d-line.
+
+    The model may write these even when they are off the glass map, so the
+    patent's own glass stays reachable in its own episode only.
+    """
+    return tuple(
+        (s.glass.n, s.glass.v)
+        for s in as_d_line(row.design).surfaces
+        if s.glass is not None
+    )
+
+
 @dataclass
 class _Episode:
     """State of the running episode."""
@@ -383,10 +396,18 @@ class Env:
             try:
                 if ep.base is None:
                     design = parse_table(
-                        text, ep.row.design.spec, ep.row.design.object_medium
+                        text,
+                        ep.row.design.spec,
+                        ep.row.design.object_medium,
+                        allowed_glasses=_task_glasses(ep.row),
                     )
                 else:
-                    design, _ = apply_edits(ep.base, text, self.cfg.max_edit_cost)
+                    design, _ = apply_edits(
+                        ep.base,
+                        text,
+                        self.cfg.max_edit_cost,
+                        allowed_glasses=_task_glasses(ep.row),
+                    )
                     if design_to_table(design) == design_to_table(ep.base):
                         raise TableError([ParseIssue("no_change")])
             except TableError as err:
@@ -621,7 +642,7 @@ class Env:
         """
         if self._ep is None or self._ep.base is None:
             raise RuntimeError("no design yet")
-        return design_to_table(self._ep.base)
+        return design_to_table(as_d_line(self._ep.base))
 
     def episode_lenses(self) -> dict[str, Any]:
         """The lenses behind the running episode's reward, as JSON tables.
@@ -727,7 +748,14 @@ class Env:
         ref_total = score(ref, ref, efl, self.scfg)["total"]
         broken, _, _, _ = self._fix_start(row, seed, efl, limits, ref, ref_total)
         text = final_table if isinstance(final_table, str) else json.dumps(final_table)
-        final = parse_table(text, row.design.spec, row.design.object_medium)
+        # The logged table is the gym's own output and keeps the patent's glasses.
+        final = parse_table(
+            text,
+            row.design.spec,
+            row.design.object_medium,
+            check_glass_map=False,
+            allowed_glasses=_task_glasses(row),
+        )
         return self._converged(row, efl, limits, broken, final)
 
     def converged_score(self) -> dict[str, Any]:
