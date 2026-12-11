@@ -150,6 +150,8 @@ def main():
     ap.add_argument("--env-item-timeout", type=float, default=300,
                     help="seconds per item in an env worker's share before the worker is killed, respawned and its "
                          "items scored as failed (0 = no deadline)")
+    ap.add_argument("--edge-limits", action="store_true",
+                    help="gym scoring with the edge-thickness limits ON (ScoreConfig.edge_limits=True); default off")
     ap.add_argument("--lr", type=float, default=1e-5)
     ap.add_argument("--rank", type=int, default=16)
     ap.add_argument("--gpu-util", type=float, default=0.80)
@@ -263,7 +265,11 @@ def run(args, job):
         factory = FakeEnv
     else:
         factory = functools.partial(make_gym_env, args.data, smoke=True, max_edit_rounds=args.max_edit_rounds,
-                                    max_edit_cost=3, cache_dir=os.path.join(args.out, "gym-cache"))
+                                    max_edit_cost=3, cache_dir=os.path.join(args.out, "gym-cache"),
+                                    edge_limits=args.edge_limits)
+        from optivibe_trainer.gym_factory import score_config
+        sc = score_config(True, args.edge_limits)
+        print(f"score: edge_limits={sc.edge_limits} track_frac={sc.track_frac}", flush=True)
     pool = EnvPool(factory, n_workers=args.workers, item_timeout_s=args.env_item_timeout or None)
     G, B = args.group, args.tasks * args.group
 
