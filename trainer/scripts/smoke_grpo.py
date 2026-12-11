@@ -123,8 +123,28 @@ def main():
                     help="run the grad-enabled scoring forward inside save_on_cpu(pin_memory=True) (saved activations go to host RAM)")
     ap.add_argument("--reentrant-ckpt", action="store_true",
                     help="gradient checkpointing with use_reentrant=True (its saved inputs go through save_on_cpu's hook)")
+    ap.add_argument("--ckpt-dir", default=None,
+                    help="save a full Trainer checkpoint (adapter, optimizer, scheduler, RNG, trainer_state) here after every step")
+    ap.add_argument("--resume", default=None,
+                    help="checkpoint dir to resume from, or 'last' = newest checkpoint-* in --ckpt-dir")
     ap.add_argument("--job-file", default=os.path.expanduser("~/.gpu-console/jobs/llmtrainer-grpo-smoke.json"))
     args = ap.parse_args()
+    if args.resume == "last":
+        if not args.ckpt_dir:
+            ap.error("--resume last needs --ckpt-dir")
+        from transformers.trainer_utils import get_last_checkpoint
+        args.resume = get_last_checkpoint(args.ckpt_dir) if os.path.isdir(args.ckpt_dir) else None
+        if args.resume is None:
+            ap.error(f"--resume last: no checkpoint-* in {args.ckpt_dir}")
+    elif args.resume and not os.path.isdir(args.resume):
+        ap.error(f"--resume: {args.resume} is not a directory")
+    if args.resume:
+        # Trainer's save is not atomic (trainer_state.json is written last) and its load skips a missing
+        # optimizer/scheduler or trainer_state with only a warning, i.e. restarts from step 0. Refuse instead.
+        missing = [f for f in ("adapter_model.safetensors", "optimizer.pt", "scheduler.pt", "rng_state.pth",
+                               "trainer_state.json") if not os.path.isfile(os.path.join(args.resume, f))]
+        if missing:
+            ap.error(f"--resume: {args.resume} is incomplete (a save cut short?), missing {', '.join(missing)}")
     if args.memtest and args.dry and args.memtest < 40:
         ap.error("--memtest with --dry needs N >= 40")
     if args.memtest and not args.dry and args.memtest < 8000:
@@ -248,12 +268,16 @@ def run(args, job):
         keys = task_keys(args.data, args.steps, args.tasks, G, args.seed, tuple(args.modes.split(",")))
     if args.reentrant_ckpt:
         model.enable_input_require_grads()  # reentrant checkpointing needs inputs that require grad
-    cfg = GRPOConfig(output_dir=os.path.join(args.out, "trainer"), per_device_train_batch_size=1,
+    save_kw = dict(save_strategy="steps", save_steps=1) if args.ckpt_dir else dict(save_strategy="no")
+    cfg = GRPOConfig(output_dir=args.ckpt_dir or os.path.join(args.out, "trainer"), per_device_train_batch_size=1,
                      gradient_accumulation_steps=B, num_generations=G, max_steps=args.steps,
                      learning_rate=args.lr, lr_scheduler_type="constant", beta=0.0, logging_steps=1,
-                     save_strategy="no", report_to=[], max_completion_length=args.max_total, shuffle_dataset=False,
+                     **save_kw, report_to=[], max_completion_length=args.max_total, shuffle_dataset=False,
                      bf16=not args.dry, use_cpu=args.dry, gradient_checkpointing=True,
                      gradient_checkpointing_kwargs={"use_reentrant": args.reentrant_ckpt}, seed=args.seed)
+    def dir_mb(path):
+        return sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(path) for f in fs) / 2**20
+
     class UnpaddedGRPOTrainer(GRPOTrainer):
         """Score each row with its padding cut off and no attention mask.
 
@@ -264,6 +288,14 @@ def run(args, job):
         and lets SDPA use its flash or memory-efficient kernel. Measured against TRL on a tiny CPU model
         (2026-12-11): 1.9e-6 max |dlogp|, 9.5e-7 max |dentropy|; bf16/GPU kernels may differ by rounding.
         Text-only; no sampling mask, aux loss or extra kwargs (re-entering TRL's padded path is the known OOM)."""
+
+        def _save_checkpoint(self, model, trial):
+            """Stock save (adapter, optimizer, scheduler, RNG, trainer_state), timed: one line per save for run.log."""
+            t = time.time()
+            super()._save_checkpoint(model, trial)
+            path = os.path.join(self.args.output_dir, f"checkpoint-{self.state.global_step}")
+            print(f"ckpt step {self.state.global_step} -> {path} ({dir_mb(path):.0f} MB, {time.time()-t:.1f} s)",
+                  flush=True)
 
         def _get_per_token_logps_and_entropies(self, model, input_ids, attention_mask, logits_to_keep,
                                                batch_size=None, compute_entropy=False, compute_aux_loss=False,
@@ -366,7 +398,7 @@ def run(args, job):
         check("before")
     job.set(state="running", phase="generate")
     try:
-        trainer.train()
+        trainer.train(resume_from_checkpoint=args.resume)
     finally:
         pool.shutdown()
     job.set(state="saving", phase="idle")
