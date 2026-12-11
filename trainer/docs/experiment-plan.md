@@ -33,7 +33,8 @@ All numbers below are on **held-out patent families** unless marked otherwise.
       linear layers; pilot 16 vs 32-64); record it in the run dir. Training is LoRA, not full fine-tuning (memory on
       one 96 GB card shared with vLLM). LoRA vs full fine-tuning on hard cemented-fault starts is a later ablation (cluster).
 - [ ] Difficulty-weighted sampler; family-level train/test split frozen before training.
-- [ ] Save a checkpoint every N steps.
+- [x] Save a checkpoint every step (`--ckpt-dir`, `--resume last`; fork c8fb1b84, 5e36a007).
+- [ ] Step size: more tasks per step before more rounds per task; see `rl-step-size-and-scaling.md`.
 - [ ] Log the collapse monitors: reward std per group, entropy, gradient-norm spikes, template drift.
 - [ ] Track per-family scores, not only the mean.
 - [ ] 3 seeds.
