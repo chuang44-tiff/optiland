@@ -87,3 +87,27 @@ optiland itself.
 - One mutation per F1-F5, F7 and T1, each red on its intended test, each restored from a byte
   snapshot (`cmp` or sha256). Report a table.
 - Nothing committed. Report the files changed.
+
+## Round 3 (Codex round-2 audit, /tmp/claude-1000/s/431763371640/scratchpad/audit-build2/codex-out.md)
+
+Round 2 is green (127 passed, 1 skipped). Three small fixes, then stop:
+
+- **R1 (HIGH).** `_Timeout` subclasses `Exception` (`scoring.py:182`), so optiland's least-squares
+  (`optiland/optimization/optimizer/scipy/least_squares.py:69-72`, `except Exception`) and
+  `to_optiland._chief_rays_trace` (`except Exception: return False`) swallow the one-shot alarm and
+  the polish runs past `opt_timeout_s`. Make `_Timeout` subclass `BaseException`. Check every
+  `except` in gym/src that must still catch it names `_Timeout` explicitly. Test: an alarm firing
+  inside a callee that does `except Exception` still ends `measure()` as `issue="timeout"` within
+  the budget. Mutate it back to `Exception` to see the test go red. Do not edit optiland.
+- **R2 (MED).** `env.py` puts `"ref_wfe_waves": ref.wfe_total` into `info`. That value is `inf` for a
+  failed reference, and the trainer's json.dumps writes bare `Infinity`. Write `None` when the
+  value is not finite. Apply the same rule to any other float the env puts in `info`, and to the
+  breakdown filter at `scoring.py:~1159`: drop the key when the value is not finite, not only when it is nan.
+- **R3 (LOW).** In `env._measure`, a disk-cache hit holding `issue == "timeout"` is ignored and
+  re-measured, so it is never trusted.
+
+Residuals, accepted and not fixed: a failed reference burns all fix_tries and makes edit rewards 0
+(rare, since stabilised rows polish). F4's probe-based retry gate applies only with
+edge_limits=True, which is off for run 4; it is revisited for run 5.
+Done means: the full gym suite is green under `.venv/bin/python`, ruff is clean, there is one mutation
+per R1-R3 (restored by byte snapshot), and nothing is committed. Deadline: 16:00.
