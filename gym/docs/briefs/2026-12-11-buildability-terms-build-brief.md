@@ -47,6 +47,10 @@ Both ship with weight 0 (off). Weights are set by the owner after the measuremen
    - Score breakdown: log `min_edge_glass` and `min_edge_air` (mm, polished design) every turn. No reward penalty
      this round; the owner decides after seeing the logs how often the polished lens still violates them. Say in
      the report whether the soft operands leave residual violations.
+   - **All four must hold and be tested** (owner, 2026-12-11): glass center >= 0 (today's variable bound, >=
+     glass_t_min), glass edge >= 0 (new), air center >= 0 (today's variable bound), and air edge >= 0 (new). Also log
+     `min_center_glass` and `min_center_air`, and add a test per constraint: break the bound or the operand, and the
+     test goes red.
    - Tests: a design with two surfaces crossing at the rim gets min_edge < 0 logged, and the polish with the new
      operands moves it toward >= 0. Mutation-proof the operand (drop it, and the test goes red).
 0c. **Log the track ratio every turn** (owner, via llmtrainer). In each turn's score breakdown (the `terms`/detail
