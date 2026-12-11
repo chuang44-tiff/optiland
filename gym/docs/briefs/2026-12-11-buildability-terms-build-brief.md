@@ -1,0 +1,80 @@
+# Build brief: buildability terms (AOI load + tolerance sensitivity), measured before weighted, 2026-12-11
+
+Owner, direct, 2026-12-11: students optimize to unbuildable lenses. Today's reward catches only form (agreement with
+the patent) plus the limits. Add two terms, both scored RELATIVE TO THE PATENT (as performance is), so no per-class
+tolerance spec is needed:
+1. **AOI load** (owner: "we have the real-ray tracing for model context, just reward low AOI").
+2. **Sensitivity**: a deterministic one-at-a-time nudge with a back-focus compensator. Owner agreed; it is NOT a Monte
+   Carlo yield (MC yield is kept out of the reward because of noise and CPU; it may become an eval-only metric later).
+
+Both ship with weight 0 (off). Weights are set by the owner after the measurement in item 4.
+
+## Grounding (read first)
+- `gym/src/optivibe_gym/raydata.py`: real-ray surface rows (y_mar, aoi_mar, y_chf, aoi_chf), used for the model's
+  context block. Reuse it; don't write a second tracer.
+- `gym/src/optivibe_gym/scoring.py`: `ScoreConfig`, `score()`, the performance term's log mapping (1 at the patent,
+  0 at 100x worse, cap 1.2), `SCORE_ONLY_FIELDS` and `measure_key` (the cache split: score-only fields don't re-polish).
+  `_wfe` is the wavefront measure.
+- `gym/src/optivibe_gym/env.py`: `final_reward`, `_measure` cache, `episode_lenses()`. Terms are scored on the
+  POLISHED lens (owner ruling).
+- `gym/src/optivibe_gym/stabilise.py`: `refocus()` (last air space to best focus), `scale_design()`.
+- `training/DECISIONS.md`: add one row for this decision when done.
+
+## Items
+1. **AOI load metric.** Per surface s, the rim angle a_s = |aoi_mar| + |aoi_chf| in degrees, from the real-ray block
+   (marginal ray on axis, chief ray at full field). This is a first-order stand-in for the upper rim ray at full
+   field. The metric is RMS over the refracting surfaces of a_s; also report max a_s. The term compares the model's
+   RMS with the patent's, mapped like performance but with a narrower span: 1.0 when equal, 0 at 2x the patent's
+   RMS, linear in log2 between, capped at 1.2 (better than the patent). Expose the span as a ScoreConfig field. Any
+   ray failure scores 0 for this term (never crash the episode).
+2. **Sensitivity metric.** A generic tolerance set, scaled per lens:
+   - radius: ΔR such that the sag change at the surface's clear semi-diameter is 1 µm × (track/100 mm);
+   - thickness and air gap: ±0.02 mm × (track/100 mm);
+   - index: ±0.0005 per glass.
+   Use the semi-diameter from the real marginal or chief ray height if the surface has none. Nudge each parameter
+   + and −, then refocus with the last air space as the only compensator (reuse `refocus`, or a cheaper
+   one-dimensional solve if that is too slow, and say which). Take ΔWFE (RMS over the existing field and wavelength
+   set, `_wfe`) as the mean of the + and − changes, and the sensitivity as the RSS over all parameters. The term
+   compares the model's RSS with the patent's under the identical set: 1.0 when equal, 0 at 4x the patent's RSS,
+   capped at 1.2 (span exposed in ScoreConfig). Symmetric errors only. No tilt or decenter this round; note them as
+   the next step.
+3. **Wiring.**
+   - Add `w_aoi` and `w_sensitivity` to ScoreConfig, both defaulting to 0.0. Add both to SCORE_ONLY_FIELDS only if
+     changing them does not change what `_measure` computes. Otherwise compute both terms inside the cached
+     measurement, so a weight change never re-polishes. Decide which, and say why.
+   - When a weight is 0, the term's computation must not run (zero CPU cost when off).
+   - Emit `terms["aoi"]` and `terms["sensitivity"]`, plus raw values (`aoi_rms_deg`, `aoi_max_deg`,
+     `sens_rss_waves`), in the score detail.
+   - Don't change the existing weights (0.35/0.15/0.50) or any existing term.
+4. **Measurement script** `gym/scripts/measure_build_terms.py`. It is the deliverable that decides the weights.
+   - Over every row in a dataset dir (default `~/optivibe-training/data/patent_gym_camera_mtf`, 42 rows), report per
+     lens the CPU seconds per term and the raw metric for:
+     (a) the patent lens (the reference, term 1.0 by definition);
+     (b) each fix-mode breakage start the env would draw (seed 0..2);
+     (c) the polished no-edit baseline of each start.
+   - Report whether the patent ranks better than the polished baseline, on each term, and the fraction of starts
+     where it does. A term that can't separate them is useless.
+   - Also report the Spearman correlation between the two terms over all lenses (if they are redundant, the owner
+     may keep only AOI).
+   - Write CSV plus a markdown summary to `trainer/docs/`? NO. Write to `gym/docs/results/` (create it).
+
+## Tests (each must be proven load-bearing: break the code, watch it go red)
+- AOI load: a lens's own term is 1.0. A design with one surface's curvature doubled (higher AOI) scores < 1. A
+  forced ray failure gives 0 without raising.
+- Sensitivity: the patent's own term is 1.0. A design whose correction is moved onto one steep surface scores below
+  the original. Build it from the TRIPLET fixture in `gym/tests/test_stabilise.py`; never copy patent rows into the
+  repo.
+- Weight 0: neither computation runs (patch the metric function to raise; the score must still succeed).
+- Cache: changing `w_aoi` or `w_sensitivity` does not re-polish (mirror the existing cache-split test in
+  `test_env.py`).
+
+## Out of scope
+optiland/ (public API frozen), trainer/ (another session), existing weights and tolerances, Monte Carlo yield.
+
+## Done means
+- Full gym suite green, with the exit code checked, and ruff clean.
+- The measurement script run on the 42-row dir, with its summary table pasted in the report: per-term CPU, patent
+  vs baseline separation, and the correlation.
+- Consult the advisor before choosing an approach and before reporting done. When the advisor says skip a read,
+  read the source anyway.
+- Don't commit; the orchestrator commits.
