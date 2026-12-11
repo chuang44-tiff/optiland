@@ -27,6 +27,17 @@ Both ship with weight 0 (off). Weights are set by the owner after the measuremen
    `_measure` cache key, so polished lenses re-polish once; that is intended. Update the Limits row in
    `training/DECISIONS.md`, and anything model-facing that states the limit (the optimizer_settings block reads
    `limits.track_max`, so it follows automatically; confirm that). Do this item first and run the measurement (item 4) with it.
+0b. **"No cap" must work** (owner is weighing a run with no track cap; NOT decided, so the default stays 1.10).
+   Today `track_frac=None` raises (`None * track` in `limits_for`), and `inf` would add an operand with infinite
+   max_val and zero weight. Make `track_frac=None` mean no track operand and `track_max=None`. The
+   optimizer_settings block must then not state a track limit: check how its slot renders None, and say so in the
+   report; agy owns that phrase text, so don't rewrite it, just report if it needs a new phrase. Test: with
+   None, polishing runs, no track operand is added, and the block has no track number.
+0c. **Log the track ratio every turn** (owner, via llmtrainer). In each turn's score breakdown (the `terms`/detail
+   dict that `score()` and the env's per-turn info return), add `track_ratio` = polished design's total track /
+   reference lens's total track. In fix mode, also add `baseline_track_ratio` for the polished unedited start,
+   when the env has it (`episode_lenses()` and the baseline chain). Use `_track` for both, so the ratio uses the same
+   definition as the cap. Test both keys are present and equal 1.0 for the reference lens itself.
 1. **AOI load metric.** Per surface s, the rim angle a_s = |aoi_mar| + |aoi_chf| in degrees, from the real-ray block
    (marginal ray on axis, chief ray at full field). This is a first-order stand-in for the upper rim ray at full
    field. The metric is RMS over the refracting surfaces of a_s; also report max a_s. The term compares the model's
