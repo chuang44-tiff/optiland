@@ -13,6 +13,7 @@ Column codes are data headers; the words that explain them live in
 
 from __future__ import annotations
 
+import logging
 import math
 import warnings
 from typing import TYPE_CHECKING, Any
@@ -21,6 +22,8 @@ from optivibe_gym.to_optiland import scalar, to_optic
 
 if TYPE_CHECKING:
     from optivibe_gym.design import Design
+
+log = logging.getLogger(__name__)
 
 COLUMNS = ("surf", "y_mar", "aoi_mar", "y_chf", "aoi_chf")
 
@@ -60,6 +63,33 @@ def _ray(
     return _flat(s.y), _flat(s.M), _flat(s.N)
 
 
+def rim_heights(optic: Any) -> list[float]:
+    """Largest ray height |y| on every surface of an optic, from real rays.
+
+    Three meridional rays are traced: the on-axis marginal ray and the upper
+    and lower rim rays at full field. The heights are the clear semi-apertures
+    of the beam (no vignetting is applied).
+
+    Args:
+        optic: An optiland optic built by ``to_optic``.
+
+    Returns:
+        One height per optic surface, object surface first.
+    """
+    heights: list[float] | None = None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for hy, py in ((0.0, 1.0), (1.0, 1.0), (1.0, -1.0)):
+            y, _, _ = _ray(optic, hy, py)
+            mags = [abs(v) if math.isfinite(v) else math.inf for v in y]
+            heights = (
+                mags
+                if heights is None
+                else [max(a, b) for a, b in zip(heights, mags, strict=True)]
+            )
+    return heights or []
+
+
 def surface_rows(design: Design) -> list[dict[str, float]]:
     """Marginal and chief ray height and angle of incidence, per lens surface.
 
@@ -88,6 +118,58 @@ def surface_rows(design: Design) -> list[dict[str, float]]:
             }
         )
     return rows
+
+
+def _refracting(design: Design) -> list[bool]:
+    """Per lens surface, whether the medium changes across it.
+
+    A surface with the same medium on both sides (air to air, such as a
+    separate stop plane) does not refract, so it carries no angle-of-incidence
+    load.
+    """
+    before = design.object_medium[-1][0] if design.object_medium else None
+    out = []
+    for s in design.surfaces:
+        same = (before is None and s.glass is None) or (
+            before is not None
+            and s.glass is not None
+            and (before.n, before.v) == (s.glass.n, s.glass.v)
+        )
+        out.append(not same)
+        before = s.glass
+    return out
+
+
+def aoi_load(design: Design) -> dict[str, float]:
+    """How hard the lens works its rays: rim angles of incidence.
+
+    Per surface the rim angle is ``|aoi_mar| + |aoi_chf|`` (degrees), the
+    on-axis marginal ray plus the full-field chief ray from ``surface_rows``,
+    a first-order stand-in for the upper rim ray at full field. Only refracting
+    surfaces count (not an air-to-air stop plane).
+
+    Args:
+        design: The design (normally the polished one).
+
+    Returns:
+        ``aoi_rms_deg`` (RMS of the rim angle over the lens surfaces) and
+        ``aoi_max_deg``; both nan when a ray fails to trace.
+    """
+    bad = {"aoi_rms_deg": math.nan, "aoi_max_deg": math.nan}
+    try:
+        rows = surface_rows(design)
+    except Exception:  # noqa: BLE001 - an untraceable lens has no AOI load
+        log.debug("aoi trace failed", exc_info=True)
+        return bad
+    angles = [
+        abs(r["aoi_mar"]) + abs(r["aoi_chf"])
+        for r, refracts in zip(rows, _refracting(design), strict=True)
+        if refracts
+    ]
+    if not angles or not all(math.isfinite(a) for a in angles):
+        return bad
+    rms = math.sqrt(sum(a * a for a in angles) / len(angles))
+    return {"aoi_rms_deg": rms, "aoi_max_deg": max(angles)}
 
 
 def _fmt(value: float) -> str:

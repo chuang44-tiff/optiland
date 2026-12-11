@@ -49,7 +49,7 @@ class ScoreConfig:
         bfd_frac: Image clearance kept during optimization, as a fraction of
             the reference lens's own back focal distance.
         track_frac: Total track allowed during optimization, as a multiple of
-            the reference lens's own track.
+            the reference lens's own track; None means no track limit.
         glass_t_floor: Thinnest glass the optimizer may make, in lens units;
             lowered to half the reference's thinnest glass for lenses printed
             at a small scale, and never above a glass's starting value.
@@ -59,6 +59,18 @@ class ScoreConfig:
             (``agreement_score``).
         w_principles: Weight of the design-principle checks.
         w_performance: Weight of the wavefront performance term.
+        w_aoi: Weight of the AOI-load term (rim angles of incidence relative
+            to the patent); 0 switches the term and its computation off.
+        w_sensitivity: Weight of the tolerance-sensitivity term; 0 switches
+            the term and its computation off.
+        aoi_span: AOI RMS, as a multiple of the patent's, at which the AOI
+            term reaches 0 (1 at equal, linear in log).
+        sens_span: Sensitivity RSS, as a multiple of the patent's, at which
+            the sensitivity term reaches 0.
+        edge_limits: Hold the rim thickness of every glass and internal air
+            gap at >= 0 during optimization; off by
+            default for run 4 (the measurement logs it either
+            way). Part of the polish, so it is in the cache key.
     """
 
     opt_iters: int = 20
@@ -69,12 +81,17 @@ class ScoreConfig:
     efl_weight: float = 10.0
     efl_tol: float = 0.02
     bfd_frac: float = 0.95
-    track_frac: float = 1.05
+    track_frac: float | None = 1.10
     glass_t_floor: float = 0.3
     vary_glass_thickness: bool = True
     w_agreement: float = 0.35
     w_principles: float = 0.15
     w_performance: float = 0.50
+    w_aoi: float = 0.0
+    w_sensitivity: float = 0.0
+    aoi_span: float = 2.0
+    sens_span: float = 4.0
+    edge_limits: bool = False
 
     @classmethod
     def smoke(cls) -> ScoreConfig:
@@ -94,6 +111,12 @@ class Measurement:
         achromat: |sum(phi/V)| / |sum(phi)| over the glass elements.
         petzval: |SIV| Seidel sum.
         seidel_peak: Largest |coefficient| on any surface, SI to SV.
+        min_edge_glass: Thinnest glass at the clear rim (mm), nan if unknown.
+        min_edge_air: Thinnest internal air gap at the clear rim (mm); nan
+            when the lens has no internal air gap or the rim trace failed.
+        min_center_glass: Thinnest glass on axis (mm).
+        min_center_air: Thinnest internal air gap on axis (mm); nan when
+            the lens has none.
         ok: False when tracing failed or timed out.
         issue: Failure code when ``ok`` is False.
         error: Exception class name behind a failure, so a gym or install
@@ -110,10 +133,26 @@ class Measurement:
     ok: bool = True
     issue: str | None = None
     error: str | None = None
+    min_edge_glass: float = math.nan
+    min_edge_air: float = math.nan
+    min_center_glass: float = math.nan
+    min_center_air: float = math.nan
 
 
+# The AOI and sensitivity terms are computed from a polished design inside
+# ``score`` (memoized), so their weights and spans never change what
+# ``measure`` returns and a polished lens survives changing them.
 SCORE_ONLY_FIELDS = frozenset(
-    {"efl_tol", "w_agreement", "w_principles", "w_performance"}
+    {
+        "efl_tol",
+        "w_agreement",
+        "w_principles",
+        "w_performance",
+        "w_aoi",
+        "w_sensitivity",
+        "aoi_span",
+        "sens_span",
+    }
 )
 
 
@@ -140,8 +179,12 @@ def measure_key(cfg: ScoreConfig) -> str:
     )
 
 
-class _Timeout(Exception):
-    """Raised by the alarm when an optimization runs too long."""
+class _Timeout(BaseException):
+    """Raised by the alarm when an optimization runs too long.
+
+    A ``BaseException`` so that a callee's ``except Exception`` (optiland's
+    least-squares, the chief-ray trace) cannot swallow the one-shot alarm.
+    """
 
 
 @contextlib.contextmanager
@@ -220,7 +263,9 @@ def limits_from(reference: Design, cfg: ScoreConfig) -> Limits:
     track = _track(reference)
     return Limits(
         bfd_min=cfg.bfd_frac * bfd if finite else None,
-        track_max=cfg.track_frac * track if track > 0 else None,
+        track_max=(
+            cfg.track_frac * track if cfg.track_frac is not None and track > 0 else None
+        ),
         glass_t_min=t_min,
     )
 
@@ -265,26 +310,140 @@ def _wfe(optic, rings: int) -> list[float]:
     return out
 
 
-def optimize(
+def _edge_pairs(design: Design) -> list[tuple[str, int]]:
+    """The gaps whose rim thickness is held and logged.
+
+    Args:
+        design: The design.
+
+    Returns:
+        ``("glass" | "air", optic surface index)`` for every glass element and
+        every internal air gap: each lens surface but the last (the last one's
+        thickness is the image distance, not a gap between two surfaces).
+    """
+    first, _ = _lens_range(design)
+    return [
+        ("glass" if s.glass is not None else "air", first + j)
+        for j, s in enumerate(design.surfaces[:-1])
+    ]
+
+
+def _set_rim_apertures(optic: Any, design: Design) -> bool:
+    """Set each lens surface's semi-aperture from real rim rays.
+
+    The values are what optiland's ``edge_thickness`` operand reads. They stay
+    as set through a polish: optiland only re-derives them from paraxial rays
+    for chebyshev, zernike and forbes surfaces, which the gym never builds.
+
+    Args:
+        optic: The optic built from ``design``.
+        design: The design.
+
+    Returns:
+        False (and nothing is set) when a rim ray fails to trace.
+    """
+    from optivibe_gym.raydata import rim_heights
+
+    first, last = _lens_range(design)
+    try:
+        heights = rim_heights(optic)
+    except _Timeout:
+        raise
+    except Exception:  # noqa: BLE001 - no rim data means no edge operands
+        log.debug("rim trace failed", exc_info=True)
+        return False
+    span = heights[first : last + 1]
+    if len(span) != last - first + 1 or not all(
+        math.isfinite(h) and h > 0 for h in span
+    ):
+        return False
+    for k, h in zip(range(first, last + 1), span, strict=True):
+        optic.surfaces[k].set_semi_aperture(r_max=h)
+    return True
+
+
+def edge_thicknesses(design: Design) -> dict[str, float]:
+    """Rim and centre thickness of a design's glasses and internal air gaps.
+
+    Rim thickness is optiland's ``edge_thickness`` operand at the clear
+    semi-apertures of the real rim rays (``_set_rim_apertures``).
+
+    Args:
+        design: The design to measure.
+
+    Returns:
+        ``min_edge_glass``, ``min_edge_air``, ``min_center_glass`` and
+        ``min_center_air`` (lens units); nan where the lens has no such gap or
+        the rim rays failed to trace.
+    """
+    from optiland.optimization.operand.lens import LensOperand
+
+    pairs = _edge_pairs(design)
+    first, _ = _lens_range(design)
+    out = {
+        "min_edge_glass": math.nan,
+        "min_edge_air": math.nan,
+        "min_center_glass": math.nan,
+        "min_center_air": math.nan,
+    }
+    centres: dict[str, list[float]] = {"glass": [], "air": []}
+    for kind, k in pairs:
+        centres[kind].append(design.surfaces[k - first].thickness)
+    for kind, values in centres.items():
+        if values:
+            out[f"min_center_{kind}"] = min(values)
+    try:
+        optic = to_optic(design)
+        if not _set_rim_apertures(optic, design):
+            return out
+        edges: dict[str, list[float]] = {"glass": [], "air": []}
+        for kind, k in pairs:
+            edges[kind].append(scalar(LensOperand.edge_thickness(optic, k)))
+    except _Timeout:
+        raise
+    except Exception:  # noqa: BLE001 - a rim that cannot be measured is just unknown
+        log.debug("edge thickness failed", exc_info=True)
+        return out
+    for kind, values in edges.items():
+        # One unknown edge makes the minimum of its kind unknown.
+        if values:
+            out[f"min_edge_{kind}"] = (
+                math.nan if any(math.isnan(v) for v in values) else min(values)
+            )
+    return out
+
+
+def _edge_ops_installable(design: Design) -> bool:
+    """Whether ``_build_problem`` would install edge operands for ``design``.
+
+    Used to decide if a failed polish may be retried without them: only a
+    polish that really carried edge operands can have been hurt by them.
+    Never raises, except the alarm's ``_Timeout``.
+    """
+    try:
+        return bool(_edge_pairs(design)) and _set_rim_apertures(
+            to_optic(design), design
+        )
+    except _Timeout:
+        raise
+    except Exception:  # noqa: BLE001 - no usable rim means no operands
+        return False
+
+
+def _build_problem(
     design: Design,
     target_efl: float,
     cfg: ScoreConfig,
-    limits: Limits | None = None,
-) -> Design:
-    """Run the short, fixed-budget optimization.
+    limits: Limits,
+    edge_ops: bool = True,
+) -> tuple[OptimizationProblem, Any]:
+    """The optimization problem and its optic for one design.
 
-    Args:
-        design: The starting design; it is not modified.
-        target_efl: EFL to hold during optimization.
-        cfg: Scoring configuration.
-        limits: Mechanical limits of the task's lens (image clearance, total
-            track, thinnest glass); None takes them from ``design`` itself.
-
-    Returns:
-        The optimized design (radii and thicknesses updated).
+    Variables: every radius, every air gap (>= 0) and, unless switched off,
+    every glass thickness (>= the thinnest glass). Operands: EFL, image
+    clearance, total track (when limited), rim thickness >= 0 of every glass
+    and internal air gap, and the wavefront at every field and wavelength.
     """
-    if limits is None:
-        limits = limits_from(design, cfg)
     _register_operands()
     optic = to_optic(design)
     first, last = _lens_range(design)
@@ -325,6 +484,15 @@ def optimize(
             weight=cfg.efl_weight * 1000.0 / limits.track_max,
             input_data={"optic": optic, "start": first, "end": end},
         )
+    if edge_ops and _set_rim_apertures(optic, design):
+        edge_weight = cfg.efl_weight * 1000.0 / max(_track(design), 1e-9)
+        for _, k in _edge_pairs(design):
+            problem.add_operand(
+                "edge_thickness",
+                min_val=0.0,
+                weight=edge_weight,
+                input_data={"optic": optic, "surface_number": k},
+            )
     for hy in FIELD_POINTS:
         for wl in optic.wavelengths.get_wavelengths():
             problem.add_operand(
@@ -339,6 +507,36 @@ def optimize(
                     "num_rays": cfg.opt_rings,
                 },
             )
+    return problem, optic
+
+
+def optimize(
+    design: Design,
+    target_efl: float,
+    cfg: ScoreConfig,
+    limits: Limits | None = None,
+    edge_ops: bool | None = None,
+) -> Design:
+    """Run the short, fixed-budget optimization.
+
+    Args:
+        design: The starting design; it is not modified.
+        target_efl: EFL to hold during optimization.
+        cfg: Scoring configuration.
+        limits: Mechanical limits of the task's lens (image clearance, total
+            track, thinnest glass); None takes them from ``design`` itself.
+        edge_ops: Hold the rim thickness of every glass and air gap at >= 0;
+            None takes ``cfg.edge_limits``.
+
+    Returns:
+        The optimized design (radii and thicknesses updated).
+    """
+    if limits is None:
+        limits = limits_from(design, cfg)
+    if edge_ops is None:
+        edge_ops = cfg.edge_limits
+    problem, optic = _build_problem(design, target_efl, cfg, limits, edge_ops)
+    first, _ = _lens_range(design)
     iterations = 0
 
     def stop_after_budget(*_: Any, **__: Any) -> None:
@@ -403,19 +601,38 @@ def measure(
         The measurement; ``ok`` is False if tracing failed or timed out.
     """
     try:
+        # One time budget for the whole measurement, retry included.
         with time_limit(cfg.opt_timeout_s):
-            opt = optimize(design, target_efl, cfg, limits)
-            optic = to_optic(opt)
-            wfe = _wfe(optic, cfg.rings)
+            return _measure_body(design, target_efl, cfg, limits)
     except _Timeout:
         return Measurement(design=design, ok=False, issue="timeout")
-    except Exception as exc:  # noqa: BLE001 - a failed trace is a failed design
-        log.debug("measure failed", exc_info=True)
-        return Measurement(
-            design=design, ok=False, issue="trace_failed", error=type(exc).__name__
-        )
-    if not wfe or not all(math.isfinite(w) for w in wfe):
-        return Measurement(design=opt, ok=False, issue="trace_failed")
+
+
+def _measure_body(
+    design: Design, target_efl: float, cfg: ScoreConfig, limits: Limits | None
+) -> Measurement:
+    """``measure`` without its time limit (the caller holds the alarm)."""
+    # The rim-thickness operands can steer a polish to a state that does not
+    # trace; a lens that traces without them is never failed because of them.
+    # Only a polish that really carried edge operands is retried without them.
+    for edge_ops in (True, False) if cfg.edge_limits else (False,):
+        try:
+            opt = optimize(design, target_efl, cfg, limits, edge_ops)
+            optic = to_optic(opt)
+            wfe = _wfe(optic, cfg.rings)
+        except _Timeout:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a failed trace is a failed design
+            log.debug("measure failed", exc_info=True)
+            if edge_ops and _edge_ops_installable(design):
+                continue
+            return Measurement(
+                design=design, ok=False, issue="trace_failed", error=type(exc).__name__
+            )
+        if wfe and all(math.isfinite(w) for w in wfe):
+            break
+        if not (edge_ops and _edge_ops_installable(design)):
+            return Measurement(design=opt, ok=False, issue="trace_failed")
     from optivibe_gym.to_optiland import objective_efl
 
     powers = element_powers(opt)
@@ -428,6 +645,7 @@ def measure(
     petzval = abs(scalar(seidel[3].sum()))
     return Measurement(
         design=opt,
+        **edge_thicknesses(opt),
         wfe_waves=wfe,
         wfe_total=math.sqrt(sum(w * w for w in wfe) / len(wfe)),
         efl=objective_efl(opt),
@@ -724,8 +942,233 @@ def performance_score(model: Measurement, ref: Measurement) -> float:
     return min(max(1.0 - rel / 2.0, 0.0), 1.2)
 
 
+# ----- buildability terms (AOI load, tolerance sensitivity) -----
+
+RADIUS_SAG_UM = 1.0
+THICKNESS_TOL_MM = 0.02
+INDEX_TOL = 0.0005
+_METRIC_MEMO: dict[tuple[str, str, Any], dict[str, float]] = {}
+_METRIC_MEMO_MAX = 512
+
+
+def _memo(kind: str, design: Design, scale: Any, compute: Any) -> dict[str, float]:
+    """Compute a metric once per (kind, design, scale); small FIFO cache."""
+    key = (kind, repr(design), scale)
+    if key not in _METRIC_MEMO:
+        if len(_METRIC_MEMO) >= _METRIC_MEMO_MAX:
+            _METRIC_MEMO.pop(next(iter(_METRIC_MEMO)))
+        _METRIC_MEMO[key] = compute()
+    return _METRIC_MEMO[key]
+
+
+def _log_span_score(value: float, ref: float, span: float) -> float:
+    """1 when equal to the reference, 0 at ``span`` times it, linear in the
+    log between, capped at 1.2; 0 for a value that is not a finite number."""
+    if not math.isfinite(value) or not math.isfinite(ref) or value < 0:
+        return 0.0
+    ratio = max(value, 1e-12) / max(ref, 1e-12)
+    return min(max(1.0 - math.log(ratio) / math.log(span), 0.0), 1.2)
+
+
+def aoi_metrics(design: Design) -> dict[str, float]:
+    """RMS and maximum rim angle of incidence of a design (memoized).
+
+    Args:
+        design: The design, normally polished.
+
+    Returns:
+        ``aoi_rms_deg`` and ``aoi_max_deg`` (nan when a ray fails).
+    """
+    from optivibe_gym.raydata import aoi_load
+
+    return _memo("aoi", design, 0.0, lambda: aoi_load(design))
+
+
+def aoi_score(model: Design, ref: Design, span: float = 2.0) -> float:
+    """AOI-load term: 1 at the patent's RMS rim angle, 0 at ``span`` times it.
+
+    Args:
+        model: The model's design (normally polished).
+        ref: The patent design (polished the same way).
+        span: Multiple of the patent's RMS at which the term is 0.
+
+    Returns:
+        The term in [0, 1.2]; 0 when a ray fails.
+    """
+    return _log_span_score(
+        aoi_metrics(model)["aoi_rms_deg"], aoi_metrics(ref)["aoi_rms_deg"], span
+    )
+
+
+def _refocused_wfe(design: Design, rings: int) -> float:
+    """RMS wavefront (waves, over the field and wavelength set) at best focus.
+
+    The last air space is the only compensator. A one-dimensional solve, much
+    cheaper than ``stabilise.refocus``: start at the paraxial focus, fit a
+    parabola to the mean squared wavefront at three image distances (defocus
+    dominates its dependence on them) and measure at the vertex. Infinity-output
+    designs have no compensator and are measured as they are.
+    """
+    optic = to_optic(design)
+    wavefront = lambda: _rms(_wfe(optic, rings))  # noqa: E731
+    if design.spec.image_at_infinity:
+        return wavefront()
+    last = _lens_range(design)[1]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        optic.updater.image_solve()
+        t0 = scalar(optic.surfaces.get_thickness(last))
+        h = max(0.005 * abs(t0), 1e-3)
+        pts = []
+        for t in (max(t0 - h, 0.0), t0, t0 + h):
+            optic.updater.set_thickness(t, last)
+            pts.append((t, wavefront() ** 2))
+        (x0, y0), (x1, y1), (x2, y2) = pts
+        d01, d12 = (y1 - y0) / (x1 - x0), (y2 - y1) / (x2 - x1)
+        curv = (d12 - d01) / (x2 - x0)
+        best = t0
+        if curv > 0:
+            best = 0.5 * (x0 + x1) - d01 / (2.0 * curv)
+            best = min(max(best, max(t0 - 2 * h, 0.0)), t0 + 2 * h)
+        optic.updater.set_thickness(best, last)
+        return wavefront()
+
+
+def _rms(values: list[float]) -> float:
+    return math.sqrt(sum(v * v for v in values) / len(values))
+
+
+def _curvature_step(c: float, y: float, sag_change: float) -> float:
+    """Curvature change that moves the sag at height ``y`` by ``sag_change``."""
+    u = 1.0 - (c * y) ** 2
+    if u <= 0.05:
+        return 2.0 * sag_change / (y * y)
+    root = math.sqrt(u)
+    return sag_change * root * (1.0 + root) / (y * y)
+
+
+def _tolerance_set(
+    design: Design, scale: float, heights: list[float]
+) -> list[tuple[str, int, float]]:
+    """The generic tolerance set: ``(kind, surface index, step)`` per parameter.
+
+    Radius: the curvature step that moves the sag at the clear semi-diameter by
+    1 um x scale. Thickness: 0.02 mm x scale on every surface but the last
+    (the compensator). Index: 0.0005 per glass surface. ``scale`` is the
+    patent's track over 100 mm, so the model and the patent are toleranced
+    alike.
+    """
+    first, _ = _lens_range(design)
+    items: list[tuple[str, int, float]] = []
+    last = len(design.surfaces) - 1
+    for j, s in enumerate(design.surfaces):
+        y = s.semi_diameter or heights[first + j]
+        if y > 0:
+            c = 0.0 if math.isinf(s.radius) else 1.0 / s.radius
+            items.append(
+                ("curvature", j, _curvature_step(c, y, RADIUS_SAG_UM * 1e-3 * scale))
+            )
+        if j < last:
+            items.append(("thickness", j, THICKNESS_TOL_MM * scale))
+        if s.glass is not None:
+            items.append(("index", j, INDEX_TOL))
+    return items
+
+
+def _nudged(design: Design, kind: str, j: int, step: float) -> Design:
+    """The design with one parameter moved by ``step`` (signed)."""
+    surfaces = list(design.surfaces)
+    s = surfaces[j]
+    if kind == "curvature":
+        c = 0.0 if math.isinf(s.radius) else 1.0 / s.radius
+        c += step
+        s = replace(s, radius=math.inf if abs(c) < 1e-15 else 1.0 / c)
+    elif kind == "thickness":
+        s = replace(s, thickness=s.thickness + step)
+    else:
+        s = replace(s, glass=replace(s.glass, n=s.glass.n + step))
+    surfaces[j] = s
+    return replace(design, surfaces=surfaces, flags=list(design.flags))
+
+
+def sensitivity_metrics(design: Design, scale: float, rings: int) -> dict[str, float]:
+    """Tolerance sensitivity of a design (memoized).
+
+    Each parameter of the generic tolerance set is nudged + and -, the last
+    air space is refocused, and the size of the change of RMS wavefront from the
+    refocused nominal is averaged over the two signs (magnitudes: a signed mean
+    would cancel the linear effect); the sensitivity is the RSS over all
+    parameters.
+
+    Args:
+        design: The design, normally polished.
+        scale: Tolerance scale, the patent's track over 100 (lens units).
+        rings: Pupil rings per wavefront evaluation.
+
+    Returns:
+        ``sens_rss_waves`` (nan when anything fails to trace).
+    """
+
+    def compute() -> dict[str, float]:
+        from optivibe_gym.raydata import rim_heights
+
+        try:
+            heights = rim_heights(to_optic(design))
+            nominal = _refocused_wfe(design, rings)
+            total = 0.0
+            for kind, j, step in _tolerance_set(design, scale, heights):
+                moves = [
+                    abs(
+                        _refocused_wfe(_nudged(design, kind, j, sign * step), rings)
+                        - nominal
+                    )
+                    for sign in (1.0, -1.0)
+                ]
+                total += (0.5 * (moves[0] + moves[1])) ** 2
+            rss = math.sqrt(total)
+        except Exception:  # noqa: BLE001 - no sensitivity means the term scores 0
+            log.debug("sensitivity failed", exc_info=True)
+            rss = math.nan
+        return {"sens_rss_waves": rss if math.isfinite(rss) else math.nan}
+
+    return _memo("sens", design, (round(scale, 9), rings), compute)
+
+
+def sensitivity_score(
+    model: Design, ref: Design, rings: int = 4, span: float = 4.0
+) -> float:
+    """Tolerance-sensitivity term: 1 at the patent's RSS, 0 at ``span`` times it.
+
+    Both lenses get the identical tolerance set, scaled by the patent's track.
+
+    Args:
+        model: The model's design (normally polished).
+        ref: The patent design (polished the same way).
+        rings: Pupil rings per wavefront evaluation.
+        span: Multiple of the patent's RSS at which the term is 0.
+
+    Returns:
+        The term in [0, 1.2]; 0 when a trace fails.
+    """
+    scale = _track(ref) / 100.0
+    return _log_span_score(
+        sensitivity_metrics(model, scale, rings)["sens_rss_waves"],
+        sensitivity_metrics(ref, scale, rings)["sens_rss_waves"],
+        span,
+    )
+
+
+def _defined(values: dict[str, float]) -> dict[str, float]:
+    """The entries of ``values`` that are finite (absent means undefined)."""
+    return {k: v for k, v in values.items() if math.isfinite(v)}
+
+
 def score(
-    model: Measurement, ref: Measurement, target_efl: float, cfg: ScoreConfig
+    model: Measurement,
+    ref: Measurement,
+    target_efl: float,
+    cfg: ScoreConfig,
+    ref_track: float | None = None,
 ) -> dict[str, float]:
     """Combine the terms into one score with a breakdown.
 
@@ -734,13 +1177,19 @@ def score(
         ref: The reference measurement.
         target_efl: The spec EFL.
         cfg: Scoring configuration.
+        ref_track: Track of the raw patent lens, the denominator of
+            ``track_ratio`` (the same number the track cap is built from);
+            None takes the reference measurement's own (polished) track.
 
     Returns:
         ``total`` plus every term, for the dashboard. A failed design scores
-        -1.
+        -1, and so does anything scored against a failed reference (with
+        ``ref_failed``). A diagnostic that is undefined is left out.
     """
-    if not model.ok:
+    if not model.ok or not ref.ok:
         out = {"total": -1.0, "failed": 1.0}
+        if not ref.ok:
+            out["ref_failed"] = 1.0
         if model.error:
             out[f"error_{model.error}"] = 1.0
         return out
@@ -758,6 +1207,44 @@ def score(
         + cfg.w_performance * terms["performance"]
         + gate
     )
+    if cfg.w_aoi:
+        try:
+            terms["aoi"] = aoi_score(model.design, ref.design, cfg.aoi_span)
+            terms.update(_defined(aoi_metrics(model.design)))
+        except Exception:  # noqa: BLE001 - a failed AOI trace scores 0, never crashes
+            log.debug("aoi term failed", exc_info=True)
+            terms["aoi"] = 0.0
+        terms["total"] += cfg.w_aoi * terms["aoi"]
+    if cfg.w_sensitivity:
+        try:
+            terms["sensitivity"] = sensitivity_score(
+                model.design, ref.design, cfg.rings, cfg.sens_span
+            )
+            terms.update(
+                _defined(
+                    sensitivity_metrics(
+                        model.design, _track(ref.design) / 100.0, cfg.rings
+                    )
+                )
+            )
+        except Exception:  # noqa: BLE001 - a failed trace scores 0, never crashes
+            log.debug("sensitivity term failed", exc_info=True)
+            terms["sensitivity"] = 0.0
+        terms["total"] += cfg.w_sensitivity * terms["sensitivity"]
     terms["wfe_waves"] = model.wfe_total
     terms["efl_err"] = efl_err
+    if ref_track is None:
+        ref_track = _track(ref.design)
+    if ref_track > 0:
+        terms["track_ratio"] = _track(model.design) / ref_track
+    terms.update(
+        _defined(
+            {
+                "min_edge_glass": model.min_edge_glass,
+                "min_edge_air": model.min_edge_air,
+                "min_center_glass": model.min_center_glass,
+                "min_center_air": model.min_center_air,
+            }
+        )
+    )
     return terms

@@ -5,8 +5,6 @@ from __future__ import annotations
 import copy
 
 import pytest
-from test_loader import DOUBLET
-
 from optivibe_gym.patent_loader import row_to_design
 from optivibe_gym.scoring import (
     Limits,
@@ -21,6 +19,7 @@ from optivibe_gym.scoring import (
     structure_signature,
 )
 from optivibe_gym.to_optiland import objective_efl
+from test_loader import DOUBLET
 
 CFG = ScoreConfig(opt_iters=4, rings=4, opt_rings=4)
 
@@ -86,16 +85,16 @@ def test_limits_come_from_the_lens_itself(doublet):
     design = doublet[0]
     lim = limits_from(design, CFG)
     assert lim.bfd_min == pytest.approx(0.95 * design.surfaces[-1].thickness)
-    assert lim.track_max == pytest.approx(1.05 * _track(design))
+    assert lim.track_max == pytest.approx(CFG.track_frac * _track(design))
     assert lim.glass_t_min == pytest.approx(0.3)
 
 
 def test_small_scale_lens_still_optimizes(doublet):
     """A lens printed at a small scale has glass thinner than 0.3: the
     thinnest-glass limit follows its scale instead of making it untraceable."""
-    from optivibe_gym.stabilise import scale_design
-
     from dataclasses import replace
+
+    from optivibe_gym.stabilise import scale_design
 
     small = scale_design(doublet[0], 0.01)
     small = replace(small, spec=replace(small.spec, aperture_value=0.1))
@@ -125,6 +124,7 @@ def test_optimizer_holds_total_track(doublet):
 
 
 def test_agreement_is_perfect_for_the_patent_itself(doublet):
+    """A lens agrees perfectly with itself."""
     design = doublet[0]
     detail = agreement_detail(design, design)
     for part in ("elements", "cemented", "gaps", "stop", "agreement"):
@@ -166,9 +166,8 @@ def test_a_missing_element_shifts_the_alignment_instead_of_breaking_it(doublet):
 
 def test_cementing_the_wrong_pair_is_not_the_patent_layout():
     """Position matters: a cement in the wrong place does not count."""
-    from test_stabilise import TRIPLET
-
     from optivibe_gym.edits import apply_edits
+    from test_stabilise import TRIPLET
 
     triplet = row_to_design(copy.deepcopy(TRIPLET)).design
     wrong, _ = apply_edits(triplet, "CEMENT 2", 3)

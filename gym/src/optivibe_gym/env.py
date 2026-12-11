@@ -29,6 +29,7 @@ from optivibe_gym.scoring import (
     Limits,
     Measurement,
     ScoreConfig,
+    _track,
     cemented_layout_matches,
     limits_from,
     measure,
@@ -104,6 +105,13 @@ class EnvConfig:
     optimizer_report: bool = False
     converged_runs: int = 10
     converged_tol: float = 1e-3
+
+
+def _finite_or_none(value: float | None) -> float | None:
+    """``value`` if it is a finite number, else None (strict JSON has no inf)."""
+    if value is None or not math.isfinite(value):
+        return None
+    return value
 
 
 def load_phrases(path: str | Path | None = None) -> dict[str, str]:
@@ -268,9 +276,13 @@ class Env:
         path = self.cache_dir / f"m-{key}.pkl" if self.cache_dir else None
         if path is not None and path.exists():
             with open(path, "rb") as fh:
-                self._memo[key] = pickle.load(fh)
-            return self._memo[key]
+                cached = pickle.load(fh)
+            if cached.issue != "timeout":  # a cached timeout is never trusted
+                self._memo[key] = cached
+                return cached
         m = measure(design, efl, cfg or self.scfg, limits)
+        if m.issue == "timeout":
+            return m  # a timeout reflects the load, not the design: never kept
         self._memo[key] = m
         if path and m.error is None:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -335,11 +347,11 @@ class Env:
             "lens_class": row.lens_class,
             "family_id": row.family_id,
             "element_count": len(row.design.elements()),
-            "ref_wfe_waves": ref.wfe_total,
-            "ref_total": ref_total,
+            "ref_wfe_waves": _finite_or_none(ref.wfe_total),
+            "ref_total": _finite_or_none(ref_total),
             "flags": list(row.design.flags),
             "perturbation": ep.perturbation,
-            "start_total": ep.start_total,
+            "start_total": _finite_or_none(ep.start_total),
         }
         return "\n\n".join(p for p in parts if p)
 
@@ -383,7 +395,13 @@ class Env:
             else:
                 previous = ep.base
                 m = self._measure(design, ep.target_efl, ep.limits)
-                breakdown = score(m, ep.ref, ep.target_efl, self.scfg)
+                breakdown = score(
+                    m,
+                    ep.ref,
+                    ep.target_efl,
+                    self.scfg,
+                    ref_track=_track(ep.row.design),
+                )
                 if m.ok:
                     if (
                         ep.mode == "design"
@@ -408,7 +426,12 @@ class Env:
                             wfe_waves=round(m.wfe_total, 4),
                             efl=round(m.efl, 4),
                             efl_target=round(ep.target_efl, 4),
-                            efl_err_pct=round(100 * breakdown["efl_err"], 3),
+                            efl_err_pct=round(
+                                100
+                                * abs(abs(m.efl) - abs(ep.target_efl))
+                                / abs(ep.target_efl),
+                                3,
+                            ),
                         )
                     )
                     lines.append(
@@ -432,6 +455,10 @@ class Env:
                     breakdown["total"] = ep.current_total
             ep.scores.append(breakdown["total"])
             ep.breakdowns.append(breakdown)
+        if ep.mode == "fix":
+            ratio = self._baseline_track_ratio(ep)
+            if not math.isnan(ratio):
+                breakdown["baseline_track_ratio"] = ratio
         ep.done = quit_now or ep.round >= self._max_rounds(ep.mode)
         if ep.done:
             lines.append(self._say("report_done", round=ep.round))
@@ -502,6 +529,20 @@ class Env:
             )
         m = ep.chain[k - 1]
         return score(m, ep.ref, ep.target_efl, self.scfg)["total"]
+
+    def _baseline_track_ratio(self, ep: _Episode) -> float:
+        """Track of the polished no-edit baseline over the raw patent's track
+        (``_track``, the number the track cap is built from).
+
+        Returns:
+            The ratio, or nan when it is not known yet (the baseline is not
+            measured, or its polish failed). This never measures anything.
+        """
+        k = max(1, ep.n_opt) if self.cfg.edits_on_optimized else 1
+        ref_track = _track(ep.row.design)
+        if ref_track <= 0 or len(ep.chain) < k or not ep.chain[k - 1].ok:
+            return math.nan
+        return _track(ep.chain[k - 1].design) / ref_track
 
     def _closed(self, ep: _Episode, base_total: float) -> float:
         """Fraction of the gap from the no-edit baseline to the reference that
