@@ -52,6 +52,15 @@ HINT_SLACK_WAVES = 0.1
 FULL_FRAME_HALF_DIAGONAL_MM = 21.63
 CAMERA_AXIS_MTF10 = 0.5
 CAMERA_FIELD07_MTF10 = 0.4
+# Small-format classes are judged at their own sensor size (owner, direct,
+# 2026-12-11): (default half-diagonal mm, plausible own-size range mm). The
+# lens's own image height is used when it is in range (the row is at physical
+# scale); otherwise the class default. Other camera classes use full frame.
+SMALL_SENSORS = {
+    "phone": (3.0, (1.0, 8.0)),
+    "machine-vision": (5.5, (1.0, 12.0)),
+    "automotive": (5.5, (1.0, 12.0)),
+}
 
 
 def off_glass_line(nd: float, vd: float) -> bool:
@@ -123,6 +132,8 @@ def _mtf(optic, wavelength: float, fields, freqs) -> list[list[tuple[float, floa
     out = []
     for k in range(len(fields)):
         ft, fs = np.asarray(m.freq_tang[k]), np.asarray(m.freq_sag[k])
+        if max(freqs) > min(ft[-1], fs[-1]):
+            raise ValueError("MTF frequency beyond the computed range")
         tan, sag = (np.asarray(a) for a in m.mtf[k])
         out.append(
             [
@@ -166,23 +177,51 @@ def image_height(design: Design) -> float:
     return abs(objective_efl(design)) * math.tan(math.radians(design.spec.field_max))
 
 
-def camera_mtf(design: Design) -> dict[str, Any]:
-    """Full-frame MTF check of a camera lens.
+def sensor_half_diagonal(lens_class: str | None, own_height: float) -> float:
+    """Sensor half-diagonal (mm) a camera lens is judged at.
+
+    Args:
+        lens_class: The row's lens class.
+        own_height: The lens's own full-field image height at the row's scale.
+
+    Returns:
+        Full frame for most classes. For small-format classes, the lens's own
+        image height when it is plausible for the class, else the class default.
+    """
+    if lens_class not in SMALL_SENSORS:
+        return FULL_FRAME_HALF_DIAGONAL_MM
+    default, (lo, hi) = SMALL_SENSORS[lens_class]
+    return own_height if lo <= own_height <= hi else default
+
+
+def camera_mtf(design: Design, lens_class: str | None = None) -> dict[str, Any]:
+    """Sensor-aware MTF check of a camera lens.
+
+    The lens is scaled to its sensor (:func:`sensor_half_diagonal`) and its MTF
+    is read at 10 and 30 lp/mm full-frame equivalent: the same line pairs per
+    picture height, so a small sensor is tested at proportionally higher lp/mm
+    and keeps its real diffraction.
 
     Args:
         design: The stabilised design (stop placed), at the patent's scale.
+        lens_class: The row's lens class (picks the sensor size).
 
     Returns:
-        ``scale``, ``efl_mm`` (at full-frame scale), ``focus_shift``
-        (at the patent's scale), the MTF values, and ``ok`` when both
-        thresholds are met; ``error`` if the MTF could not be traced.
+        ``scale``, ``sensor_half_diagonal_mm``, ``freqs_lpmm``, ``efl_mm`` (at
+        sensor scale), ``focus_shift`` (at the patent's scale), the MTF values,
+        and ``ok`` when both thresholds are met; ``error`` if the MTF could not
+        be traced.
     """
     import numpy as np
 
     from optivibe_gym.to_optiland import objective_efl, to_optic
 
     efl = objective_efl(design)
-    factor = FULL_FRAME_HALF_DIAGONAL_MM / image_height(design)
+    own = image_height(design)
+    sensor = sensor_half_diagonal(lens_class, own)
+    factor = sensor / own
+    k = FULL_FRAME_HALF_DIAGONAL_MM / sensor
+    f10, f30 = 10.0 * k, 30.0 * k
     big = scale_design(design, factor)
     t0 = big.surfaces[-1].thickness
     fields = [(0.0, 0.0), (0.0, 0.7)]
@@ -190,12 +229,12 @@ def camera_mtf(design: Design) -> dict[str, Any]:
 
     def merit(dz: float) -> float:
         try:
-            m = _mtf(to_optic(_with_last(big, t0 + dz)), primary, fields, [30.0])
+            m = _mtf(to_optic(_with_last(big, t0 + dz)), primary, fields, [f30])
         except Exception:  # noqa: BLE001 - an untraceable focus is the worst
             return -1.0
         return m[0][0][0] + 0.5 * (m[1][0][0] + m[1][0][1])
 
-    reach = max(0.5, 0.01 * abs(efl) * factor)
+    reach = max(0.5 / k, 0.01 * abs(efl) * factor)
     coarse = np.linspace(-reach, reach, 41)
     best = float(coarse[int(np.argmax([merit(z) for z in coarse]))])
     step = coarse[1] - coarse[0]
@@ -204,13 +243,15 @@ def camera_mtf(design: Design) -> dict[str, Any]:
 
     report: dict[str, Any] = {
         "scale": round(factor, 6),
+        "sensor_half_diagonal_mm": round(sensor, 3),
+        "freqs_lpmm": [round(f10, 2), round(f30, 2)],
         "efl_mm": round(abs(efl) * factor, 3),
         "focus_shift": best / factor,
     }
     try:
         optic = to_optic(_with_last(big, t0 + best))
         per_wl = [
-            _mtf(optic, w, fields, [10.0, 30.0]) for w in design.spec.wavelengths_um
+            _mtf(optic, w, fields, [f10, f30]) for w in design.spec.wavelengths_um
         ]
     except Exception as exc:  # noqa: BLE001 - reported as a failed gate
         report.update(ok=False, error=f"MTF trace failed: {type(exc).__name__}")
@@ -621,7 +662,7 @@ def stabilise_row(
     # Eyepieces are traced from the eye like a camera lens but keep the wave gate
     # (owner, 2026-12-10): the full-frame scaling means nothing for them.
     if is_camera(base) and loaded.lens_class != "eyepiece":
-        mtf = camera_mtf(final)
+        mtf = camera_mtf(final, loaded.lens_class)
         report["mtf"] = mtf
         if not mtf["ok"]:
             why = mtf.get("error") or (

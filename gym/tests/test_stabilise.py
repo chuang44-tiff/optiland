@@ -212,3 +212,27 @@ def test_row_at_headline_is_not_scaled():
     assert to_headline(row)[1] is None
     row["spec"]["headline_efl"] = objective_efl(row_to_design(row).design)
     assert to_headline(row)[1] is None
+
+
+def test_sensor_size_by_class():
+    """Small-format classes keep their own sensor; others are judged full frame."""
+    from optivibe_gym.stabilise import FULL_FRAME_HALF_DIAGONAL_MM, sensor_half_diagonal
+
+    assert sensor_half_diagonal("telephoto", 3.0) == FULL_FRAME_HALF_DIAGONAL_MM
+    assert sensor_half_diagonal("phone", 3.6) == 3.6
+    assert sensor_half_diagonal("phone", 0.4) == 3.0  # f=1 table: class default
+    assert sensor_half_diagonal("machine-vision", 40.0) == 5.5
+
+
+def test_small_sensor_is_read_at_picture_height_frequencies():
+    """A phone-class lens is tested at its sensor size, at full-frame-equivalent lp/mm."""
+    from optivibe_gym.stabilise import camera_mtf
+
+    d = with_stop(row_to_design(TRIPLET).design, 3)
+    full = camera_mtf(d)
+    small = camera_mtf(d, "phone")
+    assert full["freqs_lpmm"] == [10.0, 30.0]
+    k = 21.63 / small["sensor_half_diagonal_mm"]
+    assert small["freqs_lpmm"] == pytest.approx([10 * k, 30 * k], abs=0.01)
+    # Same geometric blur per picture height; the small sensor adds diffraction.
+    assert small["axis_mtf30"] <= full["axis_mtf30"] + 0.02
