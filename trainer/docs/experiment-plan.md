@@ -80,6 +80,14 @@ is the judgment of what to set up and change before the same optimizer polishes 
 - [ ] Argument for 27B: the stock 27B's tool calling is already strong (tested); RL adds
       the optical-design judgment. Same recipe as the 9B, with the 9B curves as the case for it.
 - [ ] Re-run Stage 2 curves at 27B where budget allows.
+- [ ] Shelved, cluster only (owner, 2026-12-10): "engineer + technician" mode. Qwen gives
+      optimizer setup in plain language (what to vary or freeze, field weights, iterations);
+      a coding agent (opencode on a different Qwen model) writes and runs the optiland Python.
+      Reward stays on Qwen's judgment, scored by the gym's fixed score, so Python writing is
+      never rewarded. Long-horizon task (about a 30-minute free session per episode). Needs
+      3 models served at once (policy, coder, coder's backend), so not on the one-GPU box.
+      Open points: translator read-back to Qwen, translator failures logged apart from bad
+      decisions, frozen translator for consistent noise.
 
 ## Stage 5: A/B design challenge
 
