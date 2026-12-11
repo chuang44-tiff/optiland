@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What the model sees, and why: lens-design RL context</title>
+<meta name="claude:search" content="A one-page reference on what a language model is shown in a reinforcement-learning gym for optical lens design, and why each piece is there. It maps one repair episode as a flow diagram, tables each prompt block with its reason, lists what is kept hidden, explains how the end lens is scored against the patent lens (agreement, principles, performance, re-cementing bonus), lists the anti-overfitting measures, and gives a first baseline status. Styled like a survey map with sea bands and contour-brown rules.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&family=Overpass+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a reference document for the project owner, plain and factual
+   IDEA a survey sheet: land ground, sea bands, contour-brown rules, magenta for the one feature that matters
+   PICTURE the episode as the model lives it: first message, then the loop of edit list and report, with the hidden column walled off
+   COLOUR land #fbfbf2, sea #bfe3ee, contour #a8551b, magenta #d6127e; night #0d1c24
+   TYPE Overpass 800 for titles, Overpass for text, Overpass Mono for prompt excerpts
+   LAYOUT title and thesis across a sea band, diagram full width beneath; tables in one column; phone stacks everything */
+:root{color-scheme:light dark;--bg:light-dark(#fbfbf2,#0d1c24);--ink:light-dark(#1d2a2f,#e4ece6);--mute:light-dark(#56656a,#9fb2b4);--sea:light-dark(#bfe3ee,#12394a);--sea2:light-dark(#e3f2f6,#10303d);--rule:light-dark(#a8551b,#d98a4e);--mag:light-dark(#d6127e,#ff5cad);--card:light-dark(#ffffff,#122833);--hide:light-dark(#ecebe2,#18262d)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Overpass,"Segoe UI",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+.sea{background:var(--sea)}
+.sea2{background:var(--sea2)}
+h1{font-weight:800;font-size:clamp(32px,4.6vw,50px);line-height:1.05;letter-spacing:-.02em;margin:0 0 16px;text-wrap:balance;max-width:20em}
+h2{font-weight:800;font-size:clamp(22px,2.6vw,28px);line-height:1.15;letter-spacing:-.01em;margin:0 0 12px;text-wrap:balance}
+h3{font-size:17px;margin:0 0 6px}
+p{margin:0 0 12px;max-width:70ch}
+section{border-top:3px solid var(--rule)}
+.lede{font-size:18px;max-width:62ch}
+.key{border-left:4px solid var(--mag);padding:4px 0 4px 16px;margin:18px 0 0;max-width:70ch}
+.key b{color:var(--mag)}
+.mute{color:var(--mute);font-size:14px}
+.nav{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:20px;font-size:15px}
+.nav a{color:var(--ink);text-decoration-color:var(--rule);text-underline-offset:3px}
+a:focus-visible{outline:2px solid var(--mag);outline-offset:2px}
+/* the episode diagram */
+.flow{display:grid;grid-template-columns:minmax(0,1.1fr) 28px minmax(0,1.25fr) minmax(0,.9fr);gap:0 14px;align-items:start;margin-top:8px}
+.lane h3{font-size:15px;color:var(--mute);font-weight:600;margin-bottom:8px}
+.blk{background:var(--card);border:1.5px solid var(--ink);border-radius:4px;padding:8px 11px;margin-bottom:8px;font-size:15px;line-height:1.35}
+.blk small{display:block;color:var(--mute);font-size:13px}
+.opt{border-style:dashed;background:transparent}
+.opt .tag{display:inline-block;font-size:13px;color:var(--rule);font-weight:600}
+.mag{border-color:var(--mag);border-width:2.5px}
+.mag b{color:var(--mag)}
+.arr{align-self:center;text-align:center;font-size:26px;color:var(--rule);line-height:1}
+.loop{border:2px solid var(--rule);border-radius:10px;padding:12px 12px 4px;position:relative}
+.loop>.lbl{position:absolute;top:-12px;left:12px;background:var(--sea2);padding:0 6px;font-size:13px;color:var(--rule);font-weight:600}
+.down{text-align:center;color:var(--rule);font-size:20px;line-height:1;margin:-2px 0 6px}
+.back{font-size:13px;color:var(--rule);font-weight:600;text-align:center;margin:2px 0 8px}
+.wall{border-left:3px double var(--rule);padding-left:14px}
+.hid{background:var(--hide);border:1.5px solid var(--mute);border-radius:4px;padding:8px 11px;margin-bottom:8px;font-size:15px;line-height:1.35;background-image:repeating-linear-gradient(135deg,transparent 0 9px,color-mix(in srgb,var(--mute) 14%,transparent) 9px 10px)}
+figcaption{margin-top:14px;font-size:14px;color:var(--mute);max-width:80ch}
+/* tables */
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px;line-height:1.4}
+th{text-align:left;font-weight:600;color:var(--mute);font-size:14px;border-bottom:2px solid var(--rule);padding:8px 10px 6px}
+td{border-bottom:1px solid color-mix(in srgb,var(--rule) 35%,transparent);padding:9px 10px;vertical-align:top}
+td:first-child{font-weight:600;white-space:nowrap}
+.why{display:inline-block;font-size:13px;font-weight:600;padding:0 6px;border-radius:3px;margin-right:4px;white-space:nowrap}
+.r{background:color-mix(in srgb,var(--sea) 80%,transparent);color:var(--ink)}
+.s{background:color-mix(in srgb,var(--mag) 16%,transparent);color:var(--mag)}
+.on{white-space:nowrap}
+.off{white-space:nowrap;color:var(--rule);font-weight:600}
+q{font-style:italic}
+code,pre{font-family:"Overpass Mono",ui-monospace,monospace;font-size:13.5px}
+code{overflow-wrap:anywhere}
+pre{overflow-x:auto;background:var(--card);border:1px solid color-mix(in srgb,var(--rule) 45%,transparent);border-radius:4px;padding:12px 14px;margin:8px 0 0;line-height:1.45}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;margin-top:14px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(10em,1fr));gap:16px 24px;margin:14px 0 18px}
+.figs div{border-top:2px solid var(--rule);padding-top:6px}
+.figs b{display:block;font-size:clamp(26px,3.4vw,36px);font-weight:800;line-height:1.1;white-space:nowrap}
+.figs .hot b{color:var(--mag)}
+.figs span{font-size:14px;color:var(--mute)}
+.meter{height:14px;background:var(--hide);border-radius:2px;overflow:hidden;max-width:520px;margin:4px 0 2px}
+.meter i{display:block;height:100%;background:var(--mag)}
+ul{padding-left:20px;margin:6px 0 12px}
+li{margin-bottom:6px;max-width:72ch}
+.wbar{display:flex;height:34px;max-width:720px;margin:14px 0 6px;border:1.5px solid var(--ink);border-radius:4px;overflow:hidden;font-size:14px;font-weight:600}
+.wbar span{display:flex;align-items:center;padding:0 10px;white-space:nowrap;overflow:hidden}
+.wbar .a{background:var(--sea);color:var(--ink)}.wbar .p{background:var(--hide);color:var(--ink);border-inline:1.5px solid var(--ink)}.wbar .f{background:var(--mag);color:#fff}
+td.n,th.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.formula{font-family:"Overpass Mono",ui-monospace,monospace;font-size:14px;background:var(--card);border:1px solid color-mix(in srgb,var(--rule) 45%,transparent);border-radius:4px;padding:10px 14px;max-width:70ch}
+footer{font-size:14px;color:var(--mute)}
+footer code{font-size:13px}
+@media(max-width:900px){.flow{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.flow .arr{display:none}.flow .wall{grid-column:1/-1;border-left:0;border-top:3px double var(--rule);padding:14px 0 0;margin-top:10px}}
+@media(max-width:600px){.flow{grid-template-columns:minmax(0,1fr)}.flow .lane+.lane{margin-top:14px}.two{grid-template-columns:minmax(0,1fr)}table{font-size:14px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid color-mix(in srgb,var(--rule) 35%,transparent)}.stack td{display:block;border:0;padding:3px 0}.stack td::before{content:attr(data-l);display:block;font-size:13px;color:var(--mute);font-weight:400}.stack td:first-child::before{display:none}.stack td:first-child{white-space:normal;font-size:16px}.stack td.n{text-align:left}}
+@media(prefers-reduced-motion:no-preference){.mag{animation:pulse 2.4s ease-in-out 2}@keyframes pulse{50%{box-shadow:0 0 0 5px color-mix(in srgb,var(--mag) 25%,transparent)}}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band sea">
+<div class="wrap">
+<h1>What the model sees, and why: lens-design RL context</h1>
+<p class="lede">The gym gives the model enough context to reason like an optical engineer instead of guessing. It also hides or randomises anything the model could learn as a shortcut. Every piece below exists for one of those two reasons.</p>
+<p class="key"><b>Key point (owner, 2026-12-10).</b> This is optical-engineer RL. The reward is for the engineer's decisions: glass, adding, removing or cementing elements, stop position, larger shape changes. It is not for the optimizer's work. The model uses its own optimizer, like a real engineer, and the same optimizer polishes every setup. The ultimate goal is to reproduce the patent lens.</p>
+<nav class="nav" aria-label="Sections"><a href="#episode">One episode</a><a href="#gets">What it gets</a><a href="#hidden">What it never sees</a><a href="#agreement">Scored against the patent</a><a href="#overfit">Anti-overfitting</a><a href="#switches">Context switches</a><a href="#status">Baseline status</a><a href="#sources">Sources</a></nav>
+</div>
+</header>
+
+<section id="episode" class="band sea2">
+<div class="wrap">
+<h2>One fix episode, as the model experiences it</h2>
+<figure style="margin:0">
+<div class="flow" role="img" aria-label="Flow of one fix episode: the first message gives instructions, edit grammar, spec, optional optimizer settings, the broken starting table and an optional ray table. Each round the model sends an edit list; the gym applies it, polishes the lens and returns a report with metrics, design checks, the polished table and an optional ray table. This repeats until DONE or the round limit. The reference lens, score breakdown, breakage log and reward stay hidden.">
+ <div class="lane">
+  <h3>First message (gym to model)</h3>
+  <div class="blk">Instructions<small>role, table format, scoring rule</small></div>
+  <div class="blk">Edit grammar<small>7 ops, costs, 3 points a round</small></div>
+  <div class="blk">Task spec<small>EFL, aperture, field, wavelengths, object</small></div>
+  <div class="blk opt"><span class="tag">Optional, off in baseline</span><br>Optimizer settings</div>
+  <div class="blk">Broken starting table<small>JSON, surfaces numbered from 1</small></div>
+  <div class="blk opt"><span class="tag">Optional, off in baseline</span><br>Per-surface ray table</div>
+ </div>
+ <div class="arr" aria-hidden="true">&rarr;</div>
+ <div class="lane">
+  <div class="loop"><span class="lbl">Each round</span>
+   <div class="blk mag"><b>Model's edit list</b><small>e.g. <code>MOVE STOP 5</code> + <code>SET R1 ...</code>, or DONE</small></div>
+   <div class="down" aria-hidden="true">&darr;</div>
+   <div class="blk" style="border-style:dotted"><small>gym applies edits, then 20 optimizer iterations</small></div>
+   <div class="down" aria-hidden="true">&darr;</div>
+   <div class="blk">Report: round header<small>"Round 1/3 report:"</small></div>
+   <div class="blk">Metrics<small>RMS wavefront, EFL vs target</small></div>
+   <div class="blk">Design checks<small>achromat, Petzval, peak Seidel</small></div>
+   <div class="blk">Polished table<small>next edits apply to this</small></div>
+   <div class="blk opt"><span class="tag">Optional, off in baseline</span><br>Ray table</div>
+   <div class="back">&uarr; repeat until DONE or the round limit (3 tonight)</div>
+  </div>
+ </div>
+ <div class="lane wall">
+  <h3>Kept back by the gym</h3>
+  <div class="hid">Patent reference table</div>
+  <div class="hid">Score breakdown vs reference</div>
+  <div class="hid">Breakage log</div>
+  <div class="hid">Reward value</div>
+ </div>
+</div>
+<figcaption>Solid boxes are on in tonight's baseline. Dashed boxes are optional context, off in the baseline. A bad round (invalid, over budget, no change, or cut off) gets an issue message in place of metrics and table, and still uses up the round. The magenta box is the only thing rewarded: the engineer's decisions.</figcaption>
+</figure>
+</div>
+</section>
+
+<section id="gets" class="band">
+<div class="wrap">
+<h2>What the model gets, and why each piece is there</h2>
+<p><span class="why r">Reason</span> lets it reason like an optical engineer instead of guessing. <span class="why s">No shortcut</span> blocks a way to score without real design work. All wording is agy's (a Gemini model), not Claude's.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Block</th><th>What it is</th><th>Why</th><th>Baseline</th></tr></thead>
+<tbody>
+<tr><td>Instructions</td><td>Role (<q>an optical engineer repairing a broken starting lens</q>), JSON table format, round limit, scoring rule in words, DONE.</td><td><span class="why r">Reason</span> Says where the leverage is. agy: <q>your highest-impact engineering choices are changing glasses, adding or removing elements, cementing doublets, moving the stop, and making larger curvature or spacing shifts that put the optimizer in a better basin.</q></td><td class="on">On</td></tr>
+<tr><td>Edit grammar</td><td>7 ops. Cost 1: <code>SET R</code>, <code>SET T</code>, <code>GLASS</code>. Cost 2: <code>INSERT ELEMENT AFTER</code>, <code>REMOVE ELEMENT</code>, <code>MOVE STOP</code>, <code>CEMENT</code>. At most 3 points a round, all or nothing.</td><td><span class="why r">Reason</span> Each op is one call of a lens-design tool. <span class="why s">No shortcut</span> A small budget makes every round a deliberate change, not a fresh random table.</td><td class="on">On</td></tr>
+<tr><td>Task spec</td><td>Target EFL, aperture, field, wavelengths, object distance, cover-glass or immersion layers.</td><td><span class="why r">Reason</span> The fixed requirements an engineer designs to.</td><td class="on">On</td></tr>
+<tr><td>Starting table</td><td>The broken lens as JSON: radius, thickness, nd/vd or air, stop flag.</td><td><span class="why r">Reason</span> The full prescription, so faults can be found by reading it.</td><td class="on">On</td></tr>
+<tr><td>Report metrics</td><td>After the polish: RMS wavefront error in waves, EFL vs target and error %.</td><td><span class="why r">Reason</span> Shows whether the last decision helped, measured after the optimizer, as the score is.</td><td class="on">On</td></tr>
+<tr><td>Design checks</td><td>Achromat |&Sigma;&phi;/V| / |&Sigma;&phi;|, Petzval sum, peak Seidel coefficient.</td><td><span class="why r">Reason</span> First-order principles say which fault is left: colour, field curvature, a surface working too hard.</td><td class="on">On</td></tr>
+<tr><td>Polished table</td><td>The lens after the optimizer; next round's edits apply to it.</td><td><span class="why r">Reason</span> The model sees what its optimizer did and builds on it.</td><td class="on">On</td></tr>
+<tr><td>Issue messages</td><td>One line per problem, e.g. <q>Your edits left the lens unchanged; make at least one edit that modifies a parameter, glass, or structure, or reply DONE to finish.</q></td><td><span class="why r">Reason</span> Says how to fix the syntax. <span class="why s">No shortcut</span> An empty or no-change round still uses up the round.</td><td class="on">On</td></tr>
+<tr><td>Optimizer settings</td><td>Iterations, merit, EFL held, variables, this lens's limits (back focus, track, thinnest glass).</td><td><span class="why r">Reason</span> The engineer knows its own tool. <span class="why s">No shortcut</span> Owner: so it stops bending lenses to hit the EFL, which the optimizer already holds.</td><td class="off">Off</td></tr>
+<tr><td>Ray table</td><td>Per surface: marginal and chief ray height and signed real angle of incidence.</td><td><span class="why r">Reason</span> Shows which surface causes which aberration. Large marginal-ray angles mean spherical; large chief-ray angles mean field aberrations.</td><td class="off">Off</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section id="hidden" class="band sea2">
+<div class="wrap">
+<h2>What the model never sees, so it can't copy or game the target</h2>
+<p>The model is told the rule in words: get closer to the reference than the optimizer alone gets, with a small cost per round. It never gets the numbers behind it. It has to reason from the optics it is shown.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Kept back</th><th>What it is</th><th>Why it stays hidden</th></tr></thead>
+<tbody>
+<tr><td>Reference structure</td><td>The patent lens's table: element count, glasses, stop, spacings.</td><td>With it, the task becomes copying. Without it, the model has to infer the right structure from the spec and the metrics.</td></tr>
+<tr><td>Score breakdown</td><td>Patent agreement (elements, cemented pairs, air gaps, stop), design-principle and wavefront-performance terms against the patent lens, plus the EFL gate penalty.</td><td>Per-term feedback would let it climb one term at a time, e.g. match the element count without fixing the optics.</td></tr>
+<tr><td>Breakage log</td><td>What was broken, e.g. <code>insert_element after 4</code>, <code>scale_air_gap 2.959&times;</code>.</td><td>It would be the answer key. The model has to diagnose the fault from the table, as an engineer would.</td></tr>
+<tr><td>Reward</td><td>Fraction of the gap closed between the no-edit baseline and the patent lens, plus the +0.3 re-cementing bonus when it is earned, minus 0.02 per round after the first.</td><td>Only the trainer uses it. The model works from metrics it could also compute on a real bench.</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section id="agreement" class="band">
+<div class="wrap">
+<h2>How the end lens is scored against the patent</h2>
+<p>The score compares the polished end lens with the patent lens. Owner, 2026-12-10: <q>the score should see how much the end lens agrees with the original patent lens.</q> Patent agreement replaces the old structure score.</p>
+<div class="wbar" role="img" aria-label="Score weights: patent agreement 0.35, design principles 0.15, performance 0.50"><span class="a" style="width:35%">Agreement 0.35</span><span class="p" style="width:15%">0.15</span><span class="f" style="width:50%">Performance 0.50</span></div>
+<p class="mute">Middle segment: design principles. An EFL gate penalty is added on top, as before.</p>
+<div class="two">
+<div>
+<h3>Score terms</h3>
+<div class="scroll">
+<table>
+<thead><tr><th>Term</th><th class="n">Weight</th><th class="n">Was</th></tr></thead>
+<tbody>
+<tr><td>Patent agreement</td><td class="n">0.35</td><td class="n">0.25 (structure)</td></tr>
+<tr><td>Design principles</td><td class="n">0.15</td><td class="n">0.20</td></tr>
+<tr><td>Wavefront performance</td><td class="n">0.50</td><td class="n">0.45</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+<div>
+<h3>Agreement parts</h3>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Part</th><th class="n">Weight</th><th>What it compares</th></tr></thead>
+<tbody>
+<tr><td>Elements</td><td class="n">0.45</td><td>Elements aligned in order, so an extra or missing element shifts the match. Each matched pair is compared on glass (nd, vd), power, bending and thickness. The sum is divided by the larger element count, so unmatched elements count against it.</td></tr>
+<tr><td>Cemented</td><td class="n">0.25</td><td>Which pairs are cemented, by position (Jaccard). A cement between unmatched elements counts as extra.</td></tr>
+<tr><td>Gaps</td><td class="n">0.15</td><td>Air spaces between matched neighbours.</td></tr>
+<tr><td>Stop</td><td class="n">0.15</td><td>Whether the stop sits in the same gap.</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</div>
+<h3 style="margin-top:22px">Re-cementing bonus: +0.3, fix mode</h3>
+<p>Owner: re-cementing is <q>a high-end move</q> and should be rewarded greatly; the owner chose +0.3. It is paid when all of these hold:</p>
+<ul>
+<li>the start's cemented layout differs from the patent's;</li>
+<li>the end lens has the patent's cemented pairs again;</li>
+<li>the end lens traces and ends no worse than the no-edit baseline.</li>
+</ul>
+<p>It rewards the restored lens, not the CEMENT op, so cementing everything earns nothing. Why it exists: in the Stage 0 baseline the stock 9B never used CEMENT to repair a split doublet, and a matching cement moved the total by only about 0.014. The converged evaluation comparison does not include the bonus.</p>
+<p class="formula">fix reward = fraction of the gap closed (no-edit baseline &rarr; patent) + cement bonus &minus; 0.02 &times; (rounds &minus; 1)</p>
+<h3 style="margin-top:22px">Check on real fix starts</h3>
+<p>Every patent scores exactly 1.0 against itself (10 patent rows checked). Medians on fix starts, by fault type:</p>
+<div class="scroll" style="max-width:520px">
+<table>
+<thead><tr><th>Fault</th><th class="n">New agreement</th><th class="n">Old structure</th></tr></thead>
+<tbody>
+<tr><td>merge_doublet</td><td class="n">0.54</td><td class="n">0.75</td></tr>
+<tr><td>split_cemented</td><td class="n">0.76</td><td class="n">0.83</td></tr>
+<tr><td>move_stop</td><td class="n">0.80</td><td class="n">0.88</td></tr>
+<tr><td>remove_element</td><td class="n">0.74</td><td class="n">0.86</td></tr>
+<tr><td>insert_element</td><td class="n">0.82</td><td class="n">0.90</td></tr>
+</tbody>
+</table>
+</div>
+<p class="mute" style="margin-top:8px">Every fault type scores lower than under the old score, so the new score reacts more to each fault. Medians as reported by the session that made the change; they are not stored in the repo.</p>
+<p class="key"><b>Why this fits the thesis.</b> The score rewards the engineer's decisions that bring the lens back to the patent's layout: the right elements, the right cemented pairs, the stop in the right gap. Performance stays the biggest term, so a lens that matches the patent but performs badly can't win.</p>
+<p class="mute" style="margin-top:12px">Rewards are no longer comparable with the Stage 0 baseline below.</p>
+</div>
+</section>
+
+<section id="overfit" class="band sea2">
+<div class="wrap">
+<h2>Anti-overfitting measures: only real decisions score</h2>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Measure</th><th>What the code does</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>Split by lens family</td><td>Train and test are split by a hash of the patent family id, about 20% of families held out. No family is in both halves.</td><td>Test lenses are new designs, not near-copies of training lenses.</td></tr>
+<tr><td>Varied breakages</td><td>Two breakages from 8 kinds. The first is always structural (remove element, move stop, split cemented, merge doublet, insert element). Swapped and inserted glasses come from 5 crowns and 5 flints.</td><td>No single "broken" value or pattern to memorise.</td></tr>
+<tr><td>Redrawn starts</td><td>A start that won't trace, or that the optimizer alone brings within 0.1 of the reference score, is redrawn. Up to 5 tries, then the last draw is kept.</td><td>Every task needs a real repair.</td></tr>
+<tr><td>Fair no-edit baseline</td><td>The unedited broken lens gets the same number of optimizer runs as the model's design.</td><td>Extra optimizer time can't be farmed as reward.</td></tr>
+<tr><td>Small tweaks polished away</td><td>The optimizer varies every radius, air gap and glass thickness. Small edits fall back into the same solution. The owner treats radius and gap edits as moves that choose a basin. A basin test on the camera set is still measuring the size threshold.</td><td>Only changes that move the lens to a better solution score.</td></tr>
+<tr><td>Focal length held</td><td>The optimizer holds EFL to the target in every polish.</td><td>Owner's point: bending a lens to hit the EFL earns nothing.</td></tr>
+<tr><td>Converged comparison</td><td>Evaluation only. The reference, the start and the final lens are each polished by chained short runs (up to 10) until the score stops improving.</td><td>Takes optimizer time out of the comparison, leaving the effect of the decisions alone. It is too slow to be part of the reward.</td></tr>
+<tr><td>Position-aware cementing</td><td>The cemented part compares which pairs are cemented, by position. A cement between the wrong pair, or between unmatched elements, counts as extra.</td><td>No credit for cementing the wrong pair.</td></tr>
+<tr><td>Bonus gates</td><td>The +0.3 bonus needs a broken cemented layout at the start, the patent's layout at the end, a lens that traces, and a total no lower than the no-edit baseline. It looks at the end lens, not at the CEMENT op.</td><td>No credit for cementing everything or for ending below the baseline.</td></tr>
+<tr><td>agy writes the text</td><td>Every model-facing sentence is in <code>phrases.json</code>, written by agy. No Claude prose is shown to the model.</td><td>Owner's rule: no Claude-written prose is shown to the trained model, so the text it learns from does not come from the model that built the gym.</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section id="switches" class="band">
+<div class="wrap">
+<h2>Context switches for the follow-up run, off for tonight</h2>
+<p>Two flags in <code>EnvConfig</code> add context: <code>optimizer_report</code> and <code>ray_report</code>. Both are off for tonight's run, which is the absolute baseline. The owner's rule: add context only if the baseline falls short.</p>
+<div class="two">
+<div>
+<h3>optimizer_report: after the spec</h3>
+<pre>Optimizer settings:
+- Method: 20 least-squares iterations (local trust-region method) after each round's edits
+- Objective: minimize RMS wavefront error at relative field points 0, 0.7, 1 and all spec wavelengths, holding focal length at 99.99
+- Variables: every surface radius, air gap, and glass thickness; glasses stay locked, and structure never changes (element count, cementing, stop)
+- Min back focal distance (image clearance): 56.58
+- Max total track (first surface to image): 123
+- Min glass thickness: 0.3</pre>
+</div>
+<div>
+<h3>ray_report: after each lens table</h3>
+<pre>surf y_mar aoi_mar y_chf aoi_chf
+1 12.4 15.1 -0.105 2.37
+2 12.5 -11.1 -0.046 1.71
+3 12.5 -17.9 -0.0415 2.6
+...
+8 5.52 -14.8 4.54 -8.38
+9 5.22 -23.2 4.45 -13.5
+10 5.13 -1.49 4.47 2.73</pre>
+<p class="mute" style="margin-top:8px">Starting lens of the sample episode. Surface 9 has the largest marginal-ray angle (&minus;23.2&deg;), the kind of clue the table is for.</p>
+</div>
+</div>
+<p style="margin-top:16px">A PNG lens drawing was considered. Per the training session, the Qwen3.5-9B checkpoint has vision, but images mid-episode need custom trainer work and cost hundreds to thousands of tokens a round. Text ray data comes first.</p>
+</div>
+</section>
+
+<section id="status" class="band sea2">
+<div class="wrap">
+<h2>Baseline status, 2026-12-10: round 1 mostly ran out of tokens</h2>
+<p class="mute">Preliminary, from the trainer's data as reported by the training session. Will be updated.</p>
+<p>First stock Qwen3.5-9B run, 12,288-token cap per turn: 5 tasks &times; 8 samples = 40 fix episodes.</p>
+<div class="figs">
+<div class="hot"><b>36 / 40</b><span>round 1 cut off mid-thought</span></div>
+<div><b>67%</b><span>malformed rounds</span></div>
+<div><b>&minus;0.78</b><span>mean reward</span></div>
+<div><b>+0.81</b><span>best reward</span></div>
+<div><b>20%</b><span>episodes with reward &gt; 0</span></div>
+</div>
+<div class="meter" role="img" aria-label="36 of 40 episodes cut off in round 1"><i style="width:90%"></i></div>
+<p class="mute">Episodes where round 1 was cut off while still thinking (90%).</p>
+<ul>
+<li>In those 36 episodes the round-1 report was agy's empty-turn line: <q>Your response was empty; reply with a valid lens table, an edit list, or DONE.</q></li>
+<li>Later rounds that did produce edits mostly broke tracing.</li>
+<li>Best episode, +0.81 on US8422143: <code>MOVE STOP 5</code>, then <code>SET R1</code>. A structural decision first, as intended.</li>
+<li>All 5 task groups show spread in reward, which GRPO needs to learn.</li>
+<li>These rewards were computed with the old structure score. Rewards are no longer comparable with this baseline. Tonight's 9B re-run (24,576-token cap per turn, 52,288 per episode) was built before the change. The 27B run was stopped.</li>
+<li>Next: the reward is settled. A proper smoke RL run comes in the next GPU window. The 9B re-run results are pending.</li>
+</ul>
+</div>
+</section>
+
+<footer id="sources" class="band">
+<div class="wrap">
+<h2 style="font-size:20px">Sources</h2>
+<p>Branch <code>optivibe-gym</code> at <code>e03c48ce</code>. Code: <code>gym/src/optivibe_gym/env.py</code> (episode flow, EnvConfig, baselines, reward, cement bonus, converged score, split), <code>perturb.py</code> (breakages), <code>edits.py</code> (ops, costs), <code>scoring.py</code> (optimizer, limits, score, patent agreement), <code>raydata.py</code> (ray table), <code>text/phrases.json</code> (all model-facing text, by agy). Decisions: <code>training/DECISIONS.md</code>. Prompts: tonight's baseline prompt and the same prompt with both switches on.</p>
+<p>Relevant commits: <code>ebf65294</code> optimizer settings block, <code>d9fb9c8f</code> ray block, <code>53cbf527</code> agy phrases, <code>d8af0443</code> cemented breakages and CEMENT op, <code>b829864d</code> per-lens limits, <code>fe85cf10</code> converged comparison, <code>0349ebd0</code> key point, <code>5e1f6cac</code> patent agreement and re-cementing decisions, <code>e03c48ce</code> patent agreement score and re-cementing bonus (2026-12-10).</p>
+<p>Baseline numbers come from the trainer, not the repo. Page dated 2026-12-10.</p>
+</div>
+</footer>
+
+</body>
+</html>
