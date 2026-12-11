@@ -35,6 +35,20 @@ Both ship with weight 0 (off). Weights are set by the owner after the measuremen
    optimizer_settings block must then not state a track limit: check how its slot renders None, and say so in the
    report; agy owns that phrase text, so don't rewrite it, just report if it needs a new phrase. Test: with
    None, polishing runs, no track operand is added, and the block has no track number.
+0d. **Edge thickness and edge air gap >= 0** (owner, direct, 2026-12-11: "keeping them non-negative (center
+   thickness, edge thickness, air gap, edge air gap) is good enough"). Today the optimizer bounds center glass
+   thickness (>= glass_t_min) and center air gaps (>= 0), and edits refuse a negative T. Nothing checks the edge, so
+   steep surfaces can cross at the rim. Add:
+   - Clear semi-apertures for the polished design from real rays: the on-axis marginal ray plus the full-field
+     upper and lower rim rays, max |y| per surface. Set them on the optic so optiland's existing `edge_thickness`
+     operand (`optiland/optimization/operand/lens.py`) works; don't change that operand or optiland's API.
+   - Optimizer operands: edge thickness >= 0 for every glass element and every internal air gap (min_val=0.0),
+     weighted like the track and BFD operands.
+   - Score breakdown: log `min_edge_glass` and `min_edge_air` (mm, polished design) every turn. No reward penalty
+     this round; the owner decides after seeing the logs how often the polished lens still violates them. Say in
+     the report whether the soft operands leave residual violations.
+   - Tests: a design with two surfaces crossing at the rim gets min_edge < 0 logged, and the polish with the new
+     operands moves it toward >= 0. Mutation-proof the operand (drop it, and the test goes red).
 0c. **Log the track ratio every turn** (owner, via llmtrainer). In each turn's score breakdown (the `terms`/detail
    dict that `score()` and the env's per-turn info return), add `track_ratio` = polished design's total track /
    reference lens's total track. In fix mode, also add `baseline_track_ratio` for the polished unedited start,
