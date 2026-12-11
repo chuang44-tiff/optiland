@@ -92,7 +92,7 @@ th{font-weight:800}
 <h1>Optical-design RL: can RL teach a small model an optical engineer's judgment?</h1>
 <p class="lead">Explore an RL pipeline for optical design, write it up for an optical conference, and open-source the pipeline (gym + trainer). The claim to support: RL teaches a 9B model better judgment about what to change, so the same optimizer reaches better lenses from its setups, and that gain has not saturated, which is the case for a 27B cluster run.</p>
 <div class="gatebox" style="margin:4px 0 14px;max-width:70ch"><b>Key point:</b> this is optical-engineer RL. The reward is for the engineer's decisions (which glass, which element to add or remove, where the stop goes, which radius or space to change), not for the optimizer's work. The student uses the optimizer too, as a real engineer does, and the same optimizer polishes every setup. <b>Ultimate goal:</b> reproduce the patent lens.</div>
-<div class="status"><b>Status:</b> stock-model baseline scheduled for the evening of 2026-12-10. The RL smoke step has run cleanly on the 9B.</div>
+<div class="status"><b>Status (2026-12-10):</b> Stage 0 passes. Stock 9B, uncapped thinking, 40 fix episodes: 13 beat the optimizer on the unedited lens, 5 close at least 30% of the gap, best 0.69; every patent has a start it beats. Weak spot: it restores a broken cemented layout in only 1-2 of 21 starts. Next: a small RL run.</div>
 <p class="who">All goals, settings and choices on this page are the project owner's decisions.</p>
 </div></header>
 
