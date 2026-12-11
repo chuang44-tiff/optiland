@@ -35,6 +35,11 @@ All numbers below are on **held-out patent families** unless marked otherwise.
 - [ ] Difficulty-weighted sampler; family-level train/test split frozen before training.
 - [x] Save a checkpoint every step (`--ckpt-dir`, `--resume last`; fork c8fb1b84, 5e36a007).
 - [ ] Step size: more tasks per step before more rounds per task; see `rl-step-size-and-scaling.md`.
+- [ ] Swap-path policy precision (owner 2026-12-11: after run 4): swap merges the LoRA into bf16 weights for vLLM, and after
+      run 3's 2 steps the merge rounding was ~3.7x the learned change (design.md in audits/2026-12-11-split-gen). Switch
+      swap to runtime LoRA in vLLM, as the server path does. Run 4 stays as is.
+- [ ] Step sizing on the pod: fill the vLLM servers (episodes per step) without lengthening the step, then as many steps as
+      the budget allows; freeze the held-out split by patent first (the pool is small, so watch for memorising lenses).
 - [ ] Track cap (owner 2026-12-11): run 4 trains at 1.10x the patent track (`track_frac`), with `track_ratio` and
       `baseline_track_ratio` logged per turn. If run 4 keeps hitting 1.10, reduce it. 1.10 may be loose for long
       lenses (the owner's view), so consider a size-aware cap such as min(1.10 x track, track + a fixed length).
