@@ -21,6 +21,12 @@ Both ship with weight 0 (off). Weights are set by the owner after the measuremen
 - `training/DECISIONS.md`: add one row for this decision when done.
 
 ## Items
+0. **Track limit 1.05x -> 1.1x** (owner, direct, 2026-12-11: "limiting the track in optimizer is a bit risky to me;
+   say less than 1.1x"). Change the `ScoreConfig.track_frac` default to 1.10. Update the test that pins 1.05
+   (`gym/tests/test_scoring.py`: assert against `ScoreConfig().track_frac`, not a literal). `limits` is part of the
+   `_measure` cache key, so polished lenses re-polish once; that is intended. Update the Limits row in
+   `training/DECISIONS.md`, and anything model-facing that states the limit (the optimizer_settings block reads
+   `limits.track_max`, so it follows automatically; confirm that). Do this item first and run the measurement (item 4) with it.
 1. **AOI load metric.** Per surface s, the rim angle a_s = |aoi_mar| + |aoi_chf| in degrees, from the real-ray block
    (marginal ray on axis, chief ray at full field). This is a first-order stand-in for the upper rim ray at full
    field. The metric is RMS over the refracting surfaces of a_s; also report max a_s. The term compares the model's
