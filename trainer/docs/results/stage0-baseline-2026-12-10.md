@@ -420,3 +420,32 @@ What the data says:
    cemented-fault starts as their own subset.
 7. Consider scoring the best traced design (or a smaller clip) if the last-design rule
    keeps producing large late-regression negatives.
+
+## 9. Addendum: offline re-score under the patent-agreement score (gym e03c48ce)
+
+Both runs' 80 logged final tables were re-scored on CPU with `converged_score_for` after the gym replaced
+`structure` with the patent-agreement score (weights agreement 0.35, principles 0.15, performance 0.50) and added
+the +0.3 re-cementing bonus. 39 of 40 starts rebuild identically at e03c48ce; US3622227 seed 4 now redraws
+differently and is excluded (39 episodes per run). Output: `~/optivibe-training/runs/stage0-rescore-e03c48ce/`.
+
+| | 12k cap | Uncapped |
+|---|---|---|
+| Traced on all three sides | 38/39 | 37/39 |
+| Converged gap closed > 0 | 10 | 11 |
+| Converged gap closed >= 0.3 | 4 | 5 |
+| Median / best converged closed | -0.01 / 0.68 | -0.02 / 0.70 |
+| Starts with a broken cemented layout | 21 | 21 |
+| ... final lens has the patent's cemented pairs again | 1 | 2 |
+| ... re-cementing bonus would be paid (traces, closed >= 0) | 1 | 2 |
+
+The bonus-eligible episodes are all US4213674 (tessar): seed 4 (split_cemented + remove_element, closed 0.11 / 0.28)
+and seed 7 (merge_doublet + swap_glass, closed 0.35, uncapped). So the stock 9B restores a broken cemented layout
+in 1-2 of 21 starts: this is the "before" number for the re-cementing target.
+
+The converged result (optimizer time removed) keeps the picture of sections 3-4: roughly a quarter of episodes
+beat the unedited lens, about one in eight close 30% or more. The gain is the decisions', not extra optimizer time.
+
+Caveat on agreement: median agreement with the patent is 0.83 for the broken start and 0.63-0.65 for the model's
+final lens, and only 1-2 of 39 final lenses agree more than their start. The start figure is the unpolished broken
+lens while the final is polished, so the two are not strictly comparable; a polished-baseline agreement is needed
+before concluding that the edits move lenses away from the patent.
