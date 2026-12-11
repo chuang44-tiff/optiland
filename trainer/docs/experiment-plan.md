@@ -35,6 +35,10 @@ All numbers below are on **held-out patent families** unless marked otherwise.
 - [ ] Difficulty-weighted sampler; family-level train/test split frozen before training.
 - [x] Save a checkpoint every step (`--ckpt-dir`, `--resume last`; fork c8fb1b84, 5e36a007).
 - [ ] Step size: more tasks per step before more rounds per task; see `rl-step-size-and-scaling.md`.
+- [ ] Track cap (owner 2026-12-11): run 4 trains at 1.10x the patent track (`track_frac`), with `track_ratio` and
+      `baseline_track_ratio` logged per turn. If run 4 keeps hitting 1.10, reduce it. 1.10 may be loose for long
+      lenses (the owner's view), so consider a size-aware cap such as min(1.10 x track, track + a fixed length).
+      Afterwards, re-polish run 4's saved designs with no cap on CPU and compare the success rate and lens growth.
 - [ ] Log the collapse monitors: reward std per group, entropy, gradient-norm spikes, template drift.
 - [ ] Track per-family scores, not only the mean.
 - [ ] 3 seeds.
