@@ -29,6 +29,7 @@ from optivibe_gym.scoring import (
     Limits,
     Measurement,
     ScoreConfig,
+    cemented_layout_matches,
     limits_from,
     measure,
     score,
@@ -69,6 +70,10 @@ class EnvConfig:
             only for gains beyond re-optimizing the previous design without
             edits (one extra optimization per round). Fix mode always uses
             its no-edit baseline.
+        cement_bonus: Fix-mode reward added when the start's cemented
+            layout differed from the patent's and the final lens has the
+            patent's cemented pairs again; paid only if the final lens traces
+            and scores no lower than the no-edit baseline.
         ray_report: Add the per-surface real-ray block (marginal and chief
             ray height and angle of incidence) after every table the model
             is shown. Off for the stock baseline.
@@ -94,6 +99,7 @@ class EnvConfig:
     fix_tries: int = 5
     design_no_edit_baseline: bool = False
     ray_report: bool = False
+    cement_bonus: float = 0.3
     optimizer_report: bool = False
     converged_runs: int = 10
     converged_tol: float = 1e-3
@@ -447,7 +453,10 @@ class Env:
             raise RuntimeError("no episode")
         cost = self.cfg.round_cost * max(0, ep.round - 1)
         if ep.mode == "fix":
-            return self._closed(ep, self._fix_baseline(ep)) - cost
+            base_total = self._fix_baseline(ep)
+            return (
+                self._closed(ep, base_total) + self._cement_bonus(ep, base_total) - cost
+            )
         if not ep.scores:
             return -1.0 - cost
         final = ep.current_total
@@ -456,6 +465,27 @@ class Env:
         else:
             gain = max(0.0, final - ep.scores[0])
         return final + self.cfg.improvement_bonus * gain - cost
+
+    def _cement_bonus(self, ep: _Episode, base_total: float) -> float:
+        """Re-cementing credit: the start's cemented layout was broken and the
+        final lens has the patent's cemented pairs again, without ending below
+        the no-edit baseline.
+        """
+        if (
+            not self.cfg.cement_bonus
+            or ep.n_opt == 0
+            or ep.start is None
+            or ep.base is None
+            or ep.current_total <= -1.0
+            or ep.current_total < base_total
+        ):
+            return 0.0
+        ref = ep.row.design
+        if cemented_layout_matches(ep.start, ref):
+            return 0.0
+        if not cemented_layout_matches(ep.base, ref):
+            return 0.0
+        return self.cfg.cement_bonus
 
     def _fix_baseline(self, ep: _Episode) -> float:
         """Score of the broken start after as many optimizations as the model's

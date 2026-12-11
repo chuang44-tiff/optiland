@@ -11,6 +11,8 @@ from optivibe_gym.patent_loader import row_to_design
 from optivibe_gym.scoring import (
     Limits,
     ScoreConfig,
+    agreement_detail,
+    cemented_layout_matches,
     limits_from,
     measure,
     optimize,
@@ -44,10 +46,10 @@ def test_reference_scores_itself_at_the_weight_sum(doublet):
     """Model == reference gives every term at its maximum of 1."""
     _, efl, ref = doublet
     terms = score(ref, ref, efl, CFG)
-    assert terms["structure"] == pytest.approx(1.0)
+    assert terms["agreement"] == pytest.approx(1.0)
     assert terms["performance"] == pytest.approx(1.0)
     assert terms["total"] == pytest.approx(
-        CFG.w_structure + CFG.w_principles + CFG.w_performance
+        CFG.w_agreement + CFG.w_principles + CFG.w_performance
     )
 
 
@@ -120,3 +122,55 @@ def test_optimizer_holds_total_track(doublet):
     lim = Limits(bfd_min=None, track_max=0.97 * track, glass_t_min=0.3)
     out = optimize(design, efl, LIMIT_CFG, lim)
     assert _track(out) < track
+
+
+def test_agreement_is_perfect_for_the_patent_itself(doublet):
+    design = doublet[0]
+    detail = agreement_detail(design, design)
+    for part in ("elements", "cemented", "gaps", "stop", "agreement"):
+        assert detail[part] == pytest.approx(1.0)
+
+
+def test_splitting_the_cemented_pair_costs_the_cemented_part(doublet):
+    """Two singlets with an air gap still match element by element, but the
+    cemented pair is gone; cementing them again restores it."""
+    from optivibe_gym.edits import apply_edits
+
+    design = doublet[0]
+    split = copy.deepcopy(design)
+    split.surfaces.insert(
+        1, copy.deepcopy(split.surfaces[1])
+    )  # second surface of the crown, now followed by air
+    split.surfaces[1].glass = None
+    split.surfaces[1].thickness = 0.5
+    split.surfaces[0].thickness = design.surfaces[0].thickness
+    detail = agreement_detail(split, design)
+    assert detail["cemented"] == 0.0
+    assert detail["elements"] > 0.9
+    assert not cemented_layout_matches(split, design)
+    fixed, _ = apply_edits(split, "CEMENT 2", 3)
+    assert cemented_layout_matches(fixed, design)
+    assert agreement_detail(fixed, design)["agreement"] > detail["agreement"]
+
+
+def test_a_missing_element_shifts_the_alignment_instead_of_breaking_it(doublet):
+    """Removing the flint leaves the crown matched to the crown."""
+    design = doublet[0]
+    singlet = copy.deepcopy(design)
+    singlet.surfaces[0].thickness += singlet.surfaces[1].thickness
+    del singlet.surfaces[1]
+    detail = agreement_detail(singlet, design)
+    assert 0.2 < detail["elements"] < 0.6
+    assert detail["cemented"] == 0.0
+
+
+def test_cementing_the_wrong_pair_is_not_the_patent_layout():
+    """Position matters: a cement in the wrong place does not count."""
+    from test_stabilise import TRIPLET
+
+    from optivibe_gym.edits import apply_edits
+
+    triplet = row_to_design(copy.deepcopy(TRIPLET)).design
+    wrong, _ = apply_edits(triplet, "CEMENT 2", 3)
+    assert not cemented_layout_matches(wrong, triplet)
+    assert agreement_detail(wrong, triplet)["cemented"] == 0.0

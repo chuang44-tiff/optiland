@@ -207,3 +207,29 @@ def test_optimizer_settings_are_stated_only_when_asked(tmp_path):
     assert block[0] in on
     assert block[0] not in off
     assert f"{env._ep.limits.track_max:.4g}" in block[0]
+
+
+def test_cement_bonus_pays_only_for_restoring_the_patent_cemented_layout(tmp_path):
+    """Start split, end cemented as in the patent, not below the baseline:
+    bonus. Already cemented at the start, or ending below the baseline: none."""
+    import copy as _copy
+
+    from optivibe_gym.edits import apply_edits
+
+    env = make_env(tmp_path)
+    env.reset("TEST-doublet", mode="fix", seed=0)
+    ep = env._ep
+    patent = ep.row.design
+    split = _copy.deepcopy(patent)
+    split.surfaces.insert(1, _copy.deepcopy(split.surfaces[1]))
+    split.surfaces[1].glass = None
+    split.surfaces[1].thickness = 0.5
+    rejoined, _ = apply_edits(split, "CEMENT 2", 3)
+
+    ep.start, ep.base, ep.n_opt, ep.current_total = split, rejoined, 1, 0.5
+    assert env._cement_bonus(ep, 0.4) == pytest.approx(env.cfg.cement_bonus)
+    assert env._cement_bonus(ep, 0.6) == 0.0  # below the no-edit baseline
+    ep.base = split
+    assert env._cement_bonus(ep, 0.4) == 0.0  # still split
+    ep.start, ep.base = patent, rejoined
+    assert env._cement_bonus(ep, 0.4) == 0.0  # nothing was broken

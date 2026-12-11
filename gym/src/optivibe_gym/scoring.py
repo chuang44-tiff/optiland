@@ -55,7 +55,8 @@ class ScoreConfig:
             at a small scale, and never above a glass's starting value.
         vary_glass_thickness: Whether glass thicknesses are variables; False
             varies only radii and air gaps (the faster smoke-test setting).
-        w_structure: Weight of the structure comparison.
+        w_agreement: Weight of the agreement with the patent lens
+            (``agreement_score``).
         w_principles: Weight of the design-principle checks.
         w_performance: Weight of the wavefront performance term.
     """
@@ -71,9 +72,9 @@ class ScoreConfig:
     track_frac: float = 1.05
     glass_t_floor: float = 0.3
     vary_glass_thickness: bool = True
-    w_structure: float = 0.25
-    w_principles: float = 0.20
-    w_performance: float = 0.45
+    w_agreement: float = 0.35
+    w_principles: float = 0.15
+    w_performance: float = 0.50
 
     @classmethod
     def smoke(cls) -> ScoreConfig:
@@ -467,6 +468,189 @@ def structure_score(model: Design, ref: Design) -> float:
     return sum(parts) / len(parts)
 
 
+@dataclass(frozen=True)
+class _Element:
+    """One glass element, in scale-free terms (lengths over the patent's track)."""
+
+    n: float
+    v: float
+    power: float
+    bending: float
+    thickness: float
+    gap_after: float | None
+    cemented_to_next: bool
+
+
+def _elements(design: Design, scale: float) -> tuple[list[_Element], int]:
+    """The glass elements of a design and the number of them before the stop.
+
+    Args:
+        design: The design.
+        scale: Length unit, normally the patent lens's track length.
+
+    Returns:
+        The elements in order, and how many come before the stop surface.
+    """
+    surfaces = design.surfaces
+    out: list[_Element] = []
+    stop = design.stop_index
+    before_stop = 0
+    for i, s in enumerate(surfaces[:-1]):
+        if s.glass is None:
+            continue
+        if stop is not None and i < stop:
+            before_stop += 1
+        nxt = surfaces[i + 1]
+        c1 = 0.0 if math.isinf(s.radius) else 1.0 / s.radius
+        c2 = 0.0 if math.isinf(nxt.radius) else 1.0 / nxt.radius
+        bending = (c1 + c2) / (c1 - c2) if abs(c1 - c2) > 1e-12 else 0.0
+        cemented = nxt.glass is not None
+        out.append(
+            _Element(
+                n=s.glass.n,
+                v=s.glass.v,
+                power=(s.glass.n - 1.0) * (c1 - c2) * scale,
+                bending=max(-10.0, min(10.0, bending)),
+                thickness=s.thickness / scale,
+                gap_after=None
+                if cemented or i + 1 >= len(surfaces) - 1
+                else nxt.thickness / scale,
+                cemented_to_next=cemented,
+            )
+        )
+    return out, before_stop
+
+
+def _element_sim(a: _Element, b: _Element) -> float:
+    """Similarity of two elements in [0, 1]: glass, power, bending, thickness."""
+    glass = math.exp(-(abs(a.n - b.n) / 0.05 + abs(a.v - b.v) / 10.0))
+    power = math.exp(-abs(a.power - b.power) / (0.25 * abs(b.power) + 0.2))
+    bending = math.exp(-abs(a.bending - b.bending) / 1.0)
+    thick = math.exp(-abs(a.thickness - b.thickness) / (0.5 * b.thickness + 0.005))
+    return (glass + power + bending + thick) / 4.0
+
+
+def _align(model: list[_Element], ref: list[_Element]) -> list[tuple[int, int, float]]:
+    """Order-preserving element alignment maximising total similarity.
+
+    An extra or missing element is skipped instead of shifting every later
+    comparison (Needleman-Wunsch with no gap cost).
+
+    Returns:
+        ``(model index, ref index, similarity)`` per matched pair, in order.
+    """
+    m, r = len(model), len(ref)
+    sim = [[_element_sim(model[i], ref[j]) for j in range(r)] for i in range(m)]
+    best = [[0.0] * (r + 1) for _ in range(m + 1)]
+    for i in range(m - 1, -1, -1):
+        for j in range(r - 1, -1, -1):
+            best[i][j] = max(
+                sim[i][j] + best[i + 1][j + 1], best[i + 1][j], best[i][j + 1]
+            )
+    pairs, i, j = [], 0, 0
+    while i < m and j < r:
+        if math.isclose(best[i][j], sim[i][j] + best[i + 1][j + 1]):
+            pairs.append((i, j, sim[i][j]))
+            i, j = i + 1, j + 1
+        elif best[i][j] == best[i + 1][j]:
+            i += 1
+        else:
+            j += 1
+    return pairs
+
+
+AGREEMENT_PARTS = {"elements": 0.45, "cemented": 0.25, "gaps": 0.15, "stop": 0.15}
+
+
+def agreement_detail(model: Design, ref: Design) -> dict[str, float]:
+    """How much a lens agrees with the patent lens, part by part.
+
+    Elements are aligned in order, so an inserted or removed element shifts
+    the match rather than breaking every later comparison.
+
+    - ``elements``: summed similarity of matched elements (glass, power,
+      bending, thickness) over the larger element count, so unmatched
+      elements count against it;
+    - ``cemented``: which element pairs are cemented, by position (Jaccard
+      over the patent's pairs and the model's pairs mapped through the
+      alignment; a cement between unmatched elements counts as extra);
+    - ``gaps``: air spaces between consecutive patent elements whose matches
+      are also consecutive in the model;
+    - ``stop``: whether the stop sits in the same gap.
+
+    Args:
+        model: The model's design (normally polished).
+        ref: The patent design.
+
+    Returns:
+        Each part in [0, 1], plus ``agreement``, their weighted sum
+        (``AGREEMENT_PARTS``).
+    """
+    scale = _track(ref) or 1.0
+    a, a_stop = _elements(model, scale)
+    b, b_stop = _elements(ref, scale)
+    pairs = _align(a, b)
+    to_ref = {i: j for i, j, _ in pairs}
+    elements = sum(p for _, _, p in pairs) / max(len(a), len(b), 1)
+
+    ref_cem = {(j, j + 1) for j, e in enumerate(b[:-1]) if e.cemented_to_next}
+    mod_cem: set[tuple[Any, Any]] = set()
+    for i, e in enumerate(a[:-1]):
+        if e.cemented_to_next:
+            j0, j1 = to_ref.get(i), to_ref.get(i + 1)
+            mod_cem.add((j0, j1) if j0 is not None and j1 is not None else ("extra", i))
+    union = ref_cem | mod_cem
+    cemented = len(ref_cem & mod_cem) / len(union) if union else 1.0
+
+    ref_gaps = [
+        (j, e.gap_after) for j, e in enumerate(b[:-1]) if e.gap_after is not None
+    ]
+    from_ref = {j: i for i, j, _ in pairs}
+    gap_sims = []
+    for j, g in ref_gaps:
+        i0, i1 = from_ref.get(j), from_ref.get(j + 1)
+        if i0 is None or i1 is None or i1 != i0 + 1 or a[i0].gap_after is None:
+            gap_sims.append(0.0)
+            continue
+        gap_sims.append(math.exp(-abs(a[i0].gap_after - g) / (0.25 * g + 0.01)))
+    gaps = sum(gap_sims) / len(gap_sims) if gap_sims else 1.0
+
+    # the stop's gap, counted in matched elements on each side
+    before_model = sum(1 for i, _, _ in pairs if i < a_stop)
+    before_ref = sum(1 for _, j, _ in pairs if j < b_stop)
+    stop = 1.0 / (1.0 + abs(before_model - before_ref))
+
+    out = {"elements": elements, "cemented": cemented, "gaps": gaps, "stop": stop}
+    out["agreement"] = sum(AGREEMENT_PARTS[k] * out[k] for k in AGREEMENT_PARTS)
+    return out
+
+
+def agreement_score(model: Design, ref: Design) -> float:
+    """Agreement of a lens with the patent lens, in [0, 1].
+
+    Args:
+        model: The model's design (normally polished).
+        ref: The patent design.
+
+    Returns:
+        The weighted sum of ``agreement_detail``'s parts.
+    """
+    return agreement_detail(model, ref)["agreement"]
+
+
+def cemented_layout_matches(model: Design, ref: Design) -> bool:
+    """True when the same element pairs are cemented as in the patent lens.
+
+    Args:
+        model: The model's design.
+        ref: The patent design.
+
+    Returns:
+        Whether the position-aware cemented check is perfect.
+    """
+    return agreement_detail(model, ref)["cemented"] >= 1.0 - 1e-9
+
+
 def _ratio_score(value: float, ref: float) -> float:
     """1 at or below the reference, halving for each doubling above it."""
     if not math.isfinite(value):
@@ -535,13 +719,13 @@ def score(
     efl_err = abs(abs(model.efl) - abs(target_efl)) / abs(target_efl)
     gate = -min(1.0, max(0.0, efl_err / cfg.efl_tol - 1.0))
     terms = {
-        "structure": structure_score(model.design, ref.design),
+        "agreement": agreement_score(model.design, ref.design),
         "principles": principles_score(model, ref),
         "performance": performance_score(model, ref),
         "gate_efl": gate,
     }
     terms["total"] = (
-        cfg.w_structure * terms["structure"]
+        cfg.w_agreement * terms["agreement"]
         + cfg.w_principles * terms["principles"]
         + cfg.w_performance * terms["performance"]
         + gate
