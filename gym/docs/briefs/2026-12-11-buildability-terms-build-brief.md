@@ -26,8 +26,10 @@ Both ship with weight 0 (off). Weights are set by the owner after the measuremen
    (`gym/tests/test_scoring.py`: assert against `ScoreConfig().track_frac`, not a literal). `limits` is part of the
    `_measure` cache key, so polished lenses re-polish once; that is intended. Update the Limits row in
    `training/DECISIONS.md`, and anything model-facing that states the limit (the optimizer_settings block reads
-   `limits.track_max`, so it follows automatically; confirm that). Do this item first and run the measurement (item 4) with it.
-0b. **"No cap" must work** (owner is weighing a run with no track cap; NOT decided, so the default stays 1.10).
+   `limits.track_max`, so it follows automatically; confirm that).
+   DECISIONS.md reason (owner's words, paraphrased): the cap forces the model to make the intended design decision to
+   recover performance; without it, the model can simply grow the lens to buy performance. Do this item first and run the measurement (item 4) with it.
+0b. **"No cap" must work** (owner decided 2026-12-11: run 4 keeps the 1.10 cap; None stays available as an option).
    Today `track_frac=None` raises (`None * track` in `limits_for`), and `inf` would add an operand with infinite
    max_val and zero weight. Make `track_frac=None` mean no track operand and `track_max=None`. The
    optimizer_settings block must then not state a track limit: check how its slot renders None, and say so in the
