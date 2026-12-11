@@ -1,0 +1,92 @@
+diff --git a/trainer/scripts/smoke_grpo.py b/trainer/scripts/smoke_grpo.py
+index eff9d2f6..6ec2a989 100644
+--- a/trainer/scripts/smoke_grpo.py
++++ b/trainer/scripts/smoke_grpo.py
+@@ -154,6 +154,8 @@ def main():
+     ap.add_argument("--rank", type=int, default=16)
+     ap.add_argument("--gpu-util", type=float, default=0.80)
+     ap.add_argument("--eager", action="store_true", help="vLLM without CUDA graphs (faster load, slower decode)")
++    ap.add_argument("--mtp", type=int, default=0,
++                    help="MTP speculative decoding with K draft tokens (0 = off, default)")
+     ap.add_argument("--budget-min", type=float, default=100)
+     ap.add_argument("--seed", type=int, default=0)
+     ap.add_argument("--check-n", type=int, default=32, help="reasoning-check problems before and after (0 = skip)")
+@@ -254,7 +256,7 @@ def run(args, job):
+         job.set(note=job.d["note"] + " | loading vLLM")
+         gen = VLLMSwapGenerator(args.model, model, max_new_tokens=args.max_new, gpu_util=args.gpu_util,
+                                 max_model_len=args.max_total + args.max_new, max_num_seqs=args.tasks * args.group,
+-                                enforce_eager=args.eager, seed=args.seed, device="cuda:0")
++                                enforce_eager=args.eager, seed=args.seed, device="cuda:0", mtp_k=args.mtp)
+         model.to("cuda:0")
+     print(f"[{time.time()-T0:.0f}s] generator ready", flush=True)
+ 
+diff --git a/trainer/src/optivibe_trainer/vllm_gen.py b/trainer/src/optivibe_trainer/vllm_gen.py
+index 5dda8f3b..70367f90 100644
+--- a/trainer/src/optivibe_trainer/vllm_gen.py
++++ b/trainer/src/optivibe_trainer/vllm_gen.py
+@@ -58,12 +58,21 @@ def lora_merged_weights(model, compute_device=None):
+ class VLLMSwapGenerator:
+     def __init__(self, model_path, train_model, max_new_tokens=2048, temperature=1.0, gpu_util=0.80,
+                  max_model_len=16384, max_num_seqs=32, enforce_eager=False, seed=0, device=None, log=print,
+-                 **llm_kwargs):
++                 mtp_k=0, **llm_kwargs):
+         os.environ.setdefault("VLLM_ENABLE_V1_MULTIPROCESSING", "0")
+         from vllm import LLM, SamplingParams
+         self.train_model, self.log = train_model, log
+         # train_model=None: plain generator for evaluation (no swapping, vLLM keeps the card)
+         self.device = device or (next(train_model.parameters()).device if train_model is not None else None)
++        self.mtp_k = mtp_k
++        self._drafter_host = []
++        if mtp_k > 0:
++            # MTP speculative decoding: rejection sampling keeps the target distribution. Off unless asked.
++            llm_kwargs["speculative_config"] = {"method": "mtp", "num_speculative_tokens": mtp_k}
++            if train_model is not None:
++                # llm.sleep(level=2) discards the drafter's weights too; keep BASE copies (LoRA never touches
++                # the MTP layer or the embeddings) to reload on every wake
++                self._drafter_host = self._read_drafter_weights(model_path)
+         self.llm = LLM(model=model_path, dtype="bfloat16", enable_sleep_mode=True, gpu_memory_utilization=gpu_util,
+                        max_model_len=max_model_len, max_num_seqs=max_num_seqs, enforce_eager=enforce_eager,
+                        enable_prefix_caching=True, seed=seed, **llm_kwargs)
+@@ -74,8 +83,32 @@ class VLLMSwapGenerator:
+         if train_model is not None:
+             self.sleep()   # the trainer is about to place / use its model on the GPU
+ 
++    @staticmethod
++    def _read_drafter_weights(model_path):
++        import glob
++        from safetensors import safe_open
++        out = []
++        for f in sorted(glob.glob(os.path.join(model_path, "*.safetensors"))):
++            with safe_open(f, framework="pt", device="cpu") as sf:
++                for name in sf.keys():
++                    if name.startswith("mtp.") or name.endswith("language_model.embed_tokens.weight"):
++                        out.append((name, sf.get_tensor(name)))
++        return out
++
++    def _runner(self):
++        return self.llm.llm_engine.model_executor.driver_worker.model_runner
++
+     def _runner_model(self):
+-        return self.llm.llm_engine.model_executor.driver_worker.model_runner.model
++        return self._runner().model
++
++    def _reload_drafter(self):
++        try:
++            drafter_model = self._runner().drafter.model
++        except AttributeError as e:
++            raise RuntimeError(f"MTP drafter not reachable at model_runner.drafter.model: {e}") from e
++        loaded = drafter_model.load_weights(iter(self._drafter_host))
++        if not loaded:
++            raise RuntimeError("MTP drafter load_weights loaded nothing; refusing to decode with an unloaded drafter")
+ 
+     def sleep(self):
+         if self.awake:
+@@ -92,6 +125,8 @@ class VLLMSwapGenerator:
+         self.llm.wake_up(tags=["weights"])
+         with torch.no_grad():
+             self._runner_model().load_weights(lora_merged_weights(self.train_model, compute_device="cuda:0"))
++            if self._drafter_host:
++                self._reload_drafter()
+         self.llm.wake_up(tags=["kv_cache"])
+         self.llm.reset_prefix_cache()
+         self.awake = True

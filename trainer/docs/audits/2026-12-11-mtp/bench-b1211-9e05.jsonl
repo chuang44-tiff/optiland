@@ -1,0 +1,17 @@
+{"label": "load", "spec": true, "s": 228.4, "t": "21:57:05"}
+{"label": "mtp warm", "ctx": 1000, "n": 1, "new": 256, "s": 2.3, "tok_s": 110.8, "per_seq_tok_s": 110.8, "accept": null, "mean_lp": -0.579, "nan_lps": 0, "t": "21:57:08"}
+{"label": "mtp single", "ctx": 1000, "n": 1, "new": 2048, "s": 13.8, "tok_s": 148.8, "per_seq_tok_s": 148.8, "accept": null, "mean_lp": -0.715, "nan_lps": 0, "t": "21:57:21"}
+{"label": "mtp single", "ctx": 31999, "n": 1, "new": 2048, "s": 22.4, "tok_s": 91.4, "per_seq_tok_s": 91.4, "accept": null, "mean_lp": -0.669, "nan_lps": 0, "t": "21:57:44"}
+{"label": "mtp single", "ctx": 80000, "n": 1, "new": 2048, "s": 37.4, "tok_s": 54.8, "per_seq_tok_s": 54.8, "accept": null, "mean_lp": -0.824, "nan_lps": 0, "t": "21:58:21"}
+{"label": "mtp batch8", "ctx": 1000, "n": 8, "new": 2048, "s": 18.1, "tok_s": 904.4, "per_seq_tok_s": 113.0, "accept": null, "mean_lp": -0.836, "nan_lps": 0, "t": "21:58:39"}
+{"label": "mtp batch48", "ctx": 1000, "n": 48, "new": 1024, "s": 16.1, "tok_s": 3056.9, "per_seq_tok_s": 63.7, "accept": null, "mean_lp": -0.733, "nan_lps": 0, "t": "21:58:55"}
+{"label": "load", "spec": true, "s": 212.5, "t": "22:02:40"}
+{"label": "host weights", "n": 775, "drafter": 16, "t": "22:02:40"}
+{"label": "swap before-sleep", "ctx": 1000, "n": 1, "new": 2048, "s": 17.7, "tok_s": 115.8, "per_seq_tok_s": 115.8, "accept": null, "mean_lp": -1.28, "nan_lps": 0, "t": "22:02:58"}
+{"label": "load", "spec": false, "s": 186.5, "t": "22:06:19"}
+{"label": "plain warm", "ctx": 1000, "n": 1, "new": 256, "s": 3.6, "tok_s": 71.9, "per_seq_tok_s": 71.9, "accept": null, "mean_lp": -0.607, "nan_lps": 0, "t": "22:06:22"}
+{"label": "plain single", "ctx": 1000, "n": 1, "new": 2048, "s": 22.8, "tok_s": 89.7, "per_seq_tok_s": 89.7, "accept": null, "mean_lp": -1.187, "nan_lps": 0, "t": "22:06:45"}
+{"label": "plain single", "ctx": 31999, "n": 1, "new": 2048, "s": 25.8, "tok_s": 79.3, "per_seq_tok_s": 79.3, "accept": null, "mean_lp": -0.608, "nan_lps": 0, "t": "22:07:11"}
+{"label": "plain single", "ctx": 80000, "n": 1, "new": 2048, "s": 29.8, "tok_s": 68.7, "per_seq_tok_s": 68.7, "accept": null, "mean_lp": -0.812, "nan_lps": 0, "t": "22:07:41"}
+{"label": "plain batch8", "ctx": 1000, "n": 8, "new": 2048, "s": 24.0, "tok_s": 682.7, "per_seq_tok_s": 85.3, "accept": null, "mean_lp": -0.783, "nan_lps": 0, "t": "22:08:05"}
+{"label": "plain batch48", "ctx": 1000, "n": 48, "new": 1024, "s": 16.7, "tok_s": 2949.3, "per_seq_tok_s": 61.4, "accept": null, "mean_lp": -0.724, "nan_lps": 0, "t": "22:08:22"}
