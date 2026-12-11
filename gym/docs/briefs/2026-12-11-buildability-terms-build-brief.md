@@ -56,6 +56,9 @@ Both ship with weight 0 (off). Weights are set by the owner after the measuremen
      where it does. A term that can't separate them is useless.
    - Also report the Spearman correlation between the two terms over all lenses (if they are redundant, the owner
      may keep only AOI).
+   - Report each lens's track ratio (polished track / patent track) and agreement score beside its AOI load, plus the
+     correlation between AOI load and track ratio. Owner, 2026-12-11: pushing AOI too low lengthens the track. The
+     1.05x track limit, the agreement term and the 1.2 cap should counter that; the numbers must show it.
    - Write CSV plus a markdown summary to `trainer/docs/`? NO. Write to `gym/docs/results/` (create it).
 
 ## Tests (each must be proven load-bearing: break the code, watch it go red)
