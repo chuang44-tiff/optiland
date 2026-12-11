@@ -112,14 +112,40 @@ def test_resumed_adapter_comes_from_the_checkpoint(runs):
             assert torch.equal(v, ref[k]), k
 
 
-def test_resume_refuses_an_incomplete_checkpoint(runs, tmp_path):
-    """A save cut short (trainer_state.json is written last) must not restart silently from step 0."""
+def _resume_cmd(tmp_path, ck, resume, out="o"):
+    return [sys.executable, SCRIPT, "--dry", "--model", MODEL, "--env", "toy", "--out", str(tmp_path / out),
+            "--job-file", str(tmp_path / out / "job.json"), "--steps", "2", "--tasks", "1", "--group", "2",
+            "--check-n", "0", "--workers", "1", "--max-new", "8", "--ckpt-dir", str(ck), "--resume", resume]
+
+
+def test_resume_last_falls_back_from_an_incomplete_newest_checkpoint(runs, tmp_path):
+    """A save cut short (trainer_state.json is written last): fall back to the previous complete checkpoint."""
     ck = tmp_path / "ck"
     shutil.copytree(runs["A_ck"], ck)
     os.remove(ck / "checkpoint-2" / "trainer_state.json")
-    cmd = [sys.executable, SCRIPT, "--dry", "--model", MODEL, "--env", "toy", "--out", str(tmp_path / "o"),
-           "--ckpt-dir", str(ck), "--resume", "last"]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    os.makedirs(tmp_path / "o")
+    r = subprocess.run(_resume_cmd(tmp_path, ck, "last"), capture_output=True, text=True, timeout=900)
+    log = r.stdout + r.stderr
+    assert r.returncode == 0, log[-3000:]
+    assert "resume: checkpoint-2 incomplete (missing trainer_state.json), falling back to checkpoint-1" in log, log[-1500:]
+    assert " step 2: " in log and " step 1: " not in log, "must run step 2 again, not restart from step 0"
+    assert json.load(open(ck / "checkpoint-2" / "trainer_state.json"))["global_step"] == 2
+
+
+def test_resume_last_errors_when_every_checkpoint_is_incomplete(runs, tmp_path):
+    ck = tmp_path / "ck"
+    shutil.copytree(runs["A_ck"], ck)
+    os.remove(ck / "checkpoint-1" / "optimizer.pt")
+    os.remove(ck / "checkpoint-2" / "trainer_state.json")
+    r = subprocess.run(_resume_cmd(tmp_path, ck, "last"), capture_output=True, text=True, timeout=300)
+    assert r.returncode != 0 and "no complete checkpoint" in r.stderr, r.stderr[-1500:]
+
+
+def test_explicit_resume_path_to_an_incomplete_checkpoint_refuses(runs, tmp_path):
+    ck = tmp_path / "ck"
+    shutil.copytree(runs["A_ck"], ck)
+    os.remove(ck / "checkpoint-2" / "trainer_state.json")
+    r = subprocess.run(_resume_cmd(tmp_path, ck, str(ck / "checkpoint-2")), capture_output=True, text=True, timeout=300)
     assert r.returncode != 0 and "incomplete" in r.stderr and "trainer_state.json" in r.stderr, r.stderr[-1500:]
 
 

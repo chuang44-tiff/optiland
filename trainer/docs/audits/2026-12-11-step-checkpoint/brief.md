@@ -48,3 +48,13 @@ command). Required:
 - Do not commit or push; report the diff and exact test output.
 - Consult the advisor before choosing the approach and before reporting done; when it says skip a read,
   read the source anyway.
+
+## Round 2 (owner, 2026-12-11 ~09:00): fall back instead of refusing
+Owner decision: when `--resume last` finds the newest `checkpoint-*` incomplete (any of the five required
+files missing), fall back to the newest COMPLETE checkpoint, printing one line
+`resume: checkpoint-N incomplete (missing <file>), falling back to checkpoint-M`. If none is complete,
+`ap.error`. An explicit `--resume PATH` to an incomplete checkpoint still refuses (the user named it).
+Do not use `get_last_checkpoint` alone for this (it picks the newest regardless). Update
+`test_resume_refuses_an_incomplete_checkpoint` accordingly and add: newest incomplete -> resumes from the
+previous one (assert the log line and that it runs step 2 again); all incomplete -> error; explicit PATH
+incomplete -> error. Mutation: make the fallback return the newest regardless, show red; restore by sha256.

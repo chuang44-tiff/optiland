@@ -10,6 +10,7 @@ Stops cleanly at --steps or when --budget-min runs out (the step in flight finis
 import argparse
 import contextlib
 import functools
+import glob
 import json
 import os
 import random
@@ -94,6 +95,14 @@ def task_keys(data_dir, n_steps, tasks_per_step, group, seed, modes=("fix",)):
     return keys
 
 
+def missing_files(path):
+    """Files a resumable Trainer checkpoint needs. Trainer's save is not atomic (trainer_state.json is written
+    last) and its load skips a missing optimizer/scheduler/trainer_state with only a warning, i.e. restarts
+    from step 0, so an incomplete checkpoint must never be loaded."""
+    return [f for f in ("adapter_model.safetensors", "optimizer.pt", "scheduler.pt", "rng_state.pth",
+                        "trainer_state.json") if not os.path.isfile(os.path.join(path, f))]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="/media/linuxmachine/SSDVolume1/models/Qwen3.8-27B")
@@ -132,17 +141,31 @@ def main():
     if args.resume == "last":
         if not args.ckpt_dir:
             ap.error("--resume last needs --ckpt-dir")
-        from transformers.trainer_utils import get_last_checkpoint
-        args.resume = get_last_checkpoint(args.ckpt_dir) if os.path.isdir(args.ckpt_dir) else None
-        if args.resume is None:
+        found = sorted(glob.glob(os.path.join(args.ckpt_dir, "checkpoint-*")),
+                       key=lambda d: int(d.rsplit("-", 1)[1]) if d.rsplit("-", 1)[1].isdigit() else -1)
+        found = [d for d in found if os.path.isdir(d) and d.rsplit("-", 1)[1].isdigit()]
+        if not found:
             ap.error(f"--resume last: no checkpoint-* in {args.ckpt_dir}")
+        # Fall back to the newest COMPLETE checkpoint (a save cut short leaves the newest one incomplete).
+        args.resume = None
+        skipped = []
+        for d in reversed(found):
+            miss = missing_files(d)
+            if not miss:
+                args.resume = d
+                break
+            skipped.append((d, miss))
+        if args.resume is None:
+            ap.error(f"--resume last: no complete checkpoint in {args.ckpt_dir} "
+                     f"(newest {os.path.basename(found[-1])} is missing {', '.join(skipped[0][1])})")
+        if skipped:
+            print(f"resume: {os.path.basename(skipped[0][0])} incomplete (missing {skipped[0][1][0]}), "
+                  f"falling back to {os.path.basename(args.resume)}", flush=True)
     elif args.resume and not os.path.isdir(args.resume):
         ap.error(f"--resume: {args.resume} is not a directory")
-    if args.resume:
-        # Trainer's save is not atomic (trainer_state.json is written last) and its load skips a missing
-        # optimizer/scheduler or trainer_state with only a warning, i.e. restarts from step 0. Refuse instead.
-        missing = [f for f in ("adapter_model.safetensors", "optimizer.pt", "scheduler.pt", "rng_state.pth",
-                               "trainer_state.json") if not os.path.isfile(os.path.join(args.resume, f))]
+    elif args.resume:
+        # An explicit PATH is refused when incomplete (the user named it).
+        missing = missing_files(args.resume)
         if missing:
             ap.error(f"--resume: {args.resume} is incomplete (a save cut short?), missing {', '.join(missing)}")
     if args.memtest and args.dry and args.memtest < 40:
