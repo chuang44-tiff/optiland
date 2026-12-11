@@ -29,7 +29,9 @@ All numbers below are on **held-out patent families** unless marked otherwise.
 
 ## Stage 1: Main RL run (9B, fix mode)
 
-- [ ] Set the real-run config: `epsilon_high`, `scale_rewards`, loss type; record it in the run dir.
+- [ ] Set the real-run config: `epsilon_high`, `scale_rewards`, loss type, LoRA rank (smoke default r16/alpha 32 on text
+      linear layers; pilot 16 vs 32-64); record it in the run dir. Training is LoRA, not full fine-tuning (memory on
+      one 96 GB card shared with vLLM). LoRA vs full fine-tuning on hard cemented-fault starts is a later ablation (cluster).
 - [ ] Difficulty-weighted sampler; family-level train/test split frozen before training.
 - [ ] Save a checkpoint every N steps.
 - [ ] Log the collapse monitors: reward std per group, entropy, gradient-norm spikes, template drift.
