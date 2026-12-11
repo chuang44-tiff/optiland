@@ -1,0 +1,22 @@
+{
+ "source": "/home/linuxmachine/optivibe-training/data/patent_gym_camera_mtf-w3-staged",
+ "seed": "rl45-20261211",
+ "per_class": {
+  "telephoto": 2,
+  "retrofocus": 2,
+  "macro": 2
+ },
+ "heldout_patents": [
+  "US20060285230",
+  "US4338001",
+  "US6384987",
+  "US6580568",
+  "US7209300",
+  "US8363333"
+ ],
+ "rows": {
+  "train": 94,
+  "heldout": 18
+ },
+ "patents_total": 56
+}
