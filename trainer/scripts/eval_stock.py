@@ -101,11 +101,12 @@ def main():
             run_episodes(eps, tok, gen, max_rounds=args.max_edit_rounds + 2, max_total_tokens=args.max_total,
                          envs=pool)
             tables = pool.table_batch([e.hid for e in eps])  # final designs, for converged_score_for on CPU later
+            lenses = pool.lenses_batch([e.hid for e in eps])  # reference/start/baseline/final, for re-grading
             pool.close_batch([e.hid for e in eps])
-            for e, table in zip(eps, tables, strict=True):
+            for e, table, lens in zip(eps, tables, lenses, strict=True):
                 rec = {"task": e.task_id, "mode": e.mode, "seed": e.seed, "rounds": e.rounds,
                        "raw_reward": e.raw_reward, "reward": e.reward, "truncated_turns": e.truncated_turns,
-                       "breakdowns": e.breakdowns, "turns": e.turns, "info": e.info, "final_table": table}
+                       "breakdowns": e.breakdowns, "turns": e.turns, "info": e.info, "final_table": table, "lenses": lens}
                 log.write(json.dumps(rec, default=str) + "\n")
                 done.append(rec)
             log.flush()

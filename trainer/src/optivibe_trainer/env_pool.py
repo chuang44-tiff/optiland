@@ -57,6 +57,13 @@ def _worker(conn, factory):
                         out.append(envs[hid].final_table())
                     except Exception:  # no design (e.g. malformed first round) or an env without final_table
                         out.append(None)
+            elif cmd == "lenses":
+                out = []
+                for hid in payload:
+                    try:
+                        out.append(envs[hid].episode_lenses())
+                    except Exception:  # no round traced, or an env without episode_lenses
+                        out.append(None)
             elif cmd == "render":
                 out = []
                 for hid, path in payload:
@@ -124,6 +131,10 @@ class EnvPool:
     def table_batch(self, hids):
         """Each episode's final design as a JSON-shaped table (None if it has none), for converged_score_for."""
         return self._scatter("table", list(hids), key=lambda h: h)
+
+    def lenses_batch(self, hids):
+        """Each episode's reference, start, polished no-edit baseline and final lens (env.episode_lenses), or None."""
+        return self._scatter("lenses", list(hids), key=lambda h: h)
 
     def render_batch(self, items):
         return self._scatter("render", items, key=lambda it: it[0])
