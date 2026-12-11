@@ -77,3 +77,52 @@ Write results to the repo; copy no row data into the repo.
 Phase-0 findings, then the code, a green full gym suite (report the tail lines and the exit code), ruff
 clean on touched files, the mutation table, the measurement results, files changed, and nothing
 committed. Your final report is your only channel.
+
+## Round 2 (owner chose "Both", 2026-12-11)
+
+Phase 0 stopped the first coder. optiland clips rays (`surface.aperture = RadialAperture`; `RealRays.clip`
+zeroes intensity) and the wavefront ignores them (`opd.py` masks `intensity > 0`). The FFT MTF breaks
+whenever an edge ray is nan or clipped:
+- `optiland/utils.py` `get_working_FNO` (~l.255-277): when all four edge rays are invalid, its fallback
+  averages every ray, nan included, then raises "Working F/# could not be calculated due to raytrace
+  errors" (the stabilise `ValueError`);
+- `optiland/mtf/fft.py` `_get_mtf_frequency_steps` (~l.260-305): builds `freq_tang` from raw edge rays 1
+  and 2 with no mask, so one nan edge ray makes the tangential frequency axis nan.
+The draft gym patch from round 1 is at `~/optivibe-pipeline/drafts/clear_apertures_draft.patch`
+(untested; use it or not as you judge).
+
+### Part 1: the optiland fix (owner approved the change; the owner sees the full diff before any commit)
+
+- In the two functions above, use only edge rays that are finite AND have intensity > 0. If none of a
+  field's edge rays is usable, fall back to the valid rays only (never a mean that includes nan). Raise
+  only when no valid ray exists at all.
+- Keep every public signature and default unchanged (AGENTS.md hard rule 2). Use backend-agnostic numerics
+  (`import optiland.backend as be`). Do not loosen or skip any test. A lens with no invalid rays must
+  give results identical to today's (prove it: existing MTF tests stay green, and add a test that a clean
+  lens's frequencies and MTF are unchanged).
+- New tests in `tests/` (mirror the layout, parametrize over both backends with `set_test_backend`,
+  compare with `assert_allclose` from `tests/utils.py`): one edge ray clipped gives a finite tangential
+  axis and MTF; all edge rays of a field invalid gives a finite F/# from the valid rays; no valid ray
+  raises.
+- Run `uv run pytest tests/<the mtf and utils test files>` (repo root, so the repo's own venv). Also run
+  `uv run ruff check` and `uv run ruff format --check` on the touched optiland files.
+  Mutation-prove each new mask.
+
+### Part 2: the gym (A, B and C from the original brief, now unblocked)
+
+- A (stabilise with `--vignetting`), B (`ScoreConfig.clear_apertures`/`vignetting`, default off, put in
+  `SCORE_ONLY_FIELDS`? No: they change the measurement, so they go in `measure_key`; accept that caches
+  re-polish once), C (edge operands use `clear_apertures` when the flag is on; with it off, the logged
+  `min_edge_*` values do not move).
+- The original brief's tests, plus a real Nikon Gauss row (read from JSON) that fails the camera MTF
+  gate today and passes at some `vignetting` < 1 after Part 1.
+- Measurement exactly as in the original brief (yield at 1.0, 0.7 and 0.5 on the staged set and the
+  drop pool; WFE shift; edge minima).
+- Also measure, without changing anything: on the staged set, the fraction of pupil rays that are
+  non-finite in today's `_wfe` (round 1 read `wavefront/strategy.py` ~l.318-335, which drops non-finite
+  rays silently). Report how many rows lose more than 5% of rays. This tells the owner whether the WFE
+  reward can be gamed by rays that miss.
+
+Done means: Part 1 and Part 2 tests green (report exact tails and exit codes for both the optiland
+tests and the gym suite), ruff clean on touched files, the mutation table, the measurement, the files
+changed, and nothing committed.
