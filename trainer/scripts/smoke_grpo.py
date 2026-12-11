@@ -82,15 +82,43 @@ def tiny_model(model_path):
     return AutoModelForImageTextToText.from_config(cfg, dtype=torch.float32)
 
 
+def load_aliases(data_dir):
+    """<data_dir>/patent_aliases.json: {patent id: canonical id} for one lens published under two numbers. {} if absent."""
+    path = os.path.join(data_dir, "patent_aliases.json")
+    if not os.path.isfile(path):
+        return {}
+    with open(path) as f:
+        return json.load(f)
+
+
+def patent_id(row_id, aliases=None):
+    """Patent a row came from: the id before "-exN" ("US8422143-ex1" -> "US8422143"); an id without "-ex" is its own
+    patent. `aliases` maps a patent id to its canonical id, so one lens under two numbers counts once. Shared by
+    task sampling and any later held-out split."""
+    pid = re.sub(r"-ex\d+$", "", row_id)
+    return (aliases or {}).get(pid, pid)
+
+
 def task_keys(data_dir, n_steps, tasks_per_step, group, seed, modes=("fix",)):
     """Prompt keys "task|mode|seed", one per task slot; TRL repeats each `group` times. Modes cycle through
-    `modes` (default fix only: the owner's optimization route first, no blind end-to-end design yet)."""
+    `modes` (default fix only: the owner's optimization route first, no blind end-to-end design yet).
+    A patent is drawn uniformly, then a row of it uniformly: up to 10 rows of one patent are near-duplicates, so a
+    row-uniform draw overweights them."""
     from optivibe_gym.patent_loader import load_dataset
     rows = load_dataset(data_dir)
+    aliases = load_aliases(data_dir)
+    by_patent = {}
+    for r in rows:
+        by_patent.setdefault(patent_id(r.id, aliases), []).append(r)
+    patents = sorted(by_patent)
+    fam = {}
+    for r in rows:
+        fam[r.lens_class] = fam.get(r.lens_class, 0) + 1
+    print(f"tasks: {len(rows)} rows, {len(patents)} patents, families {dict(sorted(fam.items()))}", flush=True)
     rng = random.Random(seed)
     keys = []
     for i in range(n_steps * tasks_per_step):
-        r = rng.choice(rows)
+        r = rng.choice(by_patent[rng.choice(patents)])
         keys.append(f"{r.id}|{modes[i % len(modes)]}|{rng.randrange(10_000)}")
     return keys
 

@@ -64,7 +64,7 @@ Conclusion:
 
 - **Breadth first.** More tasks per step is the direct fix for gradient noise. On the RTX PRO 6000, 8 tasks x 6
   samples = 48 episodes costs about 20% more than 5 x 8 and covers 60% more tasks per step. On an H200, try 8 x 8 and up.
-- **Depth later.** Try 4-5 rounds on the H200 (141 GB) once the malformed and failed rate is down. Re-run the memory
+- **Depth later.** The owner (2026-12-11) may run deeper on the H200. Try 4-5 rounds there (141 GB) once the malformed and failed rate is down. Re-run the memory
   test at the new worst-case row length first.
 
 ## Cost per step
