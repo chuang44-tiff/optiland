@@ -1,0 +1,20 @@
+GPU RELEASED b1211-bd96   active     exclusive 12-11 03:24 -> 12-11 06:45  holder=llmtrainer  (approved)  RL run 2 retry inside the owner's GPU-until-7am + debug-use grant (confirmed to vllmManager 02:01/02:02). Run 2 OOMed in the step-1 backward at 03:19 (rows up to 121k tokens). Plan: (1) memory test with vLLM loaded and asleep, 122k-token row, with and without CPU activation offload; (2) rerun the 9B GRPO (5 tasks x G=8, LoRA r16) with the passing setting. Hard stop 06:40; no auto-release after a crash while time remains.
+== opts: [] 03:25:07
+run dir /home/linuxmachine/optivibe-training/runs/grpo-smoke-20261211T032507-fla
+rc=1
+MEMTEST before: cuda free 76.2 GiB / total 95.0 GiB, allocated 91.4 GiB, offload False
+[rank0]: torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.79 GiB. GPU 0 has a total capacity of 94.97 GiB of which 2.17 GiB is free. Including non-PyTorch memory, this process has 92.67 GiB memory in use. Of the allocated memory 163.88 GiB is allocated by PyTorch, with 126.66 MiB allo
+CUDA Error: invalid argument at /workspace/csrc/cumem_allocator.cpp:249
+== opts: [--offload-activations] 03:29:18
+run dir /home/linuxmachine/optivibe-training/runs/grpo-smoke-20261211T032918-fla
+rc=0
+MEMTEST before: cuda free 76.2 GiB / total 95.0 GiB, allocated 91.4 GiB, offload True
+MEMTEST len 122000: peak allocated 139.7 GiB, peak reserved 144.4 GiB (excludes vLLM weights and optimizer state), 158s fwd+bwd, logp finite True, entropy mean 10.73
+CUDA Error: invalid argument at /workspace/csrc/cumem_allocator.cpp:249
+== opts: [--offload-activations --reentrant-ckpt] 03:35:13
+run dir /home/linuxmachine/optivibe-training/runs/grpo-smoke-20261211T033513-fla
+rc=0
+MEMTEST before: cuda free 76.2 GiB / total 95.0 GiB, allocated 91.4 GiB, offload True
+MEMTEST len 122000: peak allocated 140.6 GiB, peak reserved 144.4 GiB (excludes vLLM weights and optimizer state), 162s fwd+bwd, logp finite True, entropy mean 10.73
+CUDA Error: invalid argument at /workspace/csrc/cumem_allocator.cpp:249
+mem3 finished 03:41:18

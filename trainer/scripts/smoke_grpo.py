@@ -8,6 +8,7 @@ Writes <out>/episodes.jsonl, <out>/renders/*.png, <out>/adapter/ and a GPU-conso
 Stops cleanly at --steps or when --budget-min runs out (the step in flight finishes first).
 """
 import argparse
+import contextlib
 import functools
 import json
 import os
@@ -117,7 +118,11 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--check-n", type=int, default=32, help="reasoning-check problems before and after (0 = skip)")
     ap.add_argument("--memtest", type=int, default=0,
-                    help="GPU memory test: no vLLM, one padded synthetic row of this many tokens, forward+backward, exit")
+                    help="GPU memory test (vLLM loaded and asleep as in a real run; --dry: HF generator): one padded synthetic row of this many tokens, forward+backward, exit")
+    ap.add_argument("--offload-activations", action="store_true",
+                    help="run the grad-enabled scoring forward inside save_on_cpu(pin_memory=True) (saved activations go to host RAM)")
+    ap.add_argument("--reentrant-ckpt", action="store_true",
+                    help="gradient checkpointing with use_reentrant=True (its saved inputs go through save_on_cpu's hook)")
     ap.add_argument("--job-file", default=os.path.expanduser("~/.gpu-console/jobs/llmtrainer-grpo-smoke.json"))
     args = ap.parse_args()
     if args.memtest and args.dry and args.memtest < 40:
@@ -168,10 +173,8 @@ def run(args, job):
                                              target_modules=targets, bias="none", task_type="CAUSAL_LM"))
     print(f"[{time.time()-T0:.0f}s] model ready, {len(targets)} LoRA targets", flush=True)
 
-    if args.dry or args.memtest:
+    if args.dry:
         gen = HFGenerator(model, tok, max_new_tokens=args.max_new)
-        if args.memtest and not args.dry:
-            model.to("cuda:0")
     else:
         from optivibe_trainer.vllm_gen import VLLMSwapGenerator
         job.set(note=job.d["note"] + " | loading vLLM")
@@ -243,12 +246,14 @@ def run(args, job):
         keys = [f"toy{i}|design|{i}" for i in range(args.steps * args.tasks)]
     else:
         keys = task_keys(args.data, args.steps, args.tasks, G, args.seed, tuple(args.modes.split(",")))
+    if args.reentrant_ckpt:
+        model.enable_input_require_grads()  # reentrant checkpointing needs inputs that require grad
     cfg = GRPOConfig(output_dir=os.path.join(args.out, "trainer"), per_device_train_batch_size=1,
                      gradient_accumulation_steps=B, num_generations=G, max_steps=args.steps,
                      learning_rate=args.lr, lr_scheduler_type="constant", beta=0.0, logging_steps=1,
                      save_strategy="no", report_to=[], max_completion_length=args.max_total, shuffle_dataset=False,
                      bf16=not args.dry, use_cpu=args.dry, gradient_checkpointing=True,
-                     gradient_checkpointing_kwargs={"use_reentrant": False}, seed=args.seed)
+                     gradient_checkpointing_kwargs={"use_reentrant": args.reentrant_ckpt}, seed=args.seed)
     class UnpaddedGRPOTrainer(GRPOTrainer):
         """Score each row with its padding cut off and no attention mask.
 
@@ -282,7 +287,10 @@ def run(args, job):
                     f"{L - logits_to_keep}): its first score would be dropped")
                 labels = ids.clone()
                 labels[:, :L - logits_to_keep - a] = -100
-                with self.accelerator.autocast():
+                with contextlib.ExitStack() as stack:
+                    if args.offload_activations and torch.is_grad_enabled():
+                        stack.enter_context(torch.autograd.graph.save_on_cpu(pin_memory=True))
+                    stack.enter_context(self.accelerator.autocast())
                     out = model(input_ids=ids, labels=labels, fused_lm_head=True)
                 # the model's outputs are shifted: entry j scores token j + 1, so a full row has L - 1 entries
                 lp = out.log_probs.new_zeros((1, L - 1))
@@ -302,7 +310,7 @@ def run(args, job):
         n, pad_l, pad_r = args.memtest, (7 if args.dry else 700), (3 if args.dry else 300)
         prompt = n // 4 if args.dry else 4000
         if not getattr(model, "is_gradient_checkpointing", False):
-            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": args.reentrant_ckpt})
             model.enable_input_require_grads()
         if args.dry:  # exactness: the unpadded path must match TRL's padded one
             ids = torch.randint(10, tok.vocab_size - 10, (2, pad_l + n + pad_r))
@@ -322,6 +330,10 @@ def run(args, job):
         mask[:, pad_l:pad_l + n] = 1
         keep = n - prompt + pad_r
         if not args.dry:
+            free, total = torch.cuda.mem_get_info()
+            print(f"MEMTEST before: cuda free {free / 2**30:.1f} GiB / total {total / 2**30:.1f} GiB, "
+                  f"allocated {torch.cuda.memory_allocated() / 2**30:.1f} GiB, offload {args.offload_activations}",
+                  flush=True)
             torch.cuda.reset_peak_memory_stats()
         t = time.time()
         model.train()
@@ -333,7 +345,7 @@ def run(args, job):
         peak = 0.0 if args.dry else torch.cuda.max_memory_allocated() / 2**30
         reserved = 0.0 if args.dry else torch.cuda.max_memory_reserved() / 2**30
         print(f"MEMTEST len {n}: peak allocated {peak:.1f} GiB, peak reserved {reserved:.1f} GiB "
-              f"(excludes vLLM and optimizer state), "
+              f"(excludes vLLM weights and optimizer state), "
               f"{elapsed:.0f}s fwd+bwd, logp finite {bool(torch.isfinite(lp).all())}, "
               f"entropy mean {float(en[mask[:, -keep:] == 1].mean()):.2f}", flush=True)
         pool.shutdown()
