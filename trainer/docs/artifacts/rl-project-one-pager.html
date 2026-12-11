@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Optical-design RL — project one-pager</title>
+<meta name="claude:search" content="A one-page reminder for a reinforcement-learning project on optical lens design: goal, setup, reward, how the scaling claim will be argued, a seven-stage road map with a go/no-go gate, and risks. Laid out like a survey map, with the road map drawn as a route of stations and the reward as a bar from broken lens to reference. Also a project brief, plan summary or research one-pager.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a document to scan, plain and factual
+   IDEA a survey map's legend sheet: the project as a route of stations with one checkpoint
+   PICTURE the seven-stage route across the full width, Stage 0 gate marked; a reward bar from broken lens to reference
+   COLOUR land #fbfbf2 ground, sea #bfe3ee band, contour brown for rules, route magenta for the gate and the credited gain; night #0d1c24
+   TYPE Overpass 800 + Overpass
+   LAYOUT laptop: title and conclusion in a sea band, route full width beneath, then two-column sections; phone: one column, route turns vertical */
+:root{color-scheme:light dark;--bg:light-dark(#fbfbf2,#0d1c24);--ink:light-dark(#13242e,#e6eef1);--sea:light-dark(#bfe3ee,#123341);--brown:light-dark(#a8551b,#d9905a);--mag:light-dark(#d6127e,#ff5cb0);--soft:light-dark(#5a6b74,#9fb2ba);--rule:light-dark(#e3d9c6,#21404d);--panel:light-dark(#ffffff,#112a35)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Overpass,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.in{max-width:1240px;margin:0 auto}
+.sea{background:var(--sea)}
+h1{font-weight:800;font-size:clamp(32px,4.6vw,50px);line-height:1.05;letter-spacing:-.02em;margin:0 0 14px;text-wrap:balance}
+h2{font-weight:800;font-size:22px;line-height:1.2;letter-spacing:-.01em;margin:0 0 10px;text-wrap:balance}
+p{margin:0 0 10px;max-width:70ch}
+.lead{font-size:19px;max-width:62ch}
+.status{display:inline-block;margin-top:8px;padding:6px 12px;border:1.5px solid var(--ink);border-radius:4px;font-size:15px}
+.status b{color:var(--mag)}
+.who{font-size:14px;color:var(--soft);margin-top:12px}
+/* route */
+.route{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));position:relative}
+.route::before{content:"";position:absolute;left:calc(100%/14);right:calc(100%/14);top:21px;height:6px;background:var(--brown);border-radius:3px}
+.route li{position:relative;padding:0 8px;text-align:left}
+.dot{position:relative;z-index:1;width:48px;height:48px;border-radius:50%;background:var(--bg);border:5px solid var(--brown);display:grid;place-items:center;font-weight:800;font-size:18px;margin-bottom:10px}
+.route li.gate .dot{border-color:var(--mag);border-radius:8px;transform:rotate(45deg)}
+.route li.gate .dot span{transform:rotate(-45deg)}
+.route li.cl .dot{border-style:dashed}
+.route h3{font-size:16px;font-weight:800;margin:0 0 4px;line-height:1.25}
+.route p{font-size:14px;line-height:1.45;color:var(--soft);margin:0}
+.gatebox{margin-top:22px;border-left:5px solid var(--mag);padding:10px 14px;background:var(--panel)}
+.gatebox b{color:var(--mag)}
+/* reward bar */
+.bar{position:relative;height:46px;border-radius:4px;background:var(--rule);display:flex;overflow:hidden;margin:14px 0 6px}
+.bar span{display:block;height:100%}
+.bar .opt{width:46%;background:var(--brown)}
+.bar .rl{width:24%;background:var(--mag)}
+.ticks{display:grid;grid-template-columns:46% 24% 30%;font-size:14px;color:var(--soft)}
+.ticks div{padding-right:6px}
+.ticks b{color:var(--ink)}
+/* sections */
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(24px,3.5vw,48px)}
+.sec{border-top:3px solid var(--ink);padding-top:14px}
+ul{margin:0;padding-left:20px}
+li{margin:0 0 6px}
+.ops{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px;padding:0;list-style:none}
+.ops li{margin:0;padding:3px 9px;border:1.5px solid var(--brown);border-radius:3px;font-size:14px;font-weight:600;white-space:nowrap}
+.owner{font-size:14px;color:var(--soft);margin-bottom:14px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:800}
+.foot{font-size:14px;color:var(--soft);border-top:1px solid var(--rule)}
+/* RL loop figure */
+.loop{margin:0}
+.loop svg{display:block;width:100%;height:auto;min-width:760px;color:var(--ink)}
+.loop rect{fill:var(--panel);stroke:currentColor;stroke-width:1.5}
+.loop rect.frame{fill:none;stroke:var(--brown);stroke-dasharray:6 5}
+.loop rect.rw{stroke:var(--mag);stroke-width:3}
+.loop text{fill:currentColor;font-family:Overpass,system-ui,sans-serif;font-size:13px}
+.loop text.t{font-weight:800;font-size:15px}
+.loop text.a{font-size:12px;fill:var(--soft)}
+.loop text.o{font-weight:800;font-size:15px;fill:var(--brown)}
+.loop path,.loop line{fill:none;stroke:currentColor;stroke-width:1.6}
+.loop .m{stroke:var(--mag);stroke-width:2.2}
+.loop .mk{fill:currentColor}
+.loop .mkm{fill:var(--mag)}
+.loop figcaption{font-size:14px;color:var(--soft);margin-top:10px;max-width:90ch}
+@media(max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:760px){
+.route{grid-template-columns:minmax(0,1fr);gap:14px}
+.route::before{left:21px;right:auto;top:24px;bottom:24px;width:6px;height:auto}
+.route li{display:grid;grid-template-columns:48px minmax(0,1fr);column-gap:14px;padding:0}
+.route li .dot{grid-row:span 2;margin:0}
+}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0}.stack td::before{content:attr(data-l);font-weight:800}}
+</style>
+</head>
+<body>
+<header class="band sea"><div class="in">
+<h1>Optical-design RL: can RL teach a small model an optical engineer's judgment?</h1>
+<p class="lead">Explore an RL pipeline for optical design, write it up for an optical conference, and open-source the pipeline (gym + trainer). The claim to support: RL teaches a 9B model better judgment about what to change, so the same optimizer reaches better lenses from its setups, and that gain has not saturated, which is the case for a 27B cluster run.</p>
+<div class="gatebox" style="margin:4px 0 14px;max-width:70ch"><b>Key point:</b> this is optical-engineer RL. The reward is for the engineer's decisions (which glass, which element to add or remove, where the stop goes, which radius or space to change), not for the optimizer's work. The student uses the optimizer too, as a real engineer does, and the same optimizer polishes every setup. <b>Ultimate goal:</b> reproduce the patent lens.</div>
+<div class="status"><b>Status:</b> stock-model baseline scheduled for the evening of 2026-12-10. The RL smoke step has run cleanly on the 9B.</div>
+<p class="who">All goals, settings and choices on this page are the project owner's decisions.</p>
+</div></header>
+
+<section class="band" aria-label="Road map"><div class="in">
+<h2>Road map: seven stages, one gate at the start</h2>
+<ol class="route" id="route"></ol>
+<div class="gatebox"><b>Stage 0 go/no-go:</b> do the 9B's setups (pass@8) clearly improve on the optimizer polishing the unedited lens, on held-out families? Yes: start the main RL run. No: warm-start first (easier perturbations, or SFT on agy-written fix trajectories), then re-run Stage 0.</div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="in grid">
+<div class="sec">
+<h2>Setup: a 9B model fixes broken patent lenses</h2>
+<ul>
+<li><b>Model and hardware:</b> Qwen3.5-9B is the RL target, on one RTX PRO 6000 (96 GB).</li>
+<li><b>Task, fix mode only for now:</b> the model gets a broken patent lens and edits it with a seven-op grammar; optiland scores the result. Every broken start has at least one structural fault (a removed element, a moved stop, a split or merged doublet, or a stray singlet), and a second fault may be structural or a radius, glass or air-gap change. Starts that don't trace are redrawn.</li>
+</ul>
+<ul class="ops"><li>SET R</li><li>SET T</li><li>GLASS</li><li>INSERT ELEMENT</li><li>REMOVE ELEMENT</li><li>MOVE STOP</li><li>CEMENT</li></ul>
+<ul>
+<li><b>Data:</b> mainly microscope objectives from patents, plus other systems for diversity. Train/test split is by lens family, frozen before training.</li>
+<li><b>Training text:</b> written by Gemini/agy or local models only.</li>
+</ul>
+</div>
+<div class="sec">
+<h2>Reward: what the model chooses to change</h2>
+<p>The model decides <i>what to change</i>: which surface, which glass, whether to add, remove or cement an element, where the stop goes. The optimizer then polishes that setup. It varies every radius and every thickness, air spaces included, with the glasses locked, so a glass change comes only from the model. The reward scores how far the polished result gets toward the reference lens, compared with the optimizer polishing the unedited lens. Good changes are the ones that give the optimizer a better place to start.</p>
+<div class="bar" role="img" aria-label="Gap from broken lens to reference: the optimizer polishing the unedited lens reaches part of the way; the optimizer polishing the model's changes reaches further, and that extra reach is the reward"><span class="opt"></span><span class="rl"></span></div>
+<div class="ticks"><div><b>Optimizer on the unedited lens</b><br>the baseline</div><div><b>Optimizer on the model's changes</b><br>the extra reach is the reward</div><div style="text-align:right"><b>Reference</b><br>patent lens</div></div>
+<p style="font-size:14px;color:var(--soft);margin-top:8px">Schematic, not measured. The bar runs from the broken lens (left) to the reference (right).</p>
+</div>
+</div></section>
+
+<section class="band" style="padding-top:0" aria-label="The RL loop"><div class="in">
+<div class="sec">
+<h2>The RL loop: the model sets up changes, the shared optimizer polishes, the reward scores the setup</h2>
+<figure class="loop"><div class="scroll">
+<svg viewBox="0 0 1200 432" role="img" aria-label="Fix-mode RL loop. A broken patent lens and the agy-written instructions go to Qwen3.5-9B, which writes an edit list. The gym applies the edits and the optimizer polishes radii, air spaces and glass thicknesses with glasses locked. A report goes back to the model each round. At the end the result is scored against the reference, compared with the optimizer polishing the unedited lens, minus a cost per extra round. Eight episodes per task give group-relative advantages for a LoRA update with TRL, and the updated policy takes the next batch.">
+<defs>
+<marker id="lpa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0,0 L10,5 L0,10 z" style="stroke:none"/></marker>
+<marker id="lpm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mkm" d="M0,0 L10,5 L0,10 z" style="stroke:none"/></marker>
+</defs>
+<text class="o" x="10" y="30">Each episode: up to the round limit, or until the model writes DONE</text>
+<rect x="10" y="50" width="180" height="120" rx="4"/>
+<text class="t" x="100" y="78" text-anchor="middle">1  Task</text>
+<text x="100" y="102" text-anchor="middle">broken patent lens</text>
+<text x="100" y="120" text-anchor="middle">held-out family split</text>
+<text x="100" y="138" text-anchor="middle">+ agy-written</text>
+<text x="100" y="156" text-anchor="middle">instructions</text>
+<rect x="256" y="50" width="180" height="120" rx="4"/>
+<text class="t" x="346" y="78" text-anchor="middle">2  Qwen3.5-9B</text>
+<text x="346" y="102" text-anchor="middle">reasons, then writes</text>
+<text x="346" y="120" text-anchor="middle">an edit list in the</text>
+<text x="346" y="138" text-anchor="middle">seven-op grammar</text>
+<rect x="502" y="50" width="200" height="120" rx="4"/>
+<text class="t" x="602" y="78" text-anchor="middle">3  Gym + optimizer</text>
+<text x="602" y="102" text-anchor="middle">applies the edits, then</text>
+<text x="602" y="120" text-anchor="middle">polishes radii, air</text>
+<text x="602" y="138" text-anchor="middle">spaces, glass thicknesses;</text>
+<text x="602" y="156" text-anchor="middle">glasses stay locked</text>
+<rect x="768" y="50" width="180" height="120" rx="4"/>
+<text class="t" x="858" y="78" text-anchor="middle">4  Score</text>
+<text x="858" y="102" text-anchor="middle">vs reference lens,</text>
+<text x="858" y="120" text-anchor="middle">compared with the</text>
+<text x="858" y="138" text-anchor="middle">optimizer polishing</text>
+<text x="858" y="156" text-anchor="middle">the unedited lens</text>
+<rect class="rw" x="1014" y="50" width="176" height="120" rx="4"/>
+<text class="t" x="1102" y="78" text-anchor="middle">5  Reward</text>
+<text x="1102" y="102" text-anchor="middle">fraction of the gap</text>
+<text x="1102" y="120" text-anchor="middle">closed vs that</text>
+<text x="1102" y="138" text-anchor="middle">baseline, minus a</text>
+<text x="1102" y="156" text-anchor="middle">cost per extra round</text>
+<line x1="190" y1="116" x2="254" y2="116" marker-end="url(#lpa)"/>
+<text class="a" x="223" y="106" text-anchor="middle">prompt</text>
+<line x1="436" y1="116" x2="500" y2="116" marker-end="url(#lpa)"/>
+<text class="a" x="469" y="106" text-anchor="middle">edit list</text>
+<line x1="702" y1="116" x2="766" y2="116" marker-end="url(#lpa)"/>
+<text class="a" x="735" y="106" text-anchor="middle">polished</text>
+<line class="m" x1="948" y1="116" x2="1012" y2="116" marker-end="url(#lpm)"/>
+<text class="a" x="981" y="106" text-anchor="middle">at end</text>
+<path d="M602,170 V205 H386 V172" marker-end="url(#lpa)"/>
+<text class="a" x="494" y="224" text-anchor="middle">report each round: wavefront, EFL,</text>
+<text class="a" x="494" y="240" text-anchor="middle">design checks, polished table</text>
+<rect class="frame" x="10" y="270" width="1180" height="150" rx="6"/>
+<text class="o" x="26" y="296">6  GRPO outer loop</text>
+<rect x="1014" y="320" width="176" height="80" rx="4"/>
+<text class="t" x="1102" y="352" text-anchor="middle">8 episodes</text>
+<text x="1102" y="374" text-anchor="middle">of the same task</text>
+<rect x="740" y="320" width="200" height="80" rx="4"/>
+<text class="t" x="840" y="352" text-anchor="middle">Group advantage</text>
+<text x="840" y="374" text-anchor="middle">reward − group mean</text>
+<rect x="480" y="320" width="200" height="80" rx="4"/>
+<text class="t" x="580" y="352" text-anchor="middle">LoRA update</text>
+<text x="580" y="374" text-anchor="middle">TRL, vLLM rollouts</text>
+<rect x="220" y="320" width="200" height="80" rx="4"/>
+<text class="t" x="320" y="352" text-anchor="middle">Updated policy</text>
+<text x="320" y="374" text-anchor="middle">next batch of tasks</text>
+<line class="m" x1="1102" y1="170" x2="1102" y2="318" marker-end="url(#lpm)"/>
+<text class="a" x="1110" y="250">× 8 per task</text>
+<line x1="1014" y1="360" x2="942" y2="360" marker-end="url(#lpa)"/>
+<line x1="740" y1="360" x2="682" y2="360" marker-end="url(#lpa)"/>
+<line x1="480" y1="360" x2="422" y2="360" marker-end="url(#lpa)"/>
+<path d="M300,320 V172" marker-end="url(#lpa)"/>
+<text class="a" x="292" y="250" text-anchor="end">new weights</text>
+</svg></div>
+<figcaption>Fix mode. Steps 2–3 repeat each round on the polished table; a malformed or no-change round still uses up a round. The score against the reference is never shown to the model, and the reward is computed once, at the end of the episode. The optimizer is the same for every arm: what is trained is the choice of what to set up and change.</figcaption>
+</figure>
+</div>
+</div></section>
+
+<section class="band" style="padding-top:0" aria-label="Model versus optimizer"><div class="in">
+<div class="sec">
+<h2>Who decides what: the model makes the edits, the optimizer does the runs</h2>
+<p>The optiland optimizer is a local trust-region least-squares solver (SciPy trf) with a short fixed budget (20 Jacobian steps). From any starting lens it walks down to the nearest minimum it can reach. So the model's edits choose <i>which basin</i> the optimizer starts in, and the run decides <i>how deep</i> it gets in that basin. A setup that lands in a better basin is the only way to reach further than the optimizer can from the unedited lens.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Decision</th><th>Model (the edits)</th><th>Optimizer (the runs)</th></tr></thead>
+<tbody>
+<tr><td data-l="Decision">Glass choice</td><td data-l="Model">Only the model: GLASS</td><td data-l="Optimizer">Locked</td></tr>
+<tr><td data-l="Decision">Element count, stop position</td><td data-l="Model">Only the model: INSERT / REMOVE ELEMENT, MOVE STOP, CEMENT</td><td data-l="Optimizer">Cannot change structure</td></tr>
+<tr><td data-l="Decision">Radii, air spaces, glass thicknesses</td><td data-l="Model">Sets starting values: SET R / SET T, which pick the basin</td><td data-l="Optimizer">Varies all of them within limits taken from each patent lens: focal length held, image clearance at least 95% of the patent's, total track at most 105%, thinnest glass 0.3 mm or half the patent's thinnest if smaller. Small tweaks get polished away</td></tr>
+<tr><td data-l="Decision">What to optimize (merit function)</td><td data-l="Model">Not yet; later edit ops (FREEZE, field weighting, constraints)</td><td data-l="Optimizer">Fixed: RMS wavefront over fields and wavelengths, plus holding the focal length</td></tr>
+<tr><td data-l="Decision">When to stop</td><td data-l="Model">Writes DONE, or runs out of rounds; extra rounds cost reward</td><td data-l="Optimizer">One run per round, fixed budget</td></tr>
+</tbody></table></div>
+<p style="font-size:14px;color:var(--soft);margin-top:8px">Basin test on 10 lenses: a 2% radius change is undone by the optimizer; a 10% change already lands in a different solution (of 20, 14 worse and 4 better); a sign flip or a halved radius is always much worse. Broken fix starts polish to about 15&#215; the patent's wavefront error, so there is plenty of room for the model's decisions. Each round, the next edits apply to the lens the optimizer just polished. For a fair comparison, the baseline (the unedited lens) gets the same number of optimizer runs as the model's episode.</p>
+</div>
+</div></section>
+
+<section class="band" style="padding-top:0" aria-label="The loss"><div class="in">
+<div class="sec">
+<h2>The loss: how one reward becomes a weight update</h2>
+<p>There is no correct answer to copy. The reward is the only teacher: the loss makes every token the model wrote in an above-average episode a little more likely, and every token in a below-average episode a little less likely, compared with the other attempts at the same task.</p>
+<figure class="loop" id="lossfig"><div class="scroll"><svg viewBox='0 0 1200 380' role='img' aria-label='GRPO loss pipeline in six steps: one reward per episode; group advantage; per-token probability ratio; clipped loss; mask to model tokens and average; update the LoRA weights. Below, what the advantage sign does to an episode.'>
+<defs><marker id='lsa' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto-start-reverse'><path class='mk' d='M0,0 L10,5 L0,10 z' style='stroke:none'/></marker></defs>
+<rect x='10' y='20' width='180' height='130' rx='4'/>
+<text class='t' x='100' y='48' text-anchor='middle'>1  Rewards</text>
+<text x='100' y='72' text-anchor='middle'>one per episode,</text>
+<text x='100' y='90' text-anchor='middle'>8 episodes per task</text>
+<text x='100' y='108' text-anchor='middle'>r1 ... r8</text>
+<text x='100' y='126' text-anchor='middle'>(from the gym)</text>
+<rect x='208' y='20' width='180' height='130' rx='4'/>
+<text class='t' x='298' y='48' text-anchor='middle'>2  Advantage</text>
+<text x='298' y='72' text-anchor='middle'>A = (r &#8722; group mean)</text>
+<text x='298' y='90' text-anchor='middle'>&#247; (group std + 1e-4)</text>
+<text x='298' y='108' text-anchor='middle'>same A on every token</text>
+<text x='298' y='126' text-anchor='middle'>of that episode</text>
+<rect x='406' y='20' width='180' height='130' rx='4'/>
+<text class='t' x='496' y='48' text-anchor='middle'>3  Token ratio</text>
+<text x='496' y='72' text-anchor='middle'>&#961; = p_new / p_old</text>
+<text x='496' y='90' text-anchor='middle'>for each token</text>
+<text x='496' y='108' text-anchor='middle'>+ correction for</text>
+<text x='496' y='126' text-anchor='middle'>vLLM sampling</text>
+<rect x='604' y='20' width='180' height='130' rx='4'/>
+<text class='t' x='694' y='48' text-anchor='middle'>4  Clipped loss</text>
+<text x='694' y='72' text-anchor='middle'>&#8722;min( &#961;&#183;A ,</text>
+<text x='694' y='90' text-anchor='middle'>clip(&#961;, 0.8, 1.2)&#183;A )</text>
+<text x='694' y='108' text-anchor='middle'>caps how far one</text>
+<text x='694' y='126' text-anchor='middle'>step can move</text>
+<rect x='802' y='20' width='180' height='130' rx='4'/>
+<text class='t' x='892' y='48' text-anchor='middle'>5  Mask, average</text>
+<text x='892' y='72' text-anchor='middle'>model tokens only:</text>
+<text x='892' y='90' text-anchor='middle'>prompt, reports = 0</text>
+<text x='892' y='108' text-anchor='middle'>sum &#247; model tokens</text>
+<text x='892' y='126' text-anchor='middle'>in batch (DAPO)</text>
+<rect x='1000' y='20' width='190' height='130' rx='4'/>
+<text class='t' x='1095' y='48' text-anchor='middle'>6  Update</text>
+<text x='1095' y='72' text-anchor='middle'>backprop into the</text>
+<text x='1095' y='90' text-anchor='middle'>LoRA weights only</text>
+<text x='1095' y='108' text-anchor='middle'>no KL penalty</text>
+<text x='1095' y='126' text-anchor='middle'>(beta = 0)</text>
+<line x1='190' y1='85' x2='206' y2='85' marker-end='url(#lsa)'/>
+<line x1='388' y1='85' x2='404' y2='85' marker-end='url(#lsa)'/>
+<line x1='586' y1='85' x2='602' y2='85' marker-end='url(#lsa)'/>
+<line x1='784' y1='85' x2='800' y2='85' marker-end='url(#lsa)'/>
+<line x1='982' y1='85' x2='998' y2='85' marker-end='url(#lsa)'/>
+<text class='o' x='10' y='200'>What the sign of A does to one episode's tokens</text>
+<rect class='rw' x='10' y='220' width='380' height='130' rx='4'/>
+<text class='t' x='200' y='250' text-anchor='middle'>Above the group mean: A &gt; 0</text>
+<text x='200' y='276' text-anchor='middle'>its reasoning and edits become</text>
+<text x='200' y='294' text-anchor='middle'>more likely next time</text>
+<text class='a' x='200' y='322' text-anchor='middle'>e.g. a glass swap that let the optimizer</text>
+<text class='a' x='200' y='338' text-anchor='middle'>reach further than its siblings did</text>
+<rect x='410' y='220' width='380' height='130' rx='4'/>
+<text class='t' x='600' y='250' text-anchor='middle'>Below the group mean: A &lt; 0</text>
+<text x='600' y='276' text-anchor='middle'>its reasoning and edits become</text>
+<text x='600' y='294' text-anchor='middle'>less likely next time</text>
+<text class='a' x='600' y='322' text-anchor='middle'>e.g. malformed edits, or a change the</text>
+<text class='a' x='600' y='338' text-anchor='middle'>optimizer could not use</text>
+<rect x='810' y='220' width='380' height='130' rx='4' style='stroke-dasharray:6 5'/>
+<text class='t' x='1000' y='250' text-anchor='middle'>All 8 rewards equal: A = 0</text>
+<text x='1000' y='276' text-anchor='middle'>no learning from this task</text>
+<text x='1000' y='294' text-anchor='middle'>(too easy or too hard)</text>
+<text class='a' x='1000' y='322' text-anchor='middle'>why difficulty-weighted sampling</text>
+<text class='a' x='1000' y='338' text-anchor='middle'>and the Stage 0 pass@8 check matter</text>
+</svg></div>
+<figcaption>TRL 1.19 GRPO with its defaults today: loss type DAPO, clip range 0.2, no KL penalty (beta 0), token-level ratio, one update per batch of rollouts. The real-run settings (an upper clip of about 0.28, how rewards are scaled) are still to decide. The loss value itself sits near zero, because advantages average to zero within a group, so it is not a progress measure: watch the reward and the held-out score instead.</figcaption>
+</figure>
+</div>
+</div></section>
+
+<section class="band sea"><div class="in grid">
+<div class="sec">
+<h2>What is being trained: an engineer's judgment</h2>
+<p>The optimizer is the shared tool, not the competitor. What is trained and compared is judgment: what to set up and what to change, beyond what a typical merit function can express, reasoned the way an optical engineer would. Every arm below hands its changes to the same optimizer.</p>
+<ul>
+<li><b>Optimizer on the unedited lens:</b> a sanity check, not the headline.</li>
+<li><b>Random valid edits:</b> the floor.</li>
+<li><b>Rule-of-thumb edits:</b> split the strongest element, achromatizing glass pair, move the stop toward symmetry. The handbook engineer in code.</li>
+<li><b>LensDesigner-style prompted agent</b> (rebuilt on optiland) and retrieval + optimizer: judgment without training.</li>
+<li><b>Stock 9B vs RL 9B.</b></li>
+</ul>
+<p><b>Headline comparison:</b> RL 9B vs rule-of-thumb edits on held-out families.</p>
+<p><b>Reasoning as evidence:</b> from the logged answers and gym reports, check whether the stated diagnosis matches what was measured, whether the edit targets it, and whether the gain lands where predicted. Count agreement before vs after RL, and show a few annotated traces.</p>
+<p><b>Later:</b> edit ops for <i>what to optimize</i> (for example FREEZE R3, field weighting, constraints), with the design-mode work after a good checkpoint.</p>
+<p>Why it is new: LensDesigner and similar agents are training-free (prompting, retrieval, a classical optimizer). This project trains the judgment into the weights with RL.</p>
+</div>
+<div class="sec">
+<h2>The case that RL works and would scale</h2>
+<ul>
+<li><b>Learning curve:</b> held-out gain vs GPU-hours. Still rising at the end = not saturated.</li>
+<li><b>pass@1 and pass@8, before vs after RL:</b> pass@8 rising means new capability, not only sharpening.</li>
+<li><b>Data scaling:</b> train on 25 / 50 / 100% of families, same held-out set.</li>
+<li><b>Difficulty:</b> gain vs task difficulty.</li>
+<li><b>Model size (optional):</b> a smaller-model point.</li>
+<li>3 seeds and error bars. No power-law extrapolation: the wording is "has not saturated".</li>
+</ul>
+</div>
+</div></section>
+
+<section class="band"><div class="in grid">
+<div class="sec">
+<h2>27B: the tool calling is there; RL adds the judgment</h2>
+<ul>
+<li>The stock 27B's tool calling is already strong, tested by the owner. RL adds the optical-design judgment.</li>
+<li>Expand the training set first. The 9B curves are the case for the cluster run.</li>
+<li>Check that tool calling survives RL.</li>
+</ul>
+<h2 style="margin-top:22px">A/B design challenge: matched budgets, frozen set</h2>
+<ul>
+<li>Two models head to head.</li>
+<li>Challenge set frozen before training.</li>
+<li>Matched tool and optimizer budgets.</li>
+</ul>
+</div>
+<div class="sec">
+<h2>Transfer to OptiVibe MCP: later, and probably cheap</h2>
+<ul>
+<li>Deferred until a good checkpoint exists.</li>
+<li>The gym's edit ops map one-to-one onto MCP calls, so transfer may need only an adapter or a short SFT.</li>
+<li>Realistic first deployment: a local "fixer" sub-agent.</li>
+</ul>
+<h2 style="margin-top:22px">Risks</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Risk</th><th>Why it matters</th></tr></thead>
+<tbody>
+<tr><td data-l="Risk">Small dataset</td><td data-l="Why">About 50–300 tasks; seed spread may swamp small gains.</td></tr>
+<tr><td data-l="Risk">Single-GPU throughput</td><td data-l="Why">Limits steps, seeds and the scaling points.</td></tr>
+<tr><td data-l="Risk">Indirect LensDesigner comparison</td><td data-l="Why">It runs on Zemax and its tools are not released.</td></tr>
+</tbody></table></div>
+</div>
+</div></section>
+
+<footer class="band foot"><div class="in">Source: the trainer's experiment-plan checklist and the LensDesigner paper notes (arXiv 2609.30450). Page dated 2026-12-10.</div></footer>
+
+<script>
+{
+const stages=[
+["0","Baseline","Stock 9B and 27B, pass@1/pass@8; optimizer-only per task.",1,0],
+["1","Main RL run","9B, fix mode, 3 seeds, checkpoints, collapse monitors.",0,0],
+["2","Scaling evidence","Learning curve, pass@k, data scaling, difficulty.",0,0],
+["3","Comparisons, ablations","Random and rule-of-thumb edits, retrieval, LensDesigner-style agent; reasoning analysis; reward ablation; forgetting check.",0,0],
+["4","27B scale-up","Bigger data set; pipeline packaged for a cluster.",0,1],
+["5","A/B design challenge","Two models, frozen set, matched budgets.",0,0],
+["6","Release and paper","Open-source gym + trainer; figures; conference paper.",0,0]];
+const el=document.getElementById('route');
+el.innerHTML=stages.map(s=>`<li class="${s[3]?'gate':''}${s[4]?' cl':''}"><div class="dot"><span>${s[0]}</span></div><h3>${s[1]}</h3><p>${s[2]}</p></li>`).join('');
+}
+</script>
+</body>
+</html>
