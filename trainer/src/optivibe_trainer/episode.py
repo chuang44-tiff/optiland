@@ -126,12 +126,13 @@ def run_episodes(episodes, tokenizer, generate: Generator, max_rounds=6, max_tot
             ep.rounds += 1
             text = decode(ids)
             ans = answer_text(text, ended)
-            ep.turns.append({**think_stats(text, len(ids), ended), "answer_head": ans[:600]})
+            ep.turns.append({**think_stats(text, len(ids), ended), "answer_head": ans[:600], "answer": ans})
             answers.append(ans)
         results = envs.step_batch([(ep.hid, a) for ep, a in zip(open_eps, answers)])
         for ep, res in zip(open_eps, results):
             ep.breakdowns.append(res.get("score_breakdown"))
             ep.turns[-1]["report_head"] = (res.get("report_text") or "")[:400]
+            ep.turns[-1]["table"] = res.get("table")  # polished lens after this round (EnvPool); None elsewhere
             too_long = max_total_tokens is not None and len(ep.context()) >= max_total_tokens
             if res.get("done") or ep.rounds >= max_rounds or too_long:
                 ep.done = True

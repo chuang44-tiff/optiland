@@ -12,6 +12,14 @@ import os
 import traceback
 
 
+def _table(env):
+    """The env's current lens as a JSON-shaped table, or None (no design yet, or an env without final_table)."""
+    try:
+        return env.final_table()
+    except Exception:
+        return None
+
+
 def _worker(conn, factory):
     for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         os.environ.setdefault(var, "1")
@@ -29,7 +37,9 @@ def _worker(conn, factory):
                 out = []
                 for hid, text in payload:
                     try:
-                        out.append(envs[hid].step(text))
+                        res = envs[hid].step(text)
+                        res["table"] = _table(envs[hid])  # this round's polished lens, for re-grading offline
+                        out.append(res)
                     except Exception as exc:  # one bad lens must not kill the batch: score it as a failed round
                         out.append({"report_text": f"error={type(exc).__name__}", "done": True,
                                     "score_breakdown": {"error": repr(exc)[:300]}})
