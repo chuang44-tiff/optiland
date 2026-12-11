@@ -58,10 +58,18 @@ def lora_merged_weights(model, compute_device=None):
 class VLLMSwapGenerator:
     def __init__(self, model_path, train_model, max_new_tokens=2048, temperature=1.0, gpu_util=0.80,
                  max_model_len=16384, max_num_seqs=32, enforce_eager=False, seed=0, device=None, log=print,
-                 **llm_kwargs):
+                 swap="merged", lora_rank=16, **llm_kwargs):
+        if swap not in ("merged", "lora"):
+            raise ValueError(f"swap must be 'merged' or 'lora', got {swap!r}")
+        if swap == "lora" and train_model is None:
+            raise ValueError("swap='lora' needs a train_model (the adapter comes from it)")
         os.environ.setdefault("VLLM_ENABLE_V1_MULTIPROCESSING", "0")
         from vllm import LLM, SamplingParams
         self.train_model, self.log = train_model, log
+        self.swap = swap
+        self._lora, self._lora_n, self._lora_dir = None, 0, None   # lora mode: current request, version, adapter dir
+        if swap == "lora":
+            llm_kwargs.update(enable_lora=True, max_loras=1, max_lora_rank=lora_rank, max_cpu_loras=2)
         # train_model=None: plain generator for evaluation (no swapping, vLLM keeps the card)
         self.device = device or (next(train_model.parameters()).device if train_model is not None else None)
         self.llm = LLM(model=model_path, dtype="bfloat16", enable_sleep_mode=True, gpu_memory_utilization=gpu_util,
@@ -79,7 +87,7 @@ class VLLMSwapGenerator:
 
     def sleep(self):
         if self.awake:
-            self.llm.sleep(level=2)
+            self.llm.sleep(level=1 if self.swap == "lora" else 2)
             torch.cuda.empty_cache()
             self.awake = False
 
@@ -87,12 +95,39 @@ class VLLMSwapGenerator:
         if self.train_model is None:
             return
         t = time.time()
+        if self.swap == "lora":
+            return self._begin_lora(t)
         self.train_model.to("cpu")
         torch.cuda.empty_cache()
         self.llm.wake_up(tags=["weights"])
         with torch.no_grad():
             self._runner_model().load_weights(lora_merged_weights(self.train_model, compute_device="cuda:0"))
         self.llm.wake_up(tags=["kv_cache"])
+        self.llm.reset_prefix_cache()
+        self.awake = True
+        self.stats["swap_s"] += time.time() - t
+
+    def _begin_lora(self, t):
+        """Base weights stay in vLLM (level-1 sleep offloads them to host and restores them on wake); only the
+        current adapter is saved and handed to generate() as a LoRARequest."""
+        import shutil
+        import tempfile
+        from vllm.lora.request import LoRARequest
+        self.train_model.to("cpu")
+        torch.cuda.empty_cache()
+        self.llm.wake_up()
+        if self._lora_dir is None:
+            root = "/dev/shm" if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK) else None
+            self._lora_dir = tempfile.mkdtemp(prefix="optivibe-lora-", dir=root)
+        n = self._lora_n + 1
+        path = os.path.join(self._lora_dir, f"v{n}")
+        self.train_model.save_pretrained(path)
+        old = self._lora
+        self._lora, self._lora_n = LoRARequest(f"policy-v{n}", n, path), n
+        for k in range(1, n - 1):   # keep v<N-1> and v<N>
+            shutil.rmtree(os.path.join(self._lora_dir, f"v{k}"), ignore_errors=True)
+        if old is not None and hasattr(self.llm.llm_engine, "remove_lora"):
+            self.llm.llm_engine.remove_lora(old.lora_int_id)
         self.llm.reset_prefix_cache()
         self.awake = True
         self.stats["swap_s"] += time.time() - t
@@ -109,8 +144,14 @@ class VLLMSwapGenerator:
         from vllm.inputs import TokensPrompt
         if not self.awake:
             self.begin()
+        extra = {}
+        if self.swap == "lora":
+            if self._lora is None:
+                raise RuntimeError("swap='lora': generate called with no adapter loaded (begin() not run)")
+            extra["lora_request"] = self._lora
         t = time.time()
-        outs = self.llm.generate([TokensPrompt(prompt_token_ids=p) for p in prompts], self.sampling, use_tqdm=False)
+        outs = self.llm.generate([TokensPrompt(prompt_token_ids=p) for p in prompts], self.sampling, use_tqdm=False,
+                                 **extra)
         res = []
         for o in outs:
             c = o.outputs[0]

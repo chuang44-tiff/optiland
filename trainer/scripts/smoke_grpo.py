@@ -154,6 +154,9 @@ def main():
                     help="gym scoring with the edge-thickness limits ON (ScoreConfig.edge_limits=True); default off")
     ap.add_argument("--lr", type=float, default=1e-5)
     ap.add_argument("--rank", type=int, default=16)
+    ap.add_argument("--swap", choices=["merged", "lora"], default="merged",
+                    help="how vLLM gets the policy: merged = push base+LoRA merged weights each step (default); "
+                         "lora = keep bf16 base weights and apply the current adapter at runtime")
     ap.add_argument("--gpu-util", type=float, default=0.80)
     ap.add_argument("--eager", action="store_true", help="vLLM without CUDA graphs (faster load, slower decode)")
     ap.add_argument("--budget-min", type=float, default=100)
@@ -248,6 +251,7 @@ def run(args, job):
     model = get_peft_model(model, LoraConfig(r=args.rank, lora_alpha=2 * args.rank, lora_dropout=0.0,
                                              target_modules=targets, bias="none", task_type="CAUSAL_LM"))
     print(f"[{time.time()-T0:.0f}s] model ready, {len(targets)} LoRA targets", flush=True)
+    print(f"swap: {args.swap}", flush=True)
 
     if args.dry:
         gen = HFGenerator(model, tok, max_new_tokens=args.max_new)
@@ -256,7 +260,8 @@ def run(args, job):
         job.set(note=job.d["note"] + " | loading vLLM")
         gen = VLLMSwapGenerator(args.model, model, max_new_tokens=args.max_new, gpu_util=args.gpu_util,
                                 max_model_len=args.max_total + args.max_new, max_num_seqs=args.tasks * args.group,
-                                enforce_eager=args.eager, seed=args.seed, device="cuda:0")
+                                enforce_eager=args.eager, seed=args.seed, device="cuda:0",
+                                swap=args.swap, lora_rank=args.rank)
         model.to("cuda:0")
     print(f"[{time.time()-T0:.0f}s] generator ready", flush=True)
 
