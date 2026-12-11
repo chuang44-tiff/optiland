@@ -38,3 +38,19 @@ class FakeEnv:
 
     def final_reward(self):
         return max(-1.0, min(1.2, self.last_score - self.round_cost * max(0, self.rounds - 1)))
+
+
+class HangingFakeEnv(FakeEnv):
+    """FakeEnv that hangs on demand, for pool-deadline tests: reset on task_id 'hang', step on text containing HANG."""
+
+    def reset(self, task_id, mode="design", seed=0):
+        if task_id == "hang":
+            import time
+            time.sleep(600)
+        return super().reset(task_id, mode, seed)
+
+    def step(self, model_text):
+        if "HANG" in model_text:
+            import time
+            time.sleep(600)
+        return super().step(model_text)

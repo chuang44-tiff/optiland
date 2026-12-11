@@ -9,7 +9,9 @@ The env factory must be picklable (a module-level function or functools.partial 
 """
 import multiprocessing as mp
 import os
+import time
 import traceback
+from multiprocessing.connection import wait as mp_wait
 
 
 def _table(env):
@@ -84,17 +86,55 @@ def _worker(conn, factory):
             conn.send(("err", traceback.format_exc()))
 
 
+_FAIL_STEP = {"report_text": "error=WorkerTimeout", "done": True,
+              "score_breakdown": {"error": "worker timeout"}, "table": None}
+_FAIL_VALUE = {"step": None, "final": -1.0, "table": None, "lenses": None,
+               "render": "render failed: worker timeout"}
+
+
+def _failed_share(cmd, n):
+    """The per-item failure values for a share whose worker was lost (the shapes the worker uses for an item error)."""
+    if cmd == "step":
+        return [dict(_FAIL_STEP, score_breakdown=dict(_FAIL_STEP["score_breakdown"])) for _ in range(n)]
+    if cmd == "close":
+        return [False] * n
+    return [_FAIL_VALUE[cmd]] * n
+
+
 class EnvPool:
-    def __init__(self, factory, n_workers=None):
+    """item_timeout_s: per-item budget; a worker gets item_timeout_s x len(its share) for one batch, then it is killed,
+    respawned and its share scored as failed. None (default) blocks forever, as before."""
+
+    def __init__(self, factory, n_workers=None, item_timeout_s=None):
         self.n = n_workers or max(1, (os.cpu_count() or 2) // 2)
-        ctx = mp.get_context("spawn")
+        self.factory = factory
+        self.item_timeout_s = item_timeout_s
+        self.ctx = mp.get_context("spawn")
         self.conns, self.procs = [], []
         for _ in range(self.n):
-            parent, child = ctx.Pipe()
-            p = ctx.Process(target=_worker, args=(child, factory), daemon=True)
-            p.start()
-            self.conns.append(parent)
-            self.procs.append(p)
+            conn, proc = self._spawn()
+            self.conns.append(conn)
+            self.procs.append(proc)
+
+    def _spawn(self):
+        parent, child = self.ctx.Pipe()
+        p = self.ctx.Process(target=_worker, args=(child, self.factory), daemon=True)
+        p.start()
+        child.close()  # the parent must not hold the worker's end, or a dead worker never shows as EOF
+        return parent, p
+
+    def _respawn(self, w):
+        proc = self.procs[w]
+        proc.terminate()
+        proc.join(5)
+        if proc.is_alive():
+            proc.kill()
+            proc.join(5)
+        try:
+            self.conns[w].close()
+        except Exception:
+            pass
+        self.conns[w], self.procs[w] = self._spawn()
 
     def _scatter(self, cmd, items, key):
         """Send each worker its share (by hid % n), then gather results back in the original order."""
@@ -104,20 +144,64 @@ class EnvPool:
             w = key(it) % self.n
             where.append((w, len(shares[w])))
             shares[w].append(it)
+        start = time.monotonic()
         for w, share in enumerate(shares):
             if share:
                 self.conns[w].send((cmd, share))
         # read EVERY worker's reply before raising, so no stale message is left in a pipe for the next batch
         results, errors = [None] * self.n, []
-        for w, share in enumerate(shares):
-            if share:
-                status, out = self.conns[w].recv()
-                if status != "ok":
-                    errors.append(f"env worker {w} failed:\n{out}")
-                results[w] = out
+        if self.item_timeout_s is None:
+            for w, share in enumerate(shares):
+                if share:
+                    status, out = self.conns[w].recv()
+                    if status != "ok":
+                        errors.append(f"env worker {w} failed:\n{out}")
+                    results[w] = out
+        else:
+            lost = self._gather(cmd, shares, start, results, errors)
+            for w, why in lost:
+                self._respawn(w)
+                print(f"env worker {w} {why} on '{cmd}' ({len(shares[w])} items): respawned, items scored as failed",
+                      flush=True)
+                if cmd == "reset":
+                    errors.append(f"env worker {w} lost during reset ({why})")
+                else:
+                    results[w] = _failed_share(cmd, len(shares[w]))
         if errors:
             raise RuntimeError("\n".join(errors))
         return [results[w][j] for w, j in where]
+
+    def _gather(self, cmd, shares, start, results, errors):
+        """Read replies as workers finish. Returns [(w, 'timed out after N s' | 'died')] for workers that were lost."""
+        budget = {w: self.item_timeout_s * len(sh) for w, sh in enumerate(shares) if sh}
+        pending, lost = set(budget), []
+        while pending:
+            now = time.monotonic()
+            for w in [w for w in pending if now >= start + budget[w]]:
+                if self.conns[w].poll():  # reply landed at the deadline: take it
+                    continue
+                pending.discard(w)
+                lost.append((w, f"timed out after {budget[w]:.0f} s"))
+            if not pending:
+                break
+            wake = max(0.0, min(start + budget[w] for w in pending) - time.monotonic())
+            objs = [self.conns[w] for w in pending] + [self.procs[w].sentinel for w in pending]
+            ready = mp_wait(objs, timeout=wake)
+            for w in sorted(pending):
+                if self.conns[w] in ready or self.procs[w].sentinel in ready:
+                    try:
+                        if not self.conns[w].poll():  # sentinel fired with nothing to read: the worker died
+                            raise EOFError
+                        status, out = self.conns[w].recv()
+                    except (EOFError, OSError):
+                        pending.discard(w)
+                        lost.append((w, "died"))
+                        continue
+                    pending.discard(w)
+                    if status != "ok":
+                        errors.append(f"env worker {w} failed:\n{out}")
+                    results[w] = out
+        return lost
 
     def reset_batch(self, items):
         return self._scatter("reset", items, key=lambda it: it[0])

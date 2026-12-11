@@ -147,6 +147,9 @@ def main():
     ap.add_argument("--max-new", type=int, default=3072, help="token cap per model turn (thinking + answer)")
     ap.add_argument("--max-total", type=int, default=14000, help="token cap per episode (prompt + all turns)")
     ap.add_argument("--workers", type=int, default=12)
+    ap.add_argument("--env-item-timeout", type=float, default=300,
+                    help="seconds per item in an env worker's share before the worker is killed, respawned and its "
+                         "items scored as failed (0 = no deadline)")
     ap.add_argument("--lr", type=float, default=1e-5)
     ap.add_argument("--rank", type=int, default=16)
     ap.add_argument("--gpu-util", type=float, default=0.80)
@@ -261,7 +264,7 @@ def run(args, job):
     else:
         factory = functools.partial(make_gym_env, args.data, smoke=True, max_edit_rounds=args.max_edit_rounds,
                                     max_edit_cost=3, cache_dir=os.path.join(args.out, "gym-cache"))
-    pool = EnvPool(factory, n_workers=args.workers)
+    pool = EnvPool(factory, n_workers=args.workers, item_timeout_s=args.env_item_timeout or None)
     G, B = args.group, args.tasks * args.group
 
     # phase tracking for the console: the rollout is "generate" (includes env steps), the rest is "train"
