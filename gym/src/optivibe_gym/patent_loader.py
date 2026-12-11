@@ -100,22 +100,57 @@ def _glass(material: dict[str, Any], line: str, flags: list[str], where: str):
 
 
 def _asph(spec: dict[str, Any] | None) -> tuple[float, dict[int, float]]:
-    """Conic and power-keyed even aspheric terms from a row's asphere block."""
+    """Conic and power-keyed aspheric terms from a row's asphere block.
+
+    Type ``even`` allows only even powers; type ``odd`` (an odd-asphere table,
+    terms ``A_n r^n`` for every n from 3) allows odd powers too.
+    """
     if not spec:
         return 0.0, {}
-    if spec.get("type", "even") != "even":
-        raise RowError(f"unsupported asphere type: {spec.get('type')}")
+    kind = spec.get("type", "even")
+    if kind not in ("even", "odd"):
+        raise RowError(f"unsupported asphere type: {kind}")
     if num(spec.get("norm_radius")) not in (None, 1.0):
         raise RowError("normalised aspheres are not supported yet")
     terms: dict[int, float] = {}
     for key, val in (spec.get("coeffs") or {}).items():
         power = int(str(key).lstrip("Aa"))
         value = num(val)
-        if value is None or power % 2:
+        if value is None or (power % 2 and kind != "odd"):
             raise RowError(f"bad aspheric term {key}={val}")
         if value:
             terms[power] = value
     return num(spec.get("k")) or 0.0, terms
+
+
+def mark_object_row(row: dict[str, Any]) -> dict[str, Any]:
+    """The row with an unmarked object row given ``role: "object"``.
+
+    The converter emits the object row of a table with a null thickness when
+    the patent prints "Infinity", sometimes without a role. Only the first
+    row, only with a null thickness, and only when it is marked as the object
+    (label ``0`` / ``Object``) or is a flat air surface (an air surface with no
+    radius of its own cannot be a lens) is read as an object at infinity. A
+    null thickness anywhere else is left for the loader to refuse.
+
+    Args:
+        row: The parsed JSON row; not modified.
+
+    Returns:
+        The row itself when nothing changes, else a copy with the role set.
+    """
+    rows = row.get("surfaces") or []
+    if not rows or rows[0].get("role") in ("object", "object_space"):
+        return row
+    first = rows[0]
+    if num(first.get("thickness")) is not None:
+        return row
+    label = str(first.get("label_in_patent", "")).strip().lower()
+    air = ((first.get("material") or {}).get("name") or "").strip().upper() == "AIR"
+    flat = num(first.get("radius")) in (None, INF, -INF)
+    if label in ("0", "object", "obj") or (air and flat and not first.get("asphere")):
+        return {**row, "surfaces": [dict(first, role="object"), *rows[1:]]}
+    return row
 
 
 def row_to_design(row: dict[str, Any], stop_index: int | None = None) -> PatentRow:
@@ -140,7 +175,7 @@ def row_to_design(row: dict[str, Any], stop_index: int | None = None) -> PatentR
         raise RowError(f"unsupported index line {line!r}")
     lens_class = row.get("lens_class", "")
     defaults = CLASS_DEFAULTS.get(lens_class, {})
-    rows = row["surfaces"]
+    rows = mark_object_row(row)["surfaces"]
 
     object_medium: list[tuple[Glass | None, float]] = []
     lens_rows = []

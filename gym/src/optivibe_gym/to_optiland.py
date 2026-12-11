@@ -1,8 +1,9 @@
 """Convert a tool-neutral Design into an optiland Optic.
 
 This is the only module that knows optiland's conventions: even-asphere
-coefficient lists start at r^2, aperture and field type names, and the ideal
-(paraxial) surface used as a tube lens for infinity-corrected designs.
+coefficient lists start at r^2 (odd-asphere lists at r^1), aperture and field
+type names, and the ideal (paraxial) surface used as a tube lens for
+infinity-corrected designs.
 """
 
 from __future__ import annotations
@@ -71,6 +72,14 @@ def _coefficients(asph: dict[int, float]) -> list[float]:
     return coeffs
 
 
+def _odd_coefficients(asph: dict[int, float]) -> list[float]:
+    """Power-keyed terms to optiland's odd-asphere list, index 0 = the r^1 term."""
+    coeffs = [0.0] * max(asph)
+    for power, value in asph.items():
+        coeffs[power - 1] = value
+    return coeffs
+
+
 def to_optic(design: Design, field_points: tuple[float, ...] = FIELD_POINTS) -> Optic:
     """Build an optiland Optic from a Design.
 
@@ -112,8 +121,12 @@ def to_optic(design: Design, field_points: tuple[float, ...] = FIELD_POINTS) -> 
             "conic": s.conic,
         }
         if s.asph:
-            kwargs["surface_type"] = "even_asphere"
-            kwargs["coefficients"] = _coefficients(s.asph)
+            if any(p % 2 for p in s.asph):
+                kwargs["surface_type"] = "odd_asphere"
+                kwargs["coefficients"] = _odd_coefficients(s.asph)
+            else:
+                kwargs["surface_type"] = "even_asphere"
+                kwargs["coefficients"] = _coefficients(s.asph)
         lens.surfaces.add(**kwargs)
         idx += 1
     if spec.image_at_infinity:
@@ -134,7 +147,31 @@ def to_optic(design: Design, field_points: tuple[float, ...] = FIELD_POINTS) -> 
         lens.fields.add(y=frac * spec.field_max)
     for w in spec.wavelengths_um:
         lens.wavelengths.add(w, is_primary=math.isclose(w, spec.primary_um))
+    if not _chief_rays_trace(lens, field_points, spec.primary_um):
+        # Paraxial ray aiming misses the stop at wide field (a large pupil
+        # aberration); aim by solving for the real stop point instead.
+        lens.ray_tracer.set_aiming("robust")
     return lens
+
+
+def _chief_rays_trace(
+    lens: Optic, field_points: tuple[float, ...], wavelength: float
+) -> bool:
+    """Whether the chief ray reaches the image at every field point."""
+    import warnings
+
+    import numpy as np
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for hy in field_points:
+            try:
+                lens.trace_generic(0.0, hy, 0.0, 0.0, wavelength)
+                if not np.all(np.isfinite(np.asarray(lens.surfaces.y[-1]))):
+                    return False
+            except Exception:  # noqa: BLE001 - any aiming failure means "no"
+                return False
+    return True
 
 
 def objective_efl(design: Design) -> float:

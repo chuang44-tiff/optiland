@@ -38,7 +38,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from optivibe_gym.patent_loader import RowError, row_to_design
+from optivibe_gym.patent_loader import RowError, mark_object_row, row_to_design
 
 if TYPE_CHECKING:
     from optivibe_gym.design import Design
@@ -55,7 +55,10 @@ CAMERA_FIELD07_MTF10 = 0.4
 # Small-format classes are judged at their own sensor size (owner, direct,
 # 2026-12-11): (default half-diagonal mm, plausible own-size range mm). The
 # lens's own image height is used when it is in range (the row is at physical
-# scale); otherwise the class default. Other camera classes use full frame.
+# scale). Below the range the row is a normalised table and takes the class
+# default; above it the lens is not small-format (the crawler classes every
+# "imaging lens" patent as phone) and is judged at full frame. Other camera
+# classes use full frame.
 SMALL_SENSORS = {
     "phone": (3.0, (1.0, 8.0)),
     "machine-vision": (5.5, (1.0, 12.0)),
@@ -186,12 +189,16 @@ def sensor_half_diagonal(lens_class: str | None, own_height: float) -> float:
 
     Returns:
         Full frame for most classes. For small-format classes, the lens's own
-        image height when it is plausible for the class, else the class default.
+        image height when it is plausible for the class; the class default
+        below that range (a normalised table); full frame above it (not a
+        small-format lens).
     """
     if lens_class not in SMALL_SENSORS:
         return FULL_FRAME_HALF_DIAGONAL_MM
     default, (lo, hi) = SMALL_SENSORS[lens_class]
-    return own_height if lo <= own_height <= hi else default
+    if own_height > hi:
+        return FULL_FRAME_HALF_DIAGONAL_MM
+    return own_height if own_height >= lo else default
 
 
 def camera_mtf(design: Design, lens_class: str | None = None) -> dict[str, Any]:
@@ -547,6 +554,7 @@ def stabilise_row(
         the scan, flags, and (when kept) ``row``: the stabilised JSON row.
     """
     rid = row.get("id", "?")
+    row = mark_object_row(row)
     row, merged = merge_contact_pairs(row)
     try:
         row, scaled = to_headline(row)
@@ -608,7 +616,8 @@ def stabilise_row(
     best = min(scan, key=lambda k: scan[k])
     if not math.isfinite(scan[best]):
         why = (
-            "exit pupil at infinity: the wavefront scorer cannot score it"
+            "exit pupil at infinity: the wavefront scorer cannot score it "
+            "(the chief ray of an edge field fails at every stop)"
             if "exit pupil" in scan_error
             else f"no stop position traces ({scan_error or 'non-finite'})"
         )

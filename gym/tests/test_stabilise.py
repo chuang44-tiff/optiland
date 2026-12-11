@@ -221,7 +221,10 @@ def test_sensor_size_by_class():
     assert sensor_half_diagonal("telephoto", 3.0) == FULL_FRAME_HALF_DIAGONAL_MM
     assert sensor_half_diagonal("phone", 3.6) == 3.6
     assert sensor_half_diagonal("phone", 0.4) == 3.0  # f=1 table: class default
-    assert sensor_half_diagonal("machine-vision", 40.0) == 5.5
+    # Above the class range the lens is not small-format: full frame.
+    assert sensor_half_diagonal("machine-vision", 40.0) == FULL_FRAME_HALF_DIAGONAL_MM
+    assert sensor_half_diagonal("phone", 20.0) == FULL_FRAME_HALF_DIAGONAL_MM
+    assert sensor_half_diagonal("phone", 8.0) == 8.0  # edge of the range stays
 
 
 def test_small_sensor_is_read_at_picture_height_frequencies():
@@ -236,3 +239,115 @@ def test_small_sensor_is_read_at_picture_height_frequencies():
     assert small["freqs_lpmm"] == pytest.approx([10 * k, 30 * k], abs=0.01)
     # Same geometric blur per picture height; the small sensor adds diffraction.
     assert small["axis_mtf30"] <= full["axis_mtf30"] + 0.02
+
+
+# A wide-angle front-plate lens (made up): a flat plate then a tight meniscus
+# makes the pupil so aberrated that paraxial ray aiming misses the first lens.
+WIDE = {
+    "id": "TEST-wide",
+    "lens_class": "camera-prime",
+    "index_line": "d",
+    "spec": {
+        "aperture": {"type": "image_FNO", "value": 3.0},
+        "field": {"type": "half_angle_deg", "max": 70.0},
+    },
+    "printed": {"efl": "1.0"},
+    "surfaces": [
+        {"radius": "inf", "thickness": "inf", "material": AIR, "role": "object"},
+        {"label_in_patent": "1", "radius": "inf", "thickness": "0.4", "material": {"name": None, "nd": "1.88", "vd": "40.0"}},
+        {"label_in_patent": "2", "radius": "1.4", "thickness": "0.8", "material": AIR},
+        {"label_in_patent": "3", "radius": "inf", "thickness": "0.3", "material": AIR, "is_stop": True},
+        {"label_in_patent": "4", "radius": "2.0", "thickness": "1.2", "material": SK16},
+        {"label_in_patent": "5", "radius": "-3.0", "thickness": None, "material": AIR},
+    ],
+}
+
+
+def test_wide_field_chief_ray_falls_back_to_robust_aiming():
+    """Paraxial aiming misses at wide field; the chief ray is then aimed by solve."""
+    import numpy as np
+
+    from optivibe_gym.to_optiland import to_optic
+
+    wide = to_optic(row_to_design(WIDE).design)
+    assert wide.ray_tracer.ray_aiming_config["mode"] == "robust"
+    wide.trace_generic(0.0, 1.0, 0.0, 0.0, 0.5876)
+    assert np.all(np.isfinite(np.asarray(wide.surfaces.y[-1])))
+    # A design that traces keeps the default aiming, so its scores do not move.
+    triplet = to_optic(row_to_design(TRIPLET).design)
+    assert triplet.ray_tracer.ray_aiming_config.get("mode", "paraxial") == "paraxial"
+
+
+def _odd_row():
+    row = copy.deepcopy(TRIPLET)
+    row["surfaces"][1]["asphere"] = {
+        "type": "odd",
+        "k": 0.0,
+        "coeffs": {"A3": "0.002", "A4": "0.001", "A5": "-0.0005"},
+    }
+    return row
+
+
+def test_odd_asphere_terms_load_and_trace_as_odd_asphere():
+    """Odd powers load, reach optiland's odd asphere at index power-1, and scale."""
+    from optivibe_gym.stabilise import scale_design
+    from optivibe_gym.to_optiland import to_optic
+
+    d = row_to_design(_odd_row()).design
+    assert d.surfaces[0].asph == {3: 0.002, 4: 0.001, 5: -0.0005}
+    geom = to_optic(d).surfaces.surfaces[1].geometry
+    assert geom.coefficients[:5] == [0.0, 0.0, 0.002, 0.001, -0.0005]
+    r, R = 3.0, 22.01359
+    base = r**2 / (R * (1 + (1 - r**2 / R**2) ** 0.5))
+    expected = base + 0.002 * r**3 + 0.001 * r**4 - 0.0005 * r**5
+    assert float(geom.sag(0.0, r)) == pytest.approx(expected, rel=1e-9)
+    big = scale_design(d, 2.0)
+    assert big.surfaces[0].asph[3] == pytest.approx(0.002 / 4)
+    # An even-type table may not carry odd terms.
+    bad = _odd_row()
+    bad["surfaces"][1]["asphere"]["type"] = "even"
+    with pytest.raises(RowError):
+        row_to_design(bad)
+
+
+def test_even_aspheres_still_use_the_even_asphere():
+    """No odd power: the surface stays an even asphere (scores do not move)."""
+    from optivibe_gym.to_optiland import to_optic
+
+    row = _odd_row()
+    row["surfaces"][1]["asphere"]["coeffs"] = {"A4": "0.001"}
+    geom = to_optic(row_to_design(row).design).surfaces.surfaces[1].geometry
+    assert type(geom).__name__ == "EvenAsphere"
+
+
+def test_object_row_with_null_thickness_is_an_object_at_infinity():
+    """Null thickness on the object row only means infinity; mid-lens still refused."""
+    import math
+
+    for tag in ({"label_in_patent": "0"}, {"label_in_patent": "Object"}, {"label_in_patent": "1"}):
+        row = copy.deepcopy(TRIPLET)
+        row["surfaces"][0] = {**tag, "radius": "inf", "thickness": None, "material": AIR}
+        d = row_to_design(row).design
+        assert math.isinf(d.spec.object_distance)
+        assert len(d.surfaces) == 6
+    mid = copy.deepcopy(TRIPLET)
+    mid["surfaces"][3]["thickness"] = None
+    with pytest.raises(RowError, match="thickness missing"):
+        row_to_design(mid)
+    # A first row that is a real lens surface (glass, own radius) is not an object.
+    lens_first = copy.deepcopy(TRIPLET)
+    lens_first["surfaces"][0] = {"label_in_patent": "1", "radius": "22.0", "thickness": None, "material": SK16}
+    with pytest.raises(RowError, match="thickness missing"):
+        row_to_design(lens_first)
+
+
+def test_stabilise_labels_stay_aligned_with_an_unmarked_object_row():
+    """The object row is dropped from the labels the same way as the loader does."""
+    row = copy.deepcopy(TRIPLET)
+    row["surfaces"][0] = {"label_in_patent": "0", "radius": "inf", "thickness": None, "material": AIR}
+    rep = stabilise_row(row, rings=4)
+    assert rep["kept"], rep
+    assert rep["stop_label"] in {"1", "2", "3", "4", "5", "6"}
+    assert rep["row"]["surfaces"][0]["role"] == "object"
+    assert sum(bool(s.get("is_stop")) for s in rep["row"]["surfaces"]) == 1
+    assert rep["row"]["surfaces"][-1]["thickness"] > 30.0
