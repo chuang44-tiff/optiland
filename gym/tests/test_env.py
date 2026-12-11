@@ -233,3 +233,39 @@ def test_cement_bonus_pays_only_for_restoring_the_patent_cemented_layout(tmp_pat
     assert env._cement_bonus(ep, 0.4) == 0.0  # still split
     ep.start, ep.base = patent, rejoined
     assert env._cement_bonus(ep, 0.4) == 0.0  # nothing was broken
+
+
+def test_new_score_weights_reuse_every_polished_lens(tmp_path, monkeypatch):
+    """Re-scoring under other weights reads the cache instead of polishing."""
+    import dataclasses
+
+    import optivibe_gym.env as env_module
+
+    first = make_env(tmp_path)
+    first.reset("TEST-doublet", mode="fix", seed=0)
+    first.step("DONE")
+
+    def no_polish(*args, **kwargs):
+        raise AssertionError("polished again")
+
+    monkeypatch.setattr(env_module, "measure", no_polish)
+    reweighted = Env(
+        tasks=[row_to_design(copy.deepcopy(DOUBLET))],
+        score_config=dataclasses.replace(
+            SCFG, w_agreement=0.6, w_principles=0.1, w_performance=0.3, efl_tol=0.05
+        ),
+        cache_dir=tmp_path / "cache",
+    )
+    reweighted.reset("TEST-doublet", mode="fix", seed=0)
+
+
+def test_episode_lenses_returns_the_tables_behind_the_reward(tmp_path):
+    env = make_env(tmp_path)
+    env.reset("TEST-doublet", mode="fix", seed=0)
+    before = env.episode_lenses()
+    assert before["reference"]["surfaces"] and before["start"]["surfaces"]
+    assert before["baseline"] is None and before["n_opt"] == 0
+    env.step("SET T2 2.0")
+    after = env.episode_lenses()
+    assert after["n_opt"] == 1
+    assert after["baseline"]["surfaces"] and after["final"]["surfaces"]

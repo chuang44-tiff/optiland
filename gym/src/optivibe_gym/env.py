@@ -32,6 +32,7 @@ from optivibe_gym.scoring import (
     cemented_layout_matches,
     limits_from,
     measure,
+    measure_key,
     score,
 )
 from optivibe_gym.table_parser import (
@@ -249,14 +250,17 @@ class Env:
         limits: Limits | None = None,
         cfg: ScoreConfig | None = None,
     ) -> Measurement:
-        """Measure a design, cached by its content and the score config.
+        """Polish and measure a design, cached by its content and the
+        optimizer settings.
 
         The key is a hash of the design itself, so a re-stabilised lens never
         reuses a stale entry, and GRPO rollouts sharing a fix-mode start share
-        its measurement through ``cache_dir``.
+        its measurement through ``cache_dir``. Score weights are not in the
+        key (``measure_key``): the measurement holds no score, so re-scoring
+        under new weights reuses every polished lens.
         """
         key = hashlib.sha256(
-            f"{design!r}|{efl!r}|{cfg or self.scfg!r}|{limits!r}".encode()
+            f"{design!r}|{efl!r}|{measure_key(cfg or self.scfg)}|{limits!r}".encode()
         ).hexdigest()
         key = key[:24]
         if key in self._memo:
@@ -577,6 +581,37 @@ class Env:
         if self._ep is None or self._ep.base is None:
             raise RuntimeError("no design yet")
         return design_to_table(self._ep.base)
+
+    def episode_lenses(self) -> dict[str, Any]:
+        """The lenses behind the running episode's reward, as JSON tables.
+
+        Log them per episode to re-grade later under a different score
+        without polishing again: the reference (the polished patent lens),
+        the broken start, the no-edit baseline polished as many times as the
+        model's design, and the model's current polished design.
+
+        Returns:
+            ``reference``, ``start``, ``baseline`` and ``final`` tables (a
+            value is None when the episode has none yet), plus ``n_opt``.
+
+        Raises:
+            RuntimeError: Without an episode.
+        """
+        ep = self._ep
+        if ep is None:
+            raise RuntimeError("no episode")
+        baseline = None
+        if ep.mode == "fix" and ep.n_opt > 0:
+            self._fix_baseline(ep)
+            k = max(1, ep.n_opt) if self.cfg.edits_on_optimized else 1
+            baseline = design_to_table(ep.chain[k - 1].design)
+        return {
+            "reference": design_to_table(ep.ref.design),
+            "start": None if ep.start is None else design_to_table(ep.start),
+            "baseline": baseline,
+            "final": None if ep.base is None else design_to_table(ep.base),
+            "n_opt": ep.n_opt,
+        }
 
     def _polished(
         self,

@@ -112,6 +112,34 @@ class Measurement:
     error: str | None = None
 
 
+SCORE_ONLY_FIELDS = frozenset(
+    {"efl_tol", "w_agreement", "w_principles", "w_performance"}
+)
+
+
+def measure_key(cfg: ScoreConfig) -> str:
+    """The part of a score config that changes what ``measure`` returns.
+
+    Weights and the EFL tolerance only combine measurements into a score, so
+    they are left out: a polished lens stays reusable when they change.
+
+    Args:
+        cfg: Scoring configuration.
+
+    Returns:
+        A stable text key.
+    """
+    from dataclasses import fields
+
+    return repr(
+        tuple(
+            (f.name, getattr(cfg, f.name))
+            for f in fields(cfg)
+            if f.name not in SCORE_ONLY_FIELDS
+        )
+    )
+
+
 class _Timeout(Exception):
     """Raised by the alarm when an optimization runs too long."""
 
