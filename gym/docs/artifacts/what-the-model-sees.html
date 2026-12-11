@@ -99,7 +99,7 @@ footer code{font-size:13px}
 <h1>What the model sees, and why: lens-design RL context</h1>
 <p class="lede">The gym gives the model enough context to reason like an optical engineer instead of guessing. It also hides or randomises anything the model could learn as a shortcut. Every piece below exists for one of those two reasons.</p>
 <p class="key"><b>Key point (owner, 2026-12-10).</b> This is optical-engineer RL. The reward is for the engineer's decisions: glass, adding, removing or cementing elements, stop position, larger shape changes. It is not for the optimizer's work. The model uses its own optimizer, like a real engineer, and the same optimizer polishes every setup. The ultimate goal is to reproduce the patent lens.</p>
-<nav class="nav" aria-label="Sections"><a href="#episode">One episode</a><a href="#gets">What it gets</a><a href="#hidden">What it never sees</a><a href="#agreement">Scored against the patent</a><a href="#overfit">Anti-overfitting</a><a href="#switches">Context switches</a><a href="#status">Baseline status</a><a href="#sources">Sources</a></nav>
+<nav class="nav" aria-label="Sections"><a href="#episode">One episode</a><a href="#gets">What it gets</a><a href="#hidden">What it never sees</a><a href="#agreement">Scored against the patent</a><a href="#overfit">Anti-overfitting</a><a href="#limits">Limits and buildability</a><a href="#switches">Context switches</a><a href="#status">Baseline status</a><a href="#sources">Sources</a></nav>
 </div>
 </header>
 
@@ -161,7 +161,7 @@ footer code{font-size:13px}
 <tr><td>Design checks</td><td>Achromat |&Sigma;&phi;/V| / |&Sigma;&phi;|, Petzval sum, peak Seidel coefficient.</td><td><span class="why r">Reason</span> First-order principles say which fault is left: colour, field curvature, a surface working too hard.</td><td class="on">On</td></tr>
 <tr><td>Polished table</td><td>The lens after the optimizer; next round's edits apply to it.</td><td><span class="why r">Reason</span> The model sees what its optimizer did and builds on it.</td><td class="on">On</td></tr>
 <tr><td>Issue messages</td><td>One line per problem, e.g. <q>Your edits left the lens unchanged; make at least one edit that modifies a parameter, glass, or structure, or reply DONE to finish.</q></td><td><span class="why r">Reason</span> Says how to fix the syntax. <span class="why s">No shortcut</span> An empty or no-change round still uses up the round.</td><td class="on">On</td></tr>
-<tr><td>Optimizer settings</td><td>Iterations, merit, EFL held, variables, this lens's limits (back focus, track, thinnest glass).</td><td><span class="why r">Reason</span> The engineer knows its own tool. <span class="why s">No shortcut</span> Owner: so it stops bending lenses to hit the EFL, which the optimizer already holds.</td><td class="off">Off</td></tr>
+<tr><td>Optimizer settings</td><td>Iterations, merit, EFL held, variables, this lens's limits (back focus, track at most 1.10&times; the patent's, thinnest glass).</td><td><span class="why r">Reason</span> The engineer knows its own tool. <span class="why s">No shortcut</span> Owner: so it stops bending lenses to hit the EFL, which the optimizer already holds.</td><td class="off">Off</td></tr>
 <tr><td>Ray table</td><td>Per surface: marginal and chief ray height and signed real angle of incidence.</td><td><span class="why r">Reason</span> Shows which surface causes which aberration. Large marginal-ray angles mean spherical; large chief-ray angles mean field aberrations.</td><td class="off">Off</td></tr>
 </tbody>
 </table>
@@ -274,22 +274,64 @@ footer code{font-size:13px}
 </div>
 </section>
 
-<section id="switches" class="band">
+<section id="limits" class="band">
 <div class="wrap">
-<h2>Context switches for the follow-up run, off for tonight</h2>
-<p>Two flags in <code>EnvConfig</code> add context: <code>optimizer_report</code> and <code>ray_report</code>. Both are off for tonight's run, which is the absolute baseline. The owner's rule: add context only if the baseline falls short.</p>
-<div class="two">
+<h2>Optimizer limits and buildability, 2026-12-11</h2>
+<p>A common student failure is optimizing into a lens that can't be built. The gym answers this in two ways: limits inside the optimizer, and the patent comparison in the score. All limits are per lens, taken from the patent's own values.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Limit</th><th>Run 4 (2026-12-11)</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>Total track</td><td>At most 1.10&times; the patent's (was 1.05&times;). A soft operand in the polish.</td><td>Owner: <q>The cap helps as it forces llm to make the intended decision to recover the performance</q> [sic]. Without it the model could simply grow the lens to buy performance. Capping the optimizer is risky, so the cap is loose. <code>track_frac=None</code> (no cap) exists as an option only.</td></tr>
+<tr><td>Glass centre thickness</td><td>At least the thinnest-glass floor (0.3 mm, or the patent's own thinner glass). A variable bound.</td><td>Keeps glass physical.</td></tr>
+<tr><td>Air centre gap</td><td>At least 0. A variable bound.</td><td>Elements can't pass through each other on axis.</td></tr>
+<tr><td>Glass edge thickness</td><td>Built, <b>off for run 4</b>; on for run 5 (Saturday).</td><td>Owner wants run 4 as the "without" data point. Diameters from unvignetted rim rays are too large: 24 of 42 patents fail their own check, so the definition is fixed before run 5.</td></tr>
+<tr><td>Air edge gap</td><td>Built, <b>off for run 4</b>; on for run 5.</td><td>Same as glass edge.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 style="margin-top:22px">Logged every turn, not rewarded</h3>
+<ul>
+<li><code>track_ratio</code>: polished track over the raw patent track, the cap's denominator. Fix mode also logs <code>baseline_track_ratio</code>. Above 1.10 means the soft cap was exceeded.</li>
+<li><code>min_center_glass</code>, <code>min_center_air</code>, <code>min_edge_glass</code>, <code>min_edge_air</code>: all four thickness limits, so the owner can see how often each is violated before any penalty is set. A value that doesn't exist (no internal air gap, a failed rim trace) is left out.</li>
+</ul>
+<h3 style="margin-top:22px">Buildability terms: built, weight 0 until the owner sets weights</h3>
+<p>Both compare the polished lens with the patent, so the patent scores 1. A Monte Carlo tolerance yield stays out of the reward and is for evaluation only.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Term</th><th>What it measures</th><th>Measured on 40 lenses &times; 3 seeds</th></tr></thead>
+<tbody>
+<tr><td>AOI load</td><td>RMS over refracting surfaces of |marginal AOI| + |chief AOI|, from the real-ray block. 1 at the patent's load, 0 at 2&times;, capped at 1.2.</td><td>Barely separates: on the raw value, the patent has a lower load than the baseline in 47% of starts. 29% of baselines sit at the cap. Lower AOI did not come from longer lenses (mean track ratio 1.01). 0.1 s per lens.</td></tr>
+<tr><td>Tolerance sensitivity</td><td>One-at-a-time nudges (radius sag 1 &micro;m, thickness 0.02 mm, index 0.0005, scaled by track/100), each with refocus; RSS of the wavefront change. 1 at the patent's, 0 at 4&times;.</td><td>Separates on the term, but 73% of baselines score exactly 0, so there is no gradient. About 48 s per lens on average and over 10 minutes for a 25-surface lens: too slow for the reward as built.</td></tr>
+</tbody>
+</table>
+</div>
+<p class="mute" style="margin-top:8px">Source: <code>gym/docs/results/build_terms_summary.md</code>, from <code>gym/scripts/measure_build_terms.py</code>.</p>
+<h3 style="margin-top:22px">Dataset: more lens types</h3>
+<p>Phone lenses now load and trace (robust ray aiming fallback, odd aspheres, object at infinity). The camera MTF gate reads each lens at its own sensor size: phone lenses at a 3 mm half-diagonal, and machine-vision and automotive lenses at 5.5 mm. Frequencies scale to the same line pairs per picture height as full frame. The live set for run 4 has 42 rows from 27 patents: retrofocus 15, telephoto 13, macro 8, tessar 2, and one each of double-gauss, triplet, singlet-doublet and phone.</p>
+</div>
+</section>
+
+<section id="switches" class="band sea2">
+<div class="wrap">
+<h2>Context switches, still off in run 4</h2>
+<p>Two flags in <code>EnvConfig</code> add context: <code>optimizer_report</code> and <code>ray_report</code>. Both are off by default, and the trainer does not turn them on for run 4 (2026-12-11). The owner's rule: add context only if the baseline falls short.</p>
 <div>
 <h3>optimizer_report: after the spec</h3>
-<pre>Optimizer settings:
+<p class="mute">Generated from the current code (<code>b9f5d68f</code>) on a live dataset row, JP2003005030-ex1, a tessar.</p>
+<pre style="white-space:pre-wrap">Optimizer settings:
 - Method: 20 least-squares iterations (local trust-region method) after each round's edits
-- Objective: minimize RMS wavefront error at relative field points 0, 0.7, 1 and all spec wavelengths, holding focal length at 99.99
+- Objective: minimize RMS wavefront error at relative field points 0, 0.7, 1 and all spec wavelengths, holding focal length at 100
 - Variables: every surface radius, air gap, and glass thickness; glasses stay locked, and structure never changes (element count, cementing, stop)
-- Min back focal distance (image clearance): 56.58
-- Max total track (first surface to image): 123
-- Min glass thickness: 0.3</pre>
+- Min back focal distance (image clearance): 78.06
+- Max total track (first surface to image): 135.8
+- Min glass thickness: 0.3
+
+Limits are in lens units (mm for most lenses; "none" means no limit). Because this is a short-budget local optimizer, it only polishes within the current solution and cannot jump to a different one, so structure, glass, and large shape changes are up to you.</pre>
+<p class="mute" style="margin-top:8px">The track line is 1.10&times; the raw patent track. With <code>track_frac=None</code> it reads <code>none</code> and no track limit is applied.</p>
 </div>
-<div>
+<div class="two" style="margin-top:18px">
+<div style="grid-column:1/-1;max-width:560px">
 <h3>ray_report: after each lens table</h3>
 <pre>surf y_mar aoi_mar y_chf aoi_chf
 1 12.4 15.1 -0.105 2.37
@@ -306,7 +348,7 @@ footer code{font-size:13px}
 </div>
 </section>
 
-<section id="status" class="band sea2">
+<section id="status" class="band">
 <div class="wrap">
 <h2>Baseline status, 2026-12-10: round 1 mostly ran out of tokens</h2>
 <p class="mute">Preliminary, from the trainer's data as reported by the training session. Will be updated.</p>
@@ -331,12 +373,12 @@ footer code{font-size:13px}
 </div>
 </section>
 
-<footer id="sources" class="band">
+<footer id="sources" class="band sea2">
 <div class="wrap">
 <h2 style="font-size:20px">Sources</h2>
-<p>Branch <code>optivibe-gym</code> at <code>e03c48ce</code>. Code: <code>gym/src/optivibe_gym/env.py</code> (episode flow, EnvConfig, baselines, reward, cement bonus, converged score, split), <code>perturb.py</code> (breakages), <code>edits.py</code> (ops, costs), <code>scoring.py</code> (optimizer, limits, score, patent agreement), <code>raydata.py</code> (ray table), <code>text/phrases.json</code> (all model-facing text, by agy). Decisions: <code>training/DECISIONS.md</code>. Prompts: tonight's baseline prompt and the same prompt with both switches on.</p>
-<p>Relevant commits: <code>ebf65294</code> optimizer settings block, <code>d9fb9c8f</code> ray block, <code>53cbf527</code> agy phrases, <code>d8af0443</code> cemented breakages and CEMENT op, <code>b829864d</code> per-lens limits, <code>fe85cf10</code> converged comparison, <code>0349ebd0</code> key point, <code>5e1f6cac</code> patent agreement and re-cementing decisions, <code>e03c48ce</code> patent agreement score and re-cementing bonus (2026-12-10).</p>
-<p>Baseline numbers come from the trainer, not the repo. Page dated 2026-12-10.</p>
+<p>Branch <code>optivibe-gym</code> at <code>b9f5d68f</code>. Code: <code>gym/src/optivibe_gym/env.py</code> (episode flow, EnvConfig, baselines, reward, cement bonus, converged score, split), <code>perturb.py</code> (breakages), <code>edits.py</code> (ops, costs), <code>scoring.py</code> (optimizer, limits, score, patent agreement), <code>raydata.py</code> (ray table), <code>text/phrases.json</code> (all model-facing text, by agy). Decisions: <code>training/DECISIONS.md</code>. Prompts: tonight's baseline prompt and the same prompt with both switches on.</p>
+<p>Relevant commits: <code>ebf65294</code> optimizer settings block, <code>d9fb9c8f</code> ray block, <code>53cbf527</code> agy phrases, <code>d8af0443</code> cemented breakages and CEMENT op, <code>b829864d</code> per-lens limits, <code>fe85cf10</code> converged comparison, <code>0349ebd0</code> key point, <code>5e1f6cac</code> patent agreement and re-cementing decisions, <code>e03c48ce</code> patent agreement score and re-cementing bonus (2026-12-10), <code>5d476592</code> sensor-aware MTF gate, <code>8c61ad98</code> phone lenses through stabilise, <code>b9f5d68f</code> run-4 limits, logging and buildability terms (2026-12-11).</p>
+<p>Baseline numbers come from the trainer, not the repo. Page dated 2026-12-11.</p>
 </div>
 </footer>
 
