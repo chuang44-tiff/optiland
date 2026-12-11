@@ -116,8 +116,14 @@ def main():
     ap.add_argument("--budget-min", type=float, default=100)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--check-n", type=int, default=32, help="reasoning-check problems before and after (0 = skip)")
+    ap.add_argument("--memtest", type=int, default=0,
+                    help="GPU memory test: no vLLM, one padded synthetic row of this many tokens, forward+backward, exit")
     ap.add_argument("--job-file", default=os.path.expanduser("~/.gpu-console/jobs/llmtrainer-grpo-smoke.json"))
     args = ap.parse_args()
+    if args.memtest and args.dry and args.memtest < 40:
+        ap.error("--memtest with --dry needs N >= 40")
+    if args.memtest and not args.dry and args.memtest < 8000:
+        ap.error("--memtest on GPU needs N >= 8000 (the 4000-token prompt must fit inside N)")
     os.makedirs(args.out, exist_ok=True)
     job = Job(None if args.dry else args.job_file, name="GRPO smoke Qwen3.8-27B (optiland gym)",
               note=f"{args.tasks} tasks x G={args.group}, {args.max_edit_rounds} edit rounds, smoke scorer",
@@ -162,8 +168,10 @@ def run(args, job):
                                              target_modules=targets, bias="none", task_type="CAUSAL_LM"))
     print(f"[{time.time()-T0:.0f}s] model ready, {len(targets)} LoRA targets", flush=True)
 
-    if args.dry:
+    if args.dry or args.memtest:
         gen = HFGenerator(model, tok, max_new_tokens=args.max_new)
+        if args.memtest and not args.dry:
+            model.to("cuda:0")
     else:
         from optivibe_trainer.vllm_gen import VLLMSwapGenerator
         job.set(note=job.d["note"] + " | loading vLLM")
@@ -241,9 +249,95 @@ def run(args, job):
                      save_strategy="no", report_to=[], max_completion_length=args.max_total, shuffle_dataset=False,
                      bf16=not args.dry, use_cpu=args.dry, gradient_checkpointing=True,
                      gradient_checkpointing_kwargs={"use_reentrant": False}, seed=args.seed)
-    trainer = GRPOTrainer(model=model, reward_funcs=env_reward_func, args=cfg,
+    class UnpaddedGRPOTrainer(GRPOTrainer):
+        """Score each row with its padding cut off and no attention mask.
+
+        TRL pads every row to the longest completion in the batch, and any mask makes SDPA fall back to the
+        math kernel, which holds the full attention matrix (26.7 GiB at ~30k tokens; OOM in run 1). A row's real
+        tokens are contiguous (left-padded prompt, right-padded completion), so cutting them out and passing no
+        mask is mathematically equivalent (the RoPE offset is relative; linear-attention pad states are zeroed)
+        and lets SDPA use its flash or memory-efficient kernel. Measured against TRL on a tiny CPU model
+        (2026-12-11): 1.9e-6 max |dlogp|, 9.5e-7 max |dentropy|; bf16/GPU kernels may differ by rounding.
+        Text-only; no sampling mask, aux loss or extra kwargs (re-entering TRL's padded path is the known OOM)."""
+
+        def _get_per_token_logps_and_entropies(self, model, input_ids, attention_mask, logits_to_keep,
+                                               batch_size=None, compute_entropy=False, compute_aux_loss=False,
+                                               sampling_mask=None, **kw):
+            if sampling_mask is not None:
+                raise NotImplementedError("UnpaddedGRPOTrainer: sampling_mask is not supported")
+            if compute_aux_loss:
+                raise NotImplementedError("UnpaddedGRPOTrainer: compute_aux_loss is not supported")
+            for k, v in kw.items():
+                if v is not None:
+                    raise NotImplementedError(f"UnpaddedGRPOTrainer: extra argument {k!r} is not supported")
+            L = input_ids.size(1)
+            logps, ents = [], []
+            for i in range(input_ids.size(0)):
+                idx = attention_mask[i].nonzero().flatten()
+                a, b = int(idx[0]), int(idx[-1]) + 1
+                assert int(attention_mask[i, a:b].sum()) == b - a, "padding inside a row"
+                ids = input_ids[i:i + 1, a:b]
+                assert a < L - logits_to_keep, (
+                    f"row {i} starts inside the completion (first real token {a}, completion begins at "
+                    f"{L - logits_to_keep}): its first score would be dropped")
+                labels = ids.clone()
+                labels[:, :L - logits_to_keep - a] = -100
+                with self.accelerator.autocast():
+                    out = model(input_ids=ids, labels=labels, fused_lm_head=True)
+                # the model's outputs are shifted: entry j scores token j + 1, so a full row has L - 1 entries
+                lp = out.log_probs.new_zeros((1, L - 1))
+                lp[:, a:b - 1] = out.log_probs
+                logps.append(lp[:, -logits_to_keep:])
+                if compute_entropy:
+                    en = out.entropy.new_zeros((1, L - 1))
+                    en[:, a:b - 1] = out.entropy
+                    ents.append(en[:, -logits_to_keep:])
+            return torch.cat(logps), (torch.cat(ents) if compute_entropy else None), None
+
+    trainer = UnpaddedGRPOTrainer(model=model, reward_funcs=env_reward_func, args=cfg,
                           train_dataset=Dataset.from_list([{"prompt": k} for k in keys]),
                           processing_class=tok, rollout_func=rollout, callbacks=[Progress()])
+    if args.memtest:
+        dev = "cpu" if args.dry else "cuda:0"
+        n, pad_l, pad_r = args.memtest, (7 if args.dry else 700), (3 if args.dry else 300)
+        prompt = n // 4 if args.dry else 4000
+        if not getattr(model, "is_gradient_checkpointing", False):
+            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+            model.enable_input_require_grads()
+        if args.dry:  # exactness: the unpadded path must match TRL's padded one
+            ids = torch.randint(10, tok.vocab_size - 10, (2, pad_l + n + pad_r))
+            mask = torch.zeros_like(ids)
+            mask[0, pad_l:pad_l + n] = 1
+            mask[1, pad_l + 2:pad_l + n - 4] = 1
+            keep = n - prompt + pad_r
+            with torch.no_grad():
+                a = trainer._get_per_token_logps_and_entropies(model, ids, mask, keep, compute_entropy=True)
+                b = GRPOTrainer._get_per_token_logps_and_entropies(trainer, model, ids, mask, keep,
+                                                                   compute_entropy=True)
+            m = mask[:, -keep:] == 1
+            print(f"EXACTNESS max |dlogp| {float((a[0] - b[0])[m].abs().max()):.2e}, "
+                  f"max |dent| {float((a[1] - b[1])[m].abs().max()):.2e}", flush=True)
+        ids = torch.randint(1000, min(200000, tok.vocab_size - 10), (1, pad_l + n + pad_r), device=dev)
+        mask = torch.zeros_like(ids)
+        mask[:, pad_l:pad_l + n] = 1
+        keep = n - prompt + pad_r
+        if not args.dry:
+            torch.cuda.reset_peak_memory_stats()
+        t = time.time()
+        model.train()
+        lp, en, _ = trainer._get_per_token_logps_and_entropies(model, ids, mask, keep, compute_entropy=True)
+        (lp * mask[:, -keep:]).sum().backward()
+        if not args.dry:
+            torch.cuda.synchronize()
+        elapsed = time.time() - t
+        peak = 0.0 if args.dry else torch.cuda.max_memory_allocated() / 2**30
+        reserved = 0.0 if args.dry else torch.cuda.max_memory_reserved() / 2**30
+        print(f"MEMTEST len {n}: peak allocated {peak:.1f} GiB, peak reserved {reserved:.1f} GiB "
+              f"(excludes vLLM and optimizer state), "
+              f"{elapsed:.0f}s fwd+bwd, logp finite {bool(torch.isfinite(lp).all())}, "
+              f"entropy mean {float(en[mask[:, -keep:] == 1].mean()):.2f}", flush=True)
+        pool.shutdown()
+        return
     problems = make_problems(args.check_n)
     checks = {}
 
