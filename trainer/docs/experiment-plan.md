@@ -52,6 +52,30 @@ All numbers below are on **held-out patent families** unless marked otherwise.
 - [ ] Track per-family scores, not only the mean.
 - [ ] 3 seeds.
 
+### What run 5 must answer (owner 2026-12-12)
+
+Run 5 runs longer than 8 steps if its first 8 are clean (extension to Mon 12-14 05:40, up to 24 steps). By its end we
+should know:
+1. **Does RL work here, in ballpark?** Reward, round-1 score and held-out score trending up, not flat or collapsing.
+2. **Which knobs matter:** tasks per step, tries per task, rounds, token caps, learning rate.
+3. **Can one card do it?** Whether a week-long run on the single 96 GB GPU is stable (memory, crashes, resume) and
+   worth it, since a cluster is not affordable now.
+
+### Before run 6: bench Qwen3.5-4B (owner 2026-12-12)
+
+Two questions:
+1. **Can 4B do the gym at all?** Run the untrained 4B on the same tasks as run 5's first step(s), 6 tries each, and compare
+   with the untrained 9B: malformed rate, share of positive tries, mean reward, groups with spread. A model that
+   mostly writes malformed edits or never beats the broken lens gives GRPO nothing to learn from.
+2. **Should we move to 4B to train faster?** Measure step time and memory at the same settings. If 4B learns at all, a
+   faster loop means more experiments for the paper on this one card. The owner's worry: a smaller model may not hold
+   enough optics knowledge to start from. The bench answers that before any training run is spent on it.
+
+### Run 6 options (decide from run 5 and the 4B bench)
+
+- More lenses per step (agy research, `research/group-size-research-agy.md`: 16 x 6 suggested for the H200 run).
+- 2 rounds instead of 3, if run 5 keeps showing round 3 adding nothing (see the rounds decision below).
+
 ### Run 6: things to try (after runs 4 and 5)
 
 Runs 4 and 5 stay identical except `--edge-limits`, so these wait for run 6.
