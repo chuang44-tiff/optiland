@@ -209,7 +209,8 @@ def main():
     if args.memtest and not args.dry and args.memtest < 8000:
         ap.error("--memtest on GPU needs N >= 8000 (the 4000-token prompt must fit inside N)")
     os.makedirs(args.out, exist_ok=True)
-    job = Job(None if args.dry else args.job_file, name="GRPO smoke Qwen3.8-27B (optiland gym)",
+    model_name = os.path.basename(os.path.normpath(args.model))  # the model actually loaded (argparse keeps the last --model)
+    job = Job(None if args.dry else args.job_file, name=f"GRPO {model_name} (optiland gym)", model=model_name,
               note=f"{args.tasks} tasks x G={args.group}, {args.max_edit_rounds} edit rounds, smoke scorer",
               group_size=args.group, rollouts_per_step=args.tasks * args.group, total_steps=args.steps,
               state="loading", phase="idle")
