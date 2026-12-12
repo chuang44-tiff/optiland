@@ -22,6 +22,12 @@ The reward belongs to an attempt: the gym scores the attempt's final design (the
 group (6 tries at one broken lens) → step (8 groups, one training update) → run (8 steps).
 Run 5 in LLM calls: 8 steps × 8 lenses × 6 tries × 3 rounds = up to 1,152 calls.
 
+**One LLM call, one optimization call.** Every round pairs one LLM call with one optimizer call: the model
+decides the edits, then the optimizer polishes the edited lens before the gym scores and reports it. The model
+never runs the optimizer more than once per round and never tunes it; its job is the decisions. (A malformed
+edit is rejected before the optimizer, so that round costs an LLM call and no optimization.) Run 5 therefore
+makes up to 1,152 optimizer calls as well, on CPU, beside the GPU.
+
 **Try vs round, in one line:** a *try* (attempt) is one whole repair of one broken lens; a *round* is one
 edit-and-feedback cycle inside that try. Each step: 8 broken lenses, 6 tries each, up to 3 rounds per try.
 
