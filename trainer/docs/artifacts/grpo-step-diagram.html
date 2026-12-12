@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>One training step: how the model learns to repair lenses</title>
+<style>
+@page{size:A4 landscape;margin:8mm}
+html,body{margin:0;background:#fff}
+body{padding:8px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+svg{display:block;width:100%;height:auto;max-width:1400px;margin:0 auto;font-family:"Helvetica Neue",Helvetica,Arial,"DejaVu Sans",sans-serif}
+@media print{body{padding:0}svg{max-width:none;max-height:194mm}}
+</style></head><body>
+<svg viewBox="0 0 1400 990" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="One training step: how the model learns to repair lenses">
+<defs>
+<marker id="ha" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="10" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#0b6a94"/></marker>
+<marker id="hg" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="7.5" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#555"/></marker>
+</defs>
+<rect width="1400" height="990" fill="#fff"/>
+<text x="700" y="30" font-size="24" font-weight="bold" fill="#222" text-anchor="middle">One training step: how the model learns to repair lenses</text>
+
+<!-- Panel 1: TASKS -->
+<rect x="36" y="44" width="1328" height="120" rx="8" fill="#f7f7f7" stroke="#c4c4c4" stroke-width="1.2"/>
+<circle cx="58" cy="66" r="11" fill="#0b6a94"/>
+<text x="58" y="70.5" font-size="13" font-weight="bold" fill="#fff" text-anchor="middle">1</text>
+<text x="76" y="71" font-size="15" font-weight="bold" fill="#0b6a94" text-anchor="start">TASKS</text>
+<text x="76" y="92" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">A step starts with 8 tasks.</text>
+<rect x="284" y="56" width="124" height="30" rx="5" fill="#e4eff5" stroke="#0b6a94" stroke-width="2.2"/>
+<text x="346" y="75.5" font-size="12.5" font-weight="bold" fill="#222" text-anchor="middle">broken lens 1</text>
+<rect x="418" y="56" width="124" height="30" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="480" y="75.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">broken lens 2</text>
+<rect x="552" y="56" width="124" height="30" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="614" y="75.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">broken lens 3</text>
+<rect x="686" y="56" width="124" height="30" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="748" y="75.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">broken lens 4</text>
+<rect x="820" y="56" width="124" height="30" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="882" y="75.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">broken lens 5</text>
+<rect x="954" y="56" width="124" height="30" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="1016" y="75.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">broken lens 6</text>
+<rect x="1088" y="56" width="124" height="30" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="1150" y="75.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">broken lens 7</text>
+<rect x="1222" y="56" width="124" height="30" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="1284" y="75.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">broken lens 8</text>
+<line x1="346" y1="86" x2="346" y2="180" stroke="#0b6a94" stroke-width="2" marker-end="url(#ha)"/>
+<text x="358" y="115" font-size="12" font-weight="normal" fill="#0b6a94" text-anchor="start">shown in detail below</text>
+<path d="M418,93 V99 H1346 V93" fill="none" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="882" y="115" font-size="12.5" font-weight="normal" fill="#555" text-anchor="middle">the other 7 do the same</text>
+<text x="418" y="136" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">A task is one broken lens: a patent lens plus a breakage seed.</text>
+<text x="418" y="152" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">Example breakages: an element removed, the stop moved, a doublet split.</text>
+
+<!-- Panel 2: GROUP -->
+<rect x="36" y="182" width="844" height="286" rx="8" fill="#f7f7f7" stroke="#c4c4c4" stroke-width="1.2"/>
+<circle cx="58" cy="204" r="11" fill="#0b6a94"/>
+<text x="58" y="208.5" font-size="13" font-weight="bold" fill="#fff" text-anchor="middle">2</text>
+<text x="76" y="209" font-size="15" font-weight="bold" fill="#0b6a94" text-anchor="start">GROUP: 6 TRIES for one broken lens, running in parallel</text>
+<text x="76" y="227" font-size="12.5" font-weight="normal" fill="#555" text-anchor="start">independent attempts at the same broken lens, not one after another</text>
+<!-- Try 1 -->
+<rect x="54" y="257" width="58" height="26" rx="5" fill="#e4eff5" stroke="#0b6a94" stroke-width="2.2"/>
+<text x="83" y="274.5" font-size="12.5" font-weight="bold" fill="#222" text-anchor="middle">try 1</text>
+<rect x="130" y="257" width="122" height="26" rx="5" fill="#e4eff5" stroke="#0b6a94" stroke-width="2.2"/>
+<text x="191" y="274.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">round 1</text>
+<rect x="282" y="257" width="122" height="26" rx="5" fill="#e4eff5" stroke="#0b6a94" stroke-width="2.2"/>
+<text x="343" y="274.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">round 2</text>
+<rect x="434" y="257" width="122" height="26" rx="5" fill="#e4eff5" stroke="#0b6a94" stroke-width="2.2"/>
+<text x="495" y="274.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">round 3</text>
+<line x1="254" y1="270" x2="279" y2="270" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<line x1="406" y1="270" x2="431" y2="270" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<line x1="558" y1="270" x2="583" y2="270" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<rect x="586" y="257" width="122" height="26" rx="5" fill="#e4eff5" stroke="#0b6a94" stroke-width="2.2"/>
+<text x="647" y="274.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">final design</text>
+<line x1="710" y1="270" x2="736" y2="270" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<rect x="738" y="257" width="124" height="26" rx="5" fill="#ececec" stroke="#555" stroke-width="1.2"/>
+<text x="800" y="274.5" font-size="12.5" font-weight="bold" fill="#222" text-anchor="middle">reward 0.2</text>
+<line x1="864" y1="270" x2="920" y2="270" stroke="#b5b5b5" stroke-width="1.2" stroke-dasharray="2 4"/>
+<!-- Try 2 -->
+<rect x="54" y="291" width="58" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="83" y="308.5" font-size="12.5" font-weight="bold" fill="#222" text-anchor="middle">try 2</text>
+<rect x="130" y="291" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="191" y="308.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">round 1</text>
+<rect x="282" y="291" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="343" y="308.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">round 2</text>
+<rect x="434" y="291" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="495" y="308.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">round 3</text>
+<line x1="254" y1="304" x2="280" y2="304" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<line x1="406" y1="304" x2="432" y2="304" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<line x1="558" y1="304" x2="584" y2="304" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<rect x="586" y="291" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="647" y="308.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">final design</text>
+<line x1="710" y1="304" x2="736" y2="304" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<rect x="738" y="291" width="124" height="26" rx="5" fill="#ececec" stroke="#555" stroke-width="1.2"/>
+<text x="800" y="308.5" font-size="12.5" font-weight="bold" fill="#222" text-anchor="middle">reward −1.0</text>
+<line x1="864" y1="304" x2="920" y2="304" stroke="#b5b5b5" stroke-width="1.2" stroke-dasharray="2 4"/>
+<!-- Try 3 -->
+<rect x="54" y="325" width="58" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="83" y="342.5" font-size="12.5" font-weight="bold" fill="#222" text-anchor="middle">try 3</text>
+<rect x="130" y="325" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="191" y="342.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">round 1</text>
+<rect x="282" y="325" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="343" y="342.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">round 2</text>
+<rect x="434" y="325" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="495" y="342.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">round 3</text>
+<line x1="254" y1="338" x2="280" y2="338" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<line x1="406" y1="338" x2="432" y2="338" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<line x1="558" y1="338" x2="584" y2="338" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<rect x="586" y="325" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="647" y="342.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">final design</text>
+<line x1="710" y1="338" x2="736" y2="338" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<rect x="738" y="325" width="124" height="26" rx="5" fill="#ececec" stroke="#555" stroke-width="1.2"/>
+<text x="800" y="342.5" font-size="12.5" font-weight="bold" fill="#222" text-anchor="middle">reward 1.2</text>
+<line x1="864" y1="338" x2="920" y2="338" stroke="#b5b5b5" stroke-width="1.2" stroke-dasharray="2 4"/>
+<!-- Try 4 -->
+<rect x="54" y="359" width="58" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="83" y="376.5" font-size="12.5" font-weight="bold" fill="#222" text-anchor="middle">try 4</text>
+<rect x="130" y="359" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="191" y="376.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">round 1</text>
+<rect x="282" y="359" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="343" y="376.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">round 2</text>
+<rect x="434" y="359" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="495" y="376.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">round 3</text>
+<line x1="254" y1="372" x2="280" y2="372" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<line x1="406" y1="372" x2="432" y2="372" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<line x1="558" y1="372" x2="584" y2="372" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<rect x="586" y="359" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="647" y="376.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">final design</text>
+<line x1="710" y1="372" x2="736" y2="372" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<rect x="738" y="359" width="124" height="26" rx="5" fill="#ececec" stroke="#555" stroke-width="1.2"/>
+<text x="800" y="376.5" font-size="12.5" font-weight="bold" fill="#222" text-anchor="middle">reward 0.0</text>
+<line x1="864" y1="372" x2="920" y2="372" stroke="#b5b5b5" stroke-width="1.2" stroke-dasharray="2 4"/>
+<!-- Try 5 -->
+<rect x="54" y="393" width="58" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="83" y="410.5" font-size="12.5" font-weight="bold" fill="#222" text-anchor="middle">try 5</text>
+<rect x="130" y="393" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="191" y="410.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">round 1</text>
+<rect x="282" y="393" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="343" y="410.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">round 2</text>
+<rect x="434" y="393" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="495" y="410.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">round 3</text>
+<line x1="254" y1="406" x2="280" y2="406" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<line x1="406" y1="406" x2="432" y2="406" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<line x1="558" y1="406" x2="584" y2="406" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<rect x="586" y="393" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="647" y="410.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">final design</text>
+<line x1="710" y1="406" x2="736" y2="406" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<rect x="738" y="393" width="124" height="26" rx="5" fill="#ececec" stroke="#555" stroke-width="1.2"/>
+<text x="800" y="410.5" font-size="12.5" font-weight="bold" fill="#222" text-anchor="middle">reward −0.3</text>
+<line x1="864" y1="406" x2="920" y2="406" stroke="#b5b5b5" stroke-width="1.2" stroke-dasharray="2 4"/>
+<!-- Try 6 -->
+<rect x="54" y="427" width="58" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="83" y="444.5" font-size="12.5" font-weight="bold" fill="#222" text-anchor="middle">try 6</text>
+<rect x="130" y="427" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="191" y="444.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">round 1</text>
+<rect x="282" y="427" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="343" y="444.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">round 2</text>
+<rect x="434" y="427" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="495" y="444.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">round 3</text>
+<line x1="254" y1="440" x2="280" y2="440" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<line x1="406" y1="440" x2="432" y2="440" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<line x1="558" y1="440" x2="584" y2="440" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<rect x="586" y="427" width="122" height="26" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="647" y="444.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="middle">final design</text>
+<line x1="710" y1="440" x2="736" y2="440" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<rect x="738" y="427" width="124" height="26" rx="5" fill="#ececec" stroke="#555" stroke-width="1.2"/>
+<text x="800" y="444.5" font-size="12.5" font-weight="bold" fill="#222" text-anchor="middle">reward 0.5</text>
+<line x1="864" y1="440" x2="920" y2="440" stroke="#b5b5b5" stroke-width="1.2" stroke-dasharray="2 4"/>
+
+<!-- Panel 3: INSIDE ONE TRY -->
+<rect x="36" y="482" width="844" height="190" rx="8" fill="#f7f7f7" stroke="#c4c4c4" stroke-width="1.2"/>
+<circle cx="58" cy="504" r="11" fill="#0b6a94"/>
+<text x="58" y="508.5" font-size="13" font-weight="bold" fill="#fff" text-anchor="middle">3</text>
+<text x="76" y="509" font-size="15" font-weight="bold" fill="#0b6a94" text-anchor="start">INSIDE ONE TRY (try 1 above): up to 3 rounds</text>
+<rect x="50" y="519" width="570" height="94" rx="8" fill="#fff" stroke="#0b6a94" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="62" y="535" font-size="12.5" font-weight="bold" fill="#0b6a94" text-anchor="start">Round 1 of up to 3</text>
+<rect x="62" y="543" width="166" height="60" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.3"/>
+<text x="145" y="560" font-size="13" font-weight="bold" fill="#222" text-anchor="middle">LLM call</text>
+<text x="145" y="577" font-size="12" font-weight="normal" fill="#555" text-anchor="middle">the model thinks and</text>
+<text x="145" y="592" font-size="12" font-weight="normal" fill="#555" text-anchor="middle">writes its edits</text>
+<rect x="252" y="543" width="166" height="60" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.3"/>
+<text x="335" y="560" font-size="13" font-weight="bold" fill="#222" text-anchor="middle">Optimizer call</text>
+<text x="335" y="577" font-size="12" font-weight="normal" fill="#555" text-anchor="middle">the optimizer polishes</text>
+<text x="335" y="592" font-size="12" font-weight="normal" fill="#555" text-anchor="middle">the edited lens</text>
+<rect x="442" y="543" width="166" height="60" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.3"/>
+<text x="525" y="560" font-size="13" font-weight="bold" fill="#222" text-anchor="middle">Gym scores the lens</text>
+<text x="525" y="577" font-size="12" font-weight="normal" fill="#555" text-anchor="middle">and writes a ray-trace</text>
+<text x="525" y="592" font-size="12" font-weight="normal" fill="#555" text-anchor="middle">report back to the model</text>
+<line x1="230" y1="573" x2="250" y2="573" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<line x1="420" y1="573" x2="440" y2="573" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<path d="M538,603 V638 H132 V605" fill="none" stroke="#0b6a94" stroke-width="2" marker-end="url(#ha)"/>
+<text x="335" y="630" font-size="12.5" font-weight="bold" fill="#0b6a94" text-anchor="middle">feedback: the report goes back to the model for the next round</text>
+<circle cx="58" cy="655" r="8" fill="#555"/>
+<text x="58" y="659" font-size="12" font-weight="bold" fill="#fff" text-anchor="middle">!</text>
+<text x="74" y="659" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">A malformed edit is rejected before the optimizer.</text>
+<line x1="622" y1="573" x2="642" y2="573" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<rect x="644" y="543" width="104" height="60" rx="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.3"/>
+<text x="696" y="569" font-size="13" font-weight="bold" fill="#222" text-anchor="middle">FINAL design</text>
+<text x="696" y="586" font-size="12" font-weight="normal" fill="#555" text-anchor="middle">after round 3</text>
+<line x1="750" y1="573" x2="770" y2="573" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<rect x="772" y="543" width="94" height="60" rx="5" fill="#0b6a94" stroke="#0b6a94" stroke-width="1.3"/>
+<text x="819" y="569" font-size="13" font-weight="bold" fill="#fff" text-anchor="middle">REWARD</text>
+<text x="819" y="586" font-size="12" font-weight="normal" fill="#fff" text-anchor="middle">(a score)</text>
+<text x="644" y="622" font-size="12" font-weight="normal" fill="#555" text-anchor="start">Rounds 2 and 3 repeat the</text>
+<text x="644" y="637" font-size="12" font-weight="normal" fill="#555" text-anchor="start">same three steps.</text>
+
+<!-- Panel 4: GRPO -->
+<rect x="904" y="182" width="460" height="490" rx="8" fill="#f7f7f7" stroke="#c4c4c4" stroke-width="1.2"/>
+<circle cx="926" cy="204" r="11" fill="#0b6a94"/>
+<text x="926" y="208.5" font-size="13" font-weight="bold" fill="#fff" text-anchor="middle">4</text>
+<text x="944" y="209" font-size="15" font-weight="bold" fill="#0b6a94" text-anchor="start">GRPO: compare the rewards</text>
+<text x="944" y="227" font-size="12.5" font-weight="normal" fill="#555" text-anchor="start">The 6 rewards of the group are compared with each other.</text>
+<line x1="1130" y1="256" x2="1130" y2="454" stroke="#222" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="1130" y="248" font-size="12" font-weight="bold" fill="#222" text-anchor="middle">group average</text>
+<!-- Try 1: 0.2 (mean 0.1, delta +0.1 => +14px) -->
+<line x1="1130" y1="270" x2="1144" y2="270" stroke="#0b6a94" stroke-width="2.5"/>
+<circle cx="1144" cy="270" r="6" fill="#0b6a94"/>
+<text x="1155" y="274.5" font-size="12.5" font-weight="bold" fill="#0b6a94" text-anchor="start">0.2</text>
+<polygon points="1331,277 1347,277 1339,263" fill="#0b6a94"/>
+<!-- Try 2: -1.0 (delta -1.1 => -154px) -->
+<line x1="1130" y1="304" x2="976" y2="304" stroke="#4a4a4a" stroke-width="2.5"/>
+<circle cx="976" cy="304" r="6" fill="#4a4a4a"/>
+<text x="965" y="308.5" font-size="12.5" font-weight="bold" fill="#4a4a4a" text-anchor="end">−1.0</text>
+<polygon points="1331,297 1347,297 1339,311" fill="#4a4a4a"/>
+<!-- Try 3: 1.2 (delta +1.1 => +154px) -->
+<line x1="1130" y1="338" x2="1284" y2="338" stroke="#0b6a94" stroke-width="2.5"/>
+<circle cx="1284" cy="338" r="6" fill="#0b6a94"/>
+<text x="1295" y="342.5" font-size="12.5" font-weight="bold" fill="#0b6a94" text-anchor="start">1.2</text>
+<polygon points="1331,345 1347,345 1339,331" fill="#0b6a94"/>
+<!-- Try 4: 0.0 (delta -0.1 => -14px) -->
+<line x1="1130" y1="372" x2="1116" y2="372" stroke="#4a4a4a" stroke-width="2.5"/>
+<circle cx="1116" cy="372" r="6" fill="#4a4a4a"/>
+<text x="1105" y="376.5" font-size="12.5" font-weight="bold" fill="#4a4a4a" text-anchor="end">0.0</text>
+<polygon points="1331,365 1347,365 1339,379" fill="#4a4a4a"/>
+<!-- Try 5: -0.3 (delta -0.4 => -56px) -->
+<line x1="1130" y1="406" x2="1074" y2="406" stroke="#4a4a4a" stroke-width="2.5"/>
+<circle cx="1074" cy="406" r="6" fill="#4a4a4a"/>
+<text x="1063" y="410.5" font-size="12.5" font-weight="bold" fill="#4a4a4a" text-anchor="end">−0.3</text>
+<polygon points="1331,399 1347,399 1339,413" fill="#4a4a4a"/>
+<!-- Try 6: 0.5 (delta +0.4 => +56px) -->
+<line x1="1130" y1="440" x2="1186" y2="440" stroke="#0b6a94" stroke-width="2.5"/>
+<circle cx="1186" cy="440" r="6" fill="#0b6a94"/>
+<text x="1197" y="444.5" font-size="12.5" font-weight="bold" fill="#0b6a94" text-anchor="start">0.5</text>
+<polygon points="1331,447 1347,447 1339,433" fill="#0b6a94"/>
+<!-- Legend -->
+<polygon points="938,491 950,491 944,479" fill="#0b6a94"/>
+<text x="960" y="489.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">above the group average: the try is reinforced</text>
+<polygon points="938,511 950,511 944,523" fill="#4a4a4a"/>
+<text x="960" y="521.5" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">below the group average: the try is discouraged</text>
+<line x1="922" y1="544" x2="1346" y2="544" stroke="#c4c4c4" stroke-width="1.2"/>
+<rect x="922" y="566" width="424" height="84" rx="6" fill="#fff" stroke="#0b6a94" stroke-width="1.5"/>
+<text x="938" y="593" font-size="12" font-weight="normal" fill="#555" text-anchor="start">Example: no try stands out</text>
+<line x1="934" y1="624" x2="1073" y2="624" stroke="#222" stroke-width="1.4" stroke-dasharray="6 4"/>
+<circle cx="946" cy="624" r="6" fill="#555"/>
+<circle cx="969" cy="624" r="6" fill="#555"/>
+<circle cx="992" cy="624" r="6" fill="#555"/>
+<circle cx="1015" cy="624" r="6" fill="#555"/>
+<circle cx="1038" cy="624" r="6" fill="#555"/>
+<circle cx="1061" cy="624" r="6" fill="#555"/>
+<text x="1092" y="603" font-size="13" font-weight="bold" fill="#222" text-anchor="start">If all 6 tries score the same,</text>
+<text x="1092" y="622" font-size="13" font-weight="bold" fill="#222" text-anchor="start">the group teaches nothing.</text>
+
+<!-- Arrow Panel 4 to Panel 5 -->
+<line x1="1134" y1="672" x2="1134" y2="692" stroke="#0b6a94" stroke-width="2" marker-end="url(#ha)"/>
+
+<!-- Panel 5: UPDATE -->
+<rect x="904" y="694" width="460" height="124" rx="8" fill="#f7f7f7" stroke="#c4c4c4" stroke-width="1.2"/>
+<circle cx="926" cy="716" r="11" fill="#0b6a94"/>
+<text x="926" y="720.5" font-size="13" font-weight="bold" fill="#fff" text-anchor="middle">5</text>
+<text x="944" y="721" font-size="15" font-weight="bold" fill="#0b6a94" text-anchor="start">UPDATE</text>
+<text x="944" y="739" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">All 8 groups (48 tries) feed ONE update</text>
+<text x="944" y="754" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">of the model's LoRA weights.</text>
+<rect x="922" y="764" width="24" height="24" rx="3" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="934" y="780.5" font-size="12" font-weight="normal" fill="#222" text-anchor="middle">1</text>
+<rect x="951" y="764" width="24" height="24" rx="3" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="963" y="780.5" font-size="12" font-weight="normal" fill="#222" text-anchor="middle">2</text>
+<rect x="980" y="764" width="24" height="24" rx="3" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="992" y="780.5" font-size="12" font-weight="normal" fill="#222" text-anchor="middle">3</text>
+<rect x="1009" y="764" width="24" height="24" rx="3" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="1021" y="780.5" font-size="12" font-weight="normal" fill="#222" text-anchor="middle">4</text>
+<rect x="1038" y="764" width="24" height="24" rx="3" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="1050" y="780.5" font-size="12" font-weight="normal" fill="#222" text-anchor="middle">5</text>
+<rect x="1067" y="764" width="24" height="24" rx="3" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="1079" y="780.5" font-size="12" font-weight="normal" fill="#222" text-anchor="middle">6</text>
+<rect x="1096" y="764" width="24" height="24" rx="3" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="1108" y="780.5" font-size="12" font-weight="normal" fill="#222" text-anchor="middle">7</text>
+<rect x="1125" y="764" width="24" height="24" rx="3" fill="#fff" stroke="#8a8a8a" stroke-width="1.2"/>
+<text x="1137" y="780.5" font-size="12" font-weight="normal" fill="#222" text-anchor="middle">8</text>
+<text x="922" y="805" font-size="12" font-weight="normal" fill="#555" text-anchor="start">groups 1 to 8 (6 tries each)</text>
+<line x1="1151" y1="776" x2="1172" y2="776" stroke="#555" stroke-width="1.5" marker-end="url(#hg)"/>
+<rect x="1174" y="755" width="172" height="42" rx="6" fill="#0b6a94" stroke="#0b6a94" stroke-width="1"/>
+<text x="1260" y="772" font-size="12.5" font-weight="bold" fill="#fff" text-anchor="middle">ONE update of the</text>
+<text x="1260" y="788" font-size="12.5" font-weight="bold" fill="#fff" text-anchor="middle">LoRA weights</text>
+
+<!-- Arrow Panel 5 to Panel 6 -->
+<line x1="904" y1="756" x2="882" y2="756" stroke="#0b6a94" stroke-width="2" marker-end="url(#ha)"/>
+
+<!-- Panel 6: NEXT STEP -->
+<rect x="336" y="694" width="544" height="124" rx="8" fill="#f7f7f7" stroke="#c4c4c4" stroke-width="1.2"/>
+<circle cx="358" cy="716" r="11" fill="#0b6a94"/>
+<text x="358" y="720.5" font-size="13" font-weight="bold" fill="#fff" text-anchor="middle">6</text>
+<text x="376" y="721" font-size="15" font-weight="bold" fill="#0b6a94" text-anchor="start">NEXT STEP</text>
+<text x="376" y="749" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">One step ends here. The next step starts again at stage 1</text>
+<text x="376" y="768" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">with the next 8 tasks from the task list.</text>
+
+<!-- Return loop Panel 6 to Panel 1 -->
+<path d="M336,756 H16 V104 H34" fill="none" stroke="#0b6a94" stroke-width="2" marker-end="url(#ha)"/>
+<text x="36" y="728" font-size="12.5" font-weight="bold" fill="#0b6a94" text-anchor="start">next step: 8 NEW broken lenses</text>
+<text x="36" y="745" font-size="12.5" font-weight="bold" fill="#0b6a94" text-anchor="start">(the task list continues)</text>
+
+<!-- Bottom Left: Numbers (run 5) -->
+<rect x="36" y="832" width="590" height="148" rx="8" fill="#f7f7f7" stroke="#c4c4c4" stroke-width="1.2"/>
+<text x="56" y="856" font-size="15" font-weight="bold" fill="#0b6a94" text-anchor="start">Numbers (run 5)</text>
+<text x="56" y="880" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">per step: 8 broken lenses × 6 tries = 48 tries;</text>
+<text x="56" y="901" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">up to 3 rounds per try = up to 144 LLM calls and 144 optimizer calls;</text>
+<text x="56" y="922" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">about 110 min per step (≈80 min generating, ≈25 min training).</text>
+<text x="56" y="956" font-size="13" font-weight="bold" fill="#0b6a94" text-anchor="start">Run 5: 8 steps = 64 broken lenses, 384 tries.</text>
+
+<!-- Bottom Right: Terms -->
+<rect x="650" y="832" width="714" height="148" rx="8" fill="#f7f7f7" stroke="#c4c4c4" stroke-width="1.2"/>
+<text x="670" y="856" font-size="15" font-weight="bold" fill="#0b6a94" text-anchor="start">Terms</text>
+<text x="670" y="876" font-size="12.5" font-weight="bold" fill="#222" text-anchor="start">task</text>
+<text x="758" y="876" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">one broken lens: a patent lens plus a breakage seed.</text>
+<text x="670" y="894" font-size="12.5" font-weight="bold" fill="#222" text-anchor="start">try</text>
+<text x="758" y="894" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">one independent attempt at a task; each try is one row.</text>
+<text x="670" y="912" font-size="12.5" font-weight="bold" fill="#222" text-anchor="start">round</text>
+<text x="758" y="912" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">one LLM call, one optimizer call, then scoring and a ray-trace report.</text>
+<text x="670" y="930" font-size="12.5" font-weight="bold" fill="#222" text-anchor="start">LLM call</text>
+<text x="758" y="930" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">the model thinks and writes its edits.</text>
+<text x="670" y="948" font-size="12.5" font-weight="bold" fill="#222" text-anchor="start">group</text>
+<text x="758" y="948" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">the 6 tries on the same broken lens, run in parallel and compared.</text>
+<text x="670" y="966" font-size="12.5" font-weight="bold" fill="#222" text-anchor="start">step</text>
+<text x="758" y="966" font-size="12.5" font-weight="normal" fill="#222" text-anchor="start">8 groups (48 tries) and one update of the model's LoRA weights.</text>
+</svg></body></html>

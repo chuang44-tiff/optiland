@@ -3,6 +3,8 @@
 A guide for lens designers (2026-12-11). It explains what a training "task" is, how a run picks
 its tasks, and which settings keep two runs comparable.
 
+The diagram `artifacts/grpo-step-diagram.html` (PNG beside it) draws one step: 8 broken lenses, 6 tries each, 3 rounds per try, the GRPO comparison and the update.
+
 ## Terms (fixed 2026-12-12; use these words in docs, logs and the paper)
 
 | term | what it is | run 5 numbers |
