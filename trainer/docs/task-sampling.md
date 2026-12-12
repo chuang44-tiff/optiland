@@ -9,13 +9,23 @@ its tasks, and which settings keep two runs comparable.
 |---|---|---|
 | **lens** | one row of the dataset: one design from a patent | 94 lenses from 50 patents |
 | **task** | one lens plus one breakage seed: a specific broken lens to repair | 8 per step |
-| **attempt** | one independent try by the model at one task, from the broken lens to its final design. TRL calls it a completion; RL papers call it a rollout or episode | 6 per task (`--group 6`), so 48 per step |
+| **attempt** (try) | one independent try by the model at one task, from the broken lens to its final design. TRL calls it a completion; RL papers call it a rollout or episode | 6 per task (`--group 6`), so 48 per step |
 | **round** | one turn inside an attempt: the model thinks and edits, then the gym returns its ray-trace report | up to 3 per attempt (`--max-edit-rounds 3`) |
 | **group** | the 6 attempts at one task. GRPO scores each attempt against the others in its group, so a group whose 6 scores are all equal teaches nothing | 8 per step |
 | **step** | one training update, made from 8 tasks × 6 attempts | 8 steps in run 5 |
 | **run** | one training job from start to its last step, with its own seed and checkpoints | run 5: 64 tasks, 384 attempts |
 
 The reward belongs to an attempt: the gym scores the attempt's final design (the design after its last round).
+
+**Try vs round, in one line:** a *try* (attempt) is one whole repair of one broken lens; a *round* is one
+edit-and-feedback cycle inside that try. Each step: 8 broken lenses, 6 tries each, up to 3 rounds per try.
+
+**Why tries have rounds.** A designer does not fix a lens in one blind move: they change something, look at the
+analysis, and correct. Rounds give the model the same loop. After each edit the optimizer polishes and the gym
+returns a ray-trace report, so the next round can react to evidence instead of guessing. It also lets the model
+recover from a malformed or failed edit (run 4: about a quarter of rounds were malformed). Rounds are capped at 3
+so the model cannot simply search by trial and error until something scores well; the reward goes to the final
+design, so the model gains by making good decisions in few rounds.
 
 ## What a task is
 
