@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 import optiland.backend as be
 from optiland.psf.fft import ScalarFFTPSF, calculate_grid_size
-from optiland.utils import get_working_FNO
+from optiland.utils import _ray_validity, get_working_FNO
 
 from .base import BaseMTF
 
@@ -41,6 +41,10 @@ def _clear_disc_chord(n: int) -> float:
     x = be.linspace(-1, 1, n)
     x, y = be.meshgrid(x, x)
     return _longest_chord(x**2 + y**2 <= 1)
+
+
+# Pupil fractions tried, in order, when an edge-ray pair is not fully usable.
+REDUCED_PUPIL_FRACTIONS = (0.95, 0.9, 0.8, 0.7, 0.5)
 
 
 class ScalarFFTMTF(BaseMTF):
@@ -273,6 +277,12 @@ class ScalarFFTMTF(BaseMTF):
         image. A mean F/# and an on-axis/off-axis F/# ratio cannot determine
         either directional bandwidth in general. Like the pupil FFT itself,
         this calibration assumes approximately affine pupil-to-cosine mapping.
+
+        An edge pair with a clipped or non-finite ray is retraced symmetrically
+        at the largest pupil fraction in ``REDUCED_PUPIL_FRACTIONS`` whose two
+        rays are both finite and unclipped, and its difference is divided by
+        that fraction. If none works, the finite clipped full-pupil pair is
+        used; otherwise ValueError is raised. A non-finite chief ray raises.
         """
         rays = self.optic.trace_generic(
             *field,
@@ -285,12 +295,59 @@ class ScalarFFTMTF(BaseMTF):
         # coordinates. Localizing these fresh rays leaves the stored per-surface
         # trace snapshots in the global frame.
         geometry.cs.localize(rays)
+        directions = be.stack([rays.L, rays.M, rays.N], axis=-1)
+
+        # Only edge rays that are finite and not clipped (intensity > 0) are
+        # used. A non-finite chief ray leaves nothing to calibrate against.
+        finite, usable = _ray_validity(rays)
+        if not finite[0]:
+            raise ValueError(
+                "MTF frequency steps could not be calculated due to raytrace errors."
+            )
         normal = be.stack(geometry.surface_normal(rays), axis=-1)[0]
         normal = normal / be.sqrt(be.sum(normal**2))
-        directions = be.stack([rays.L, rays.M, rays.N], axis=-1)
-        differences = be.stack(
-            [directions[1] - directions[2], directions[3] - directions[4]]
-        )
+
+        def traced_pair(px, py):
+            """Directions and validity of a symmetric pair at (px, py), (-px, -py)."""
+            pair = self.optic.trace_generic(
+                *field,
+                Px=be.array([px, -px]),
+                Py=be.array([py, -py]),
+                wavelength=self.resolved_wavelength,
+            )
+            geometry.cs.localize(pair)
+            dirs = be.stack([pair.L, pair.M, pair.N], axis=-1)
+            return dirs, _ray_validity(pair)
+
+        # Per axis, in order: the full-pupil pair if both rays are unclipped;
+        # otherwise the same pair retraced symmetrically at the largest reduced
+        # pupil coordinate p whose two rays are both unclipped, its direction
+        # difference scaled by 1 / p (a symmetric pair cancels the even-order
+        # terms, which a single ray against the chief cannot); otherwise the
+        # finite (clipped) full-pupil pair. No other axis' bandwidth is borrowed.
+        differences = []
+        for first, second, axis in ((1, 2, "y"), (3, 4, "x")):
+            diff = None
+            if usable[first] and usable[second]:
+                diff = directions[first] - directions[second]
+            else:
+                for frac in REDUCED_PUPIL_FRACTIONS:
+                    dirs, (_, ok) = traced_pair(
+                        0.0 if axis == "y" else frac, frac if axis == "y" else 0.0
+                    )
+                    if ok[0] and ok[1]:
+                        diff = (dirs[0] - dirs[1]) / frac
+                        break
+                else:
+                    if finite[first] and finite[second]:
+                        diff = directions[first] - directions[second]
+            if diff is None:
+                raise ValueError(
+                    "MTF frequency steps could not be calculated due to raytrace "
+                    "errors."
+                )
+            differences.append(diff)
+        differences = be.stack(differences)
         perpendicular = be.sum(differences * normal, axis=-1)
         projected = differences - perpendicular[:, None] * normal
         bandwidths = be.sqrt(be.sum(projected**2, axis=-1))
