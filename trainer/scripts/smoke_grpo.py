@@ -166,6 +166,8 @@ def main():
                     help="GPU memory test (vLLM loaded and asleep as in a real run; --dry: HF generator): one padded synthetic row of this many tokens, forward+backward, exit")
     ap.add_argument("--offload-activations", action="store_true",
                     help="run the grad-enabled scoring forward inside save_on_cpu(pin_memory=True) (saved activations go to host RAM)")
+    ap.add_argument("--offload-pageable", action="store_true",
+                    help="with --offload-activations: offload to pageable host RAM (pin_memory=False), which the kernel can swap out, instead of pinned")
     ap.add_argument("--reentrant-ckpt", action="store_true",
                     help="gradient checkpointing with use_reentrant=True (its saved inputs go through save_on_cpu's hook)")
     ap.add_argument("--ckpt-dir", default=None,
@@ -387,7 +389,7 @@ def run(args, job):
                 labels[:, :L - logits_to_keep - a] = -100
                 with contextlib.ExitStack() as stack:
                     if args.offload_activations and torch.is_grad_enabled():
-                        stack.enter_context(torch.autograd.graph.save_on_cpu(pin_memory=True))
+                        stack.enter_context(torch.autograd.graph.save_on_cpu(pin_memory=not args.offload_pageable))
                     stack.enter_context(self.accelerator.autocast())
                     out = model(input_ids=ids, labels=labels, fused_lm_head=True)
                 # the model's outputs are shifted: entry j scores token j + 1, so a full row has L - 1 entries
@@ -446,6 +448,10 @@ def run(args, job):
               f"(excludes vLLM weights and optimizer state), "
               f"{elapsed:.0f}s fwd+bwd, logp finite {bool(torch.isfinite(lp).all())}, "
               f"entropy mean {float(en[mask[:, -keep:] == 1].mean()):.2f}", flush=True)
+        import resource
+        print(f"MEMTEST host: peak RSS {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20:.1f} GiB "
+              f"(includes pinned and pageable offload), offload {args.offload_activations}, "
+              f"pageable {args.offload_pageable}, reentrant {args.reentrant_ckpt}", flush=True)
         pool.shutdown()
         return
     problems = make_problems(args.check_n)
