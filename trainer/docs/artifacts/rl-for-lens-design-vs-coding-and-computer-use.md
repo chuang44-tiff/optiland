@@ -2,9 +2,10 @@
 
 A positioning note (2026-12-12), for collaborators and for the paper's introduction.
 
-**Inspiration.** The project's framing comes from a reinforcement-learning paper on computer use that the owner read
-(title and citation to be added). That line of work trains a model to act in an environment and scores the result
-with a checkable reward. This project applies the same idea to optical design.
+**Inspiration.** The project's framing came from a YouTube video on reinforcement learning for computer use that the
+owner watched. That line of work trains a model to act in an environment and scores the result with a checkable
+reward. This project applies the same idea to optical design. (For the paper, cite primary computer-use and coding
+RL papers, not the video.)
 
 ## The short version
 
