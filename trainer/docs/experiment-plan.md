@@ -56,13 +56,15 @@ All numbers below are on **held-out patent families** unless marked otherwise.
 
 Runs 4 and 5 stay identical except `--edge-limits`, so these wait for run 6.
 
-- [ ] **More edit rounds per attempt** (owner 2026-12-11: "saving more edits may be a bit better"). Runs 4 and 5 use
-      `--max-edit-rounds 3`. Decide from run 4's episodes:
-      1. the share of attempts that use all 3 rounds (if most stop earlier, a higher cap changes nothing);
-      2. the score gain from round 2 to round 3 (still rising: try 4-5 rounds; flat: keep 3).
-      Cost: every round adds the gym report and the model's thinking to the same 81,920-token episode budget, and run 3
-      already had a turn at the 65,536-token cap in every round. So more rounds means more attempts cut off at the budget
-      and longer steps. Watch the clipped ratio and step time.
+- [x] **Edit rounds: decided 2026-12-12 (owner): keep 3 rounds**, for run 6 and the H200 run. Raise the cap only if the
+      model learns to pivot, i.e. a later round improves on an earlier one more often than it damages it.
+      **The aim is round 1:** a good designer gets the repair right in the first move, and rounds 2-3 are a safety net.
+      Measured before deciding (runs 4 and 5 step 1, 192 tries): nearly all tries used all 3 rounds; the round 1->2 and
+      2->3 changes had a median of about 0; round 3 was worse than round 2 in 42 of 75 tries; the best round was split
+      about evenly between 1, 2 and 3. The untrained model does not yet use the feedback.
+      **Track per step:** (1) the round-1 score (the main target); (2) the round 2->3 change and the share of tries
+      whose best design is in the last round (the pivot signal). Cost note kept: every round adds the report and the
+      model's thinking to the same 81,920-token budget.
 - [ ] **Runtime LoRA swap, retested** (`--swap lora`). The 2026-12-11 22:00 gate could not tell lora from merged: every
       vLLM-vs-policy difference sat at the ~0.017 nats floor, because the gate's adapter was barely trained. Retest with run
       4's trained checkpoint before switching.
