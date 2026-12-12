@@ -52,6 +52,21 @@ All numbers below are on **held-out patent families** unless marked otherwise.
 - [ ] Track per-family scores, not only the mean.
 - [ ] 3 seeds.
 
+### Run 6: things to try (after runs 4 and 5)
+
+Runs 4 and 5 stay identical except `--edge-limits`, so these wait for run 6.
+
+- [ ] **More edit rounds per attempt** (owner 2026-12-11: "saving more edits may be a bit better"). Runs 4 and 5 use
+      `--max-edit-rounds 3`. Decide from run 4's episodes:
+      1. the share of attempts that use all 3 rounds (if most stop earlier, a higher cap changes nothing);
+      2. the score gain from round 2 to round 3 (still rising: try 4-5 rounds; flat: keep 3).
+      Cost: every round adds the gym report and the model's thinking to the same 81,920-token episode budget, and run 3
+      already had a turn at the 65,536-token cap in every round. So more rounds means more attempts cut off at the budget
+      and longer steps. Watch the clipped ratio and step time.
+- [ ] **Runtime LoRA swap, retested** (`--swap lora`). The 2026-12-11 22:00 gate could not tell lora from merged: every
+      vLLM-vs-policy difference sat at the ~0.017 nats floor, because the gate's adapter was barely trained. Retest with run
+      4's trained checkpoint before switching.
+
 ## Stage 2: Evidence that RL works and would scale
 
 - [ ] **Learning curve:** held-out gap closed vs GPU-hours, from the saved checkpoints;
