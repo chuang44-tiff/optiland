@@ -1,0 +1,88 @@
+# How the gym picks its lens tasks, and why runs 4 and 5 get the same ones
+
+A guide for lens designers (2026-12-11). It explains what a training "task" is, how a run picks
+its tasks, and which settings keep two runs comparable.
+
+## What a task is
+
+A task is **one reference lens plus one breakage seed**.
+
+- **The lens.** It is one row of the dataset, a design taken from a patent. The run 4/5 training
+  set holds 94 lenses from 50 patents (`rl45-data/train`, see `splits/rl45-split.json`). One
+  patent often gives several lenses, for example several embodiments.
+- **The breakage seed.** It is a number from 0 to 9,999. It decides how the lens gets broken
+  before the model sees it. The model's job, in fix mode, is to repair the broken lens.
+
+A task is written as a key, `"<lens id>|fix|<breakage seed>"`. There are 94 × 10,000 = 940,000
+possible keys. A run of 8 steps × 8 tasks uses 64 of them.
+
+## How a lens is broken
+
+`gym/src/optivibe_gym/perturb.py` stacks **two** changes on the lens:
+
+1. **One structural change**, picked at random from:
+   - remove an uncemented element, keeping the axial length;
+   - move the stop at least a quarter of the lens away;
+   - split a cemented doublet into two singlets with a small air gap;
+   - merge a cemented doublet into one singlet of its first glass;
+   - insert a weak stray singlet into an air gap.
+2. **One more change** from the full list. That is the five changes above plus:
+   - change two or three radii by 40-100 percent;
+   - swap one element between crown-like and flint-like glass;
+   - stretch or shrink one inner air gap by 1.5-3 times.
+
+  The second change is never the same kind as the first.
+
+The breakages are deliberately large, so the model has to make design decisions, not just small
+touch-ups. Some changes use a random amount, such as a scale factor or a gap size. So two seeds on
+the same lens can pick the same two kinds of change and differ only in how much. Those are close
+variants of one problem, not repeats.
+
+**The breakage is reproducible.** The random generator is seeded with a SHA-256 hash of
+`"<lens id>|<seed>"` (`perturb.rng_for`). The same key gives the same broken lens in every
+process and on every machine, with no clock or process randomness involved.
+
+## How a run picks its tasks
+
+`task_keys` in `trainer/scripts/smoke_grpo.py` builds the whole task list before training starts:
+
+1. It sorts the patents and seeds a random generator with the run seed (`--seed`, default 0).
+2. For each task slot, it picks a patent at random, then one of that patent's lenses at random.
+   It picks by patent first so that a patent with ten near-identical lenses is not drawn ten times
+   as often as one with a single lens.
+3. It draws a breakage seed from 0 to 9,999 for that lens.
+
+Two seeds are involved, and they do different jobs:
+
+| seed | how many | what it fixes |
+|---|---|---|
+| run seed (`--seed`) | one per run | the order in which lenses are drawn, and every breakage seed below it |
+| breakage seed | one per task | how that lens is broken |
+
+The list is drawn in order. So a longer run with the same run seed starts with exactly the same
+tasks as a shorter run, then carries on with new ones.
+
+## Seed policy
+
+| run | run seed | why |
+|---|---|---|
+| run 4 and run 5 | 0 for both | the same 64 tasks (same lenses, same breakages), so the only difference is the edge-limit scoring |
+| 12-hour follow-on (if run 4 is healthy, after run 5) | 0, with more `--steps` | it resumes run 4 and continues with new draws, without repeating the first 64 |
+| Runpod big run | a new random seed, picked once and recorded in the run's pin file | a fresh task order on the bigger dataset; recording the seed keeps the run reproducible and auditable |
+
+## What keeps runs 4 and 5 comparable
+
+- **The data is the same.** Both runs read one frozen data folder, checked against its SHA256SUMS
+  before the run starts.
+- **The run seed and length are the same:** seed 0, 8 steps, 8 tasks per step.
+- **`--edge-limits` changes scoring only.** It is read in `scoring.py`, never in `perturb.py`. Both
+  runs start from the same broken lenses and are scored differently on the model's answers.
+- **The check.** After both runs, the task keys logged at each step are compared between the two
+  runs. They must match exactly.
+
+## What the model never trains on
+
+The held-out set has 18 lenses from 6 patents: US20060285230, US4338001, US6384987, US6580568,
+US7209300 and US8363333. It lives in a separate folder, `rl45-data/heldout`, which no training run
+reads. No patent appears in both the training and held-out sets. Whatever the seed, these lenses
+are used only to score the model before and after training.
