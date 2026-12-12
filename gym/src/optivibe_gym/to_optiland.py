@@ -13,6 +13,7 @@ from dataclasses import replace
 
 from optiland.materials import AbbeMaterial, AbbeMaterialE
 from optiland.optic import Optic
+from optiland.physical_apertures.radial import RadialAperture
 from optivibe_gym.design import Design, Glass
 
 _APERTURE = {"EPD": "EPD", "image_FNO": "imageFNO", "object_NA": "objectNA"}
@@ -80,12 +81,53 @@ def _odd_coefficients(asph: dict[int, float]) -> list[float]:
     return coeffs
 
 
-def to_optic(design: Design, field_points: tuple[float, ...] = FIELD_POINTS) -> Optic:
+# Relative slack on a clear aperture: rays that sit on the stop edge by
+# construction (the pupil rim) must not be clipped by rounding.
+APERTURE_MARGIN = 1e-6
+
+
+def set_clear_apertures(
+    lens: Optic, design: Design, apertures: list[float | None]
+) -> None:
+    """Make each lens surface clip rays beyond its clear semi-aperture.
+
+    ``Surface.set_semi_aperture`` only records a number (the edge-thickness
+    operand reads it); a ray is clipped (intensity 0) only by a physical
+    aperture, so both are set.
+
+    Args:
+        lens: The optic built from ``design`` (modified in place).
+        design: The design.
+        apertures: One semi-aperture per ``design.surfaces``; None leaves a
+            surface open.
+
+    Raises:
+        ValueError: If ``apertures`` has the wrong length.
+    """
+    if len(apertures) != len(design.surfaces):
+        raise ValueError("one aperture per lens surface is needed")
+    first = max(len(design.object_medium), 1)
+    for j, h in enumerate(apertures):
+        if h is None:
+            continue
+        surf = lens.surfaces[first + j]
+        surf.set_semi_aperture(r_max=h)
+        surf.aperture = RadialAperture(r_max=h * (1.0 + APERTURE_MARGIN))
+
+
+def to_optic(
+    design: Design,
+    field_points: tuple[float, ...] = FIELD_POINTS,
+    apertures: list[float | None] | None = None,
+) -> Optic:
     """Build an optiland Optic from a Design.
 
     Args:
         design: The design to convert.
         field_points: Field positions as fractions of the maximum field.
+        apertures: Clear semi-aperture per lens surface (see
+            ``raydata.clear_apertures``); rays beyond it are clipped. None
+            leaves every surface open.
 
     Returns:
         The optic. For ``image_at_infinity`` designs an ideal lens of focal
@@ -151,6 +193,9 @@ def to_optic(design: Design, field_points: tuple[float, ...] = FIELD_POINTS) -> 
         # Paraxial ray aiming misses the stop at wide field (a large pupil
         # aberration); aim by solving for the real stop point instead.
         lens.ray_tracer.set_aiming("robust")
+    if apertures is not None:
+        # After the aiming choice: aiming must see the unclipped lens.
+        set_clear_apertures(lens, design, apertures)
     return lens
 
 

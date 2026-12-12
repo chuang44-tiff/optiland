@@ -19,7 +19,12 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from optiland.optimization import LeastSquares, OptimizationProblem
-from optivibe_gym.to_optiland import FIELD_POINTS, scalar, to_optic
+from optivibe_gym.to_optiland import (
+    FIELD_POINTS,
+    scalar,
+    set_clear_apertures,
+    to_optic,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -71,6 +76,20 @@ class ScoreConfig:
             gap at >= 0 during optimization; off by
             default for run 4 (the measurement logs it either
             way). Part of the polish, so it is in the cache key.
+        clear_apertures: Measure each polished design's wavefront with its rays
+            clipped to its real clear apertures (``raydata.clear_apertures``,
+            derived from that polished design), and take the edge-thickness
+            apertures from the same rule. Off by default: scores are then
+            exactly as before.
+        vignetting: Pupil fraction of the full-field rim rays that set the
+            clear apertures, in (0, 1]; 1.0 is the unvignetted rim. Read only
+            when ``clear_apertures`` is on.
+        w_transmit: Weight of the transmitted-fraction penalty: with
+            ``clear_apertures`` on, a model that transmits a smaller share of
+            the pupil than the reference loses ``w_transmit`` times the
+            relative shortfall. Clipping the worst outer rays would otherwise
+            lower the (renormalised) wavefront error for free. Unused when
+            ``clear_apertures`` is off.
     """
 
     opt_iters: int = 20
@@ -92,6 +111,9 @@ class ScoreConfig:
     aoi_span: float = 2.0
     sens_span: float = 4.0
     edge_limits: bool = False
+    clear_apertures: bool = False
+    vignetting: float = 1.0
+    w_transmit: float = 1.0
 
     @classmethod
     def smoke(cls) -> ScoreConfig:
@@ -117,6 +139,10 @@ class Measurement:
         min_center_glass: Thinnest glass on axis (mm).
         min_center_air: Thinnest internal air gap on axis (mm); nan when
             the lens has none.
+        transmitted_frac: Share of the pupil samples (all fields and
+            wavelengths) that carry a finite ray with intensity > 0; a
+            diagnostic with ``clear_apertures`` off (rays that miss), and the
+            basis of the transmit penalty with it on. nan if not measurable.
         ok: False when tracing failed or timed out.
         issue: Failure code when ``ok`` is False.
         error: Exception class name behind a failure, so a gym or install
@@ -137,6 +163,7 @@ class Measurement:
     min_edge_air: float = math.nan
     min_center_glass: float = math.nan
     min_center_air: float = math.nan
+    transmitted_frac: float = math.nan
 
 
 # The AOI and sensitivity terms are computed from a polished design inside
@@ -152,6 +179,7 @@ SCORE_ONLY_FIELDS = frozenset(
         "w_sensitivity",
         "aoi_span",
         "sens_span",
+        "w_transmit",
     }
 )
 
@@ -310,6 +338,40 @@ def _wfe(optic, rings: int) -> list[float]:
     return out
 
 
+def _transmitted_fraction(optic, rings: int) -> float:
+    """Share of pupil samples with a finite ray of intensity > 0.
+
+    Sampled exactly as ``_wfe`` does (gaussian quadrature, ``rings``, every
+    field point and wavelength), counting samples, not weights. Rays that miss
+    a surface or are clipped by an aperture are lost; ``_wfe`` drops them and
+    renormalises over the survivors.
+
+    Args:
+        optic: The optic (with its apertures, if any).
+        rings: Pupil rings, as for ``_wfe``.
+
+    Returns:
+        The fraction in [0, 1].
+    """
+    import numpy as np
+
+    from optiland.distribution import GaussianQuadrature
+    from optiland.wavefront import Wavefront
+
+    kept = total = 0
+    for hy in FIELD_POINTS:
+        for wl in optic.wavelengths.get_wavelengths():
+            dist = GaussianQuadrature()
+            dist.generate_points(rings)
+            data = Wavefront(optic, [(0.0, hy)], [wl], rings, dist).get_data(
+                (0.0, hy), wl
+            )
+            inten = np.asarray(data.intensity, dtype=float)
+            kept += int((np.isfinite(inten) & (inten > 0)).sum())
+            total += inten.size
+    return kept / total if total else math.nan
+
+
 def _edge_pairs(design: Design) -> list[tuple[str, int]]:
     """The gaps whose rim thickness is held and logged.
 
@@ -328,8 +390,14 @@ def _edge_pairs(design: Design) -> list[tuple[str, int]]:
     ]
 
 
-def _set_rim_apertures(optic: Any, design: Design) -> bool:
+def _set_rim_apertures(
+    optic: Any, design: Design, cfg: ScoreConfig | None = None
+) -> bool:
     """Set each lens surface's semi-aperture from real rim rays.
+
+    With ``cfg.clear_apertures`` the values are ``clear_apertures`` at
+    ``cfg.vignetting``; otherwise the unvignetted ``rim_heights``. Only the
+    recorded number is set here, never a clipping aperture.
 
     The values are what optiland's ``edge_thickness`` operand reads. They stay
     as set through a polish: optiland only re-derives them from paraxial rays
@@ -338,15 +406,22 @@ def _set_rim_apertures(optic: Any, design: Design) -> bool:
     Args:
         optic: The optic built from ``design``.
         design: The design.
+        cfg: Scoring configuration; None means the unvignetted rim.
 
     Returns:
         False (and nothing is set) when a rim ray fails to trace.
     """
-    from optivibe_gym.raydata import rim_heights
+    from optivibe_gym.raydata import clear_apertures, rim_heights
 
     first, last = _lens_range(design)
     try:
-        heights = rim_heights(optic)
+        if cfg is not None and cfg.clear_apertures:
+            heights = [math.nan] * first + [
+                math.nan if h is None else h
+                for h in clear_apertures(design, cfg.vignetting, optic)
+            ]
+        else:
+            heights = rim_heights(optic)
     except _Timeout:
         raise
     except Exception:  # noqa: BLE001 - no rim data means no edge operands
@@ -362,7 +437,19 @@ def _set_rim_apertures(optic: Any, design: Design) -> bool:
     return True
 
 
-def edge_thicknesses(design: Design) -> dict[str, float]:
+def _rim_apertures(optic: Any, design: Design, cfg: ScoreConfig | None) -> bool:
+    """``_set_rim_apertures``, with the config only when clear apertures are on.
+
+    With the flag off the call is exactly the old two-argument one.
+    """
+    if cfg is not None and cfg.clear_apertures:
+        return _set_rim_apertures(optic, design, cfg)
+    return _set_rim_apertures(optic, design)
+
+
+def edge_thicknesses(
+    design: Design, cfg: ScoreConfig | None = None
+) -> dict[str, float]:
     """Rim and centre thickness of a design's glasses and internal air gaps.
 
     Rim thickness is optiland's ``edge_thickness`` operand at the clear
@@ -370,6 +457,8 @@ def edge_thicknesses(design: Design) -> dict[str, float]:
 
     Args:
         design: The design to measure.
+        cfg: Scoring configuration; with ``clear_apertures`` on, the rim is the
+            clear aperture at ``cfg.vignetting``.
 
     Returns:
         ``min_edge_glass``, ``min_edge_air``, ``min_center_glass`` and
@@ -394,7 +483,7 @@ def edge_thicknesses(design: Design) -> dict[str, float]:
             out[f"min_center_{kind}"] = min(values)
     try:
         optic = to_optic(design)
-        if not _set_rim_apertures(optic, design):
+        if not _rim_apertures(optic, design, cfg):
             return out
         edges: dict[str, list[float]] = {"glass": [], "air": []}
         for kind, k in pairs:
@@ -413,7 +502,7 @@ def edge_thicknesses(design: Design) -> dict[str, float]:
     return out
 
 
-def _edge_ops_installable(design: Design) -> bool:
+def _edge_ops_installable(design: Design, cfg: ScoreConfig | None = None) -> bool:
     """Whether ``_build_problem`` would install edge operands for ``design``.
 
     Used to decide if a failed polish may be retried without them: only a
@@ -421,8 +510,8 @@ def _edge_ops_installable(design: Design) -> bool:
     Never raises, except the alarm's ``_Timeout``.
     """
     try:
-        return bool(_edge_pairs(design)) and _set_rim_apertures(
-            to_optic(design), design
+        return bool(_edge_pairs(design)) and _rim_apertures(
+            to_optic(design), design, cfg
         )
     except _Timeout:
         raise
@@ -484,7 +573,7 @@ def _build_problem(
             weight=cfg.efl_weight * 1000.0 / limits.track_max,
             input_data={"optic": optic, "start": first, "end": end},
         )
-    if edge_ops and _set_rim_apertures(optic, design):
+    if edge_ops and _rim_apertures(optic, design, cfg):
         edge_weight = cfg.efl_weight * 1000.0 / max(_track(design), 1e-9)
         for _, k in _edge_pairs(design):
             problem.add_operand(
@@ -615,26 +704,40 @@ def _measure_body(
     # The rim-thickness operands can steer a polish to a state that does not
     # trace; a lens that traces without them is never failed because of them.
     # Only a polish that really carried edge operands is retried without them.
+    from optivibe_gym.raydata import clear_apertures
+
     for edge_ops in (True, False) if cfg.edge_limits else (False,):
         try:
             opt = optimize(design, target_efl, cfg, limits, edge_ops)
             optic = to_optic(opt)
+            if cfg.clear_apertures:
+                # Apertures of the polished lens itself: the polish changed it.
+                set_clear_apertures(
+                    optic, opt, clear_apertures(opt, cfg.vignetting, optic)
+                )
             wfe = _wfe(optic, cfg.rings)
         except _Timeout:
             raise
         except Exception as exc:  # noqa: BLE001 - a failed trace is a failed design
             log.debug("measure failed", exc_info=True)
-            if edge_ops and _edge_ops_installable(design):
+            if edge_ops and _edge_ops_installable(design, cfg):
                 continue
             return Measurement(
                 design=design, ok=False, issue="trace_failed", error=type(exc).__name__
             )
         if wfe and all(math.isfinite(w) for w in wfe):
             break
-        if not (edge_ops and _edge_ops_installable(design)):
+        if not (edge_ops and _edge_ops_installable(design, cfg)):
             return Measurement(design=opt, ok=False, issue="trace_failed")
     from optivibe_gym.to_optiland import objective_efl
 
+    try:
+        transmitted = _transmitted_fraction(optic, cfg.rings)
+    except _Timeout:
+        raise
+    except Exception:  # noqa: BLE001 - a diagnostic never fails a measurement
+        log.debug("transmitted fraction failed", exc_info=True)
+        transmitted = math.nan
     powers = element_powers(opt)
     total = sum(p for p, _ in powers)
     achromat = abs(sum(p / v for p, v in powers)) / abs(total) if total else math.inf
@@ -645,13 +748,14 @@ def _measure_body(
     petzval = abs(scalar(seidel[3].sum()))
     return Measurement(
         design=opt,
-        **edge_thicknesses(opt),
+        **edge_thicknesses(opt, cfg),
         wfe_waves=wfe,
         wfe_total=math.sqrt(sum(w * w for w in wfe) / len(wfe)),
         efl=objective_efl(opt),
         achromat=achromat,
         petzval=petzval,
         seidel_peak=peak,
+        transmitted_frac=transmitted,
     )
 
 
@@ -1231,6 +1335,20 @@ def score(
             log.debug("sensitivity term failed", exc_info=True)
             terms["sensitivity"] = 0.0
         terms["total"] += cfg.w_sensitivity * terms["sensitivity"]
+    if cfg.clear_apertures:
+        # The wavefront is renormalised over surviving rays, so clipping the
+        # worst outer rays would lower it for free: charge the lost pupil.
+        ref_frac, frac = ref.transmitted_frac, model.transmitted_frac
+        terms.update(
+            _defined({"ref_transmitted_frac": ref_frac, "transmitted_frac": frac})
+        )
+        if math.isfinite(ref_frac) and ref_frac > 0:
+            if math.isfinite(frac):
+                penalty = cfg.w_transmit * max(0.0, ref_frac - frac) / ref_frac
+            else:  # an unmeasurable pupil must not escape the penalty
+                penalty = cfg.w_transmit
+            terms["transmit_penalty"] = penalty
+            terms["total"] -= penalty
     terms["wfe_waves"] = model.wfe_total
     terms["efl_err"] = efl_err
     if ref_track is None:

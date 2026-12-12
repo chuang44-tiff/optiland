@@ -90,6 +90,63 @@ def rim_heights(optic: Any) -> list[float]:
     return heights or []
 
 
+def clear_apertures(
+    design: Design, vignetting: float = 1.0, optic: Any = None
+) -> list[float | None]:
+    """The clear semi-aperture of every lens surface, from real rays.
+
+    Per surface, the larger of the on-axis marginal ray height at the full
+    pupil and the heights of the full-field rays at pupil coordinates
+    ``+vignetting`` and ``-vignetting`` (upper and lower rim, meridional) and
+    of the full-field chief ray. ``vignetting = 1.0`` gives the unvignetted
+    rim of ``rim_heights``; a smaller value lets the full-field beam be
+    clipped, as on a real lens. A printed ``semi_diameter`` replaces the
+    derived value for its surface.
+
+    Args:
+        design: The design (normally with the stop placed).
+        vignetting: Pupil fraction of the full-field rim rays, in (0, 1].
+        optic: The optic of ``design`` without apertures; built when None.
+
+    Returns:
+        One entry per ``design.surfaces``: the semi-aperture, or None when
+        no height could be traced (and none is printed).
+
+    Raises:
+        ValueError: If ``vignetting`` is outside (0, 1].
+    """
+    if not 0.0 < vignetting <= 1.0:
+        raise ValueError(f"vignetting must be in (0, 1], got {vignetting}")
+    first = max(len(design.object_medium), 1)
+    n = len(design.surfaces)
+    derived: list[float | None] = [None] * n
+    try:
+        optic = optic if optic is not None else to_optic(design)
+        heights: list[float] | None = None
+        rays = ((0.0, 1.0), (1.0, vignetting), (1.0, -vignetting), (1.0, 0.0))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for hy, py in rays:
+                y, _, _ = _ray(optic, hy, py)
+                mags = [abs(v) if math.isfinite(v) else math.nan for v in y]
+                if heights is None:
+                    heights = mags
+                else:
+                    heights = [
+                        math.nan if math.isnan(a) or math.isnan(b) else max(a, b)
+                        for a, b in zip(heights, mags, strict=True)
+                    ]
+        span = (heights or [])[first : first + n]
+        if len(span) == n:
+            derived = [h if math.isfinite(h) and h > 0 else None for h in span]
+    except Exception:  # noqa: BLE001 - no derivable apertures; printed ones remain
+        log.debug("clear-aperture trace failed", exc_info=True)
+    return [
+        s.semi_diameter if s.semi_diameter is not None and s.semi_diameter > 0 else d
+        for s, d in zip(design.surfaces, derived, strict=True)
+    ]
+
+
 def surface_rows(design: Design) -> list[dict[str, float]]:
     """Marginal and chief ray height and angle of incidence, per lens surface.
 

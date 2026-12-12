@@ -201,7 +201,18 @@ def sensor_half_diagonal(lens_class: str | None, own_height: float) -> float:
     return own_height if own_height >= lo else default
 
 
-def camera_mtf(design: Design, lens_class: str | None = None) -> dict[str, Any]:
+def _apertures(design: Design, vignetting: float | None) -> list[float | None] | None:
+    """Clear apertures of a design at ``vignetting``; None when that is off."""
+    if vignetting is None:
+        return None
+    from optivibe_gym.raydata import clear_apertures
+
+    return clear_apertures(design, vignetting)
+
+
+def camera_mtf(
+    design: Design, lens_class: str | None = None, vignetting: float | None = None
+) -> dict[str, Any]:
     """Sensor-aware MTF check of a camera lens.
 
     The lens is scaled to its sensor (:func:`sensor_half_diagonal`) and its MTF
@@ -212,12 +223,16 @@ def camera_mtf(design: Design, lens_class: str | None = None) -> dict[str, Any]:
     Args:
         design: The stabilised design (stop placed), at the patent's scale.
         lens_class: The row's lens class (picks the sensor size).
+        vignetting: Pupil fraction of the full-field rim rays that set the
+            clear apertures the trace is clipped to (``clear_apertures``);
+            None traces the lens with nothing clipped.
 
     Returns:
         ``scale``, ``sensor_half_diagonal_mm``, ``freqs_lpmm``, ``efl_mm`` (at
         sensor scale), ``focus_shift`` (at the patent's scale), the MTF values,
         and ``ok`` when both thresholds are met; ``error`` if the MTF could not
-        be traced.
+        be traced. With ``vignetting``, also ``vignetting`` and
+        ``clear_apertures`` (at the patent's scale, None where untraceable).
     """
     import numpy as np
 
@@ -231,12 +246,18 @@ def camera_mtf(design: Design, lens_class: str | None = None) -> dict[str, Any]:
     f10, f30 = 10.0 * k, 30.0 * k
     big = scale_design(design, factor)
     t0 = big.surfaces[-1].thickness
+    clear = _apertures(big, vignetting)
     fields = [(0.0, 0.0), (0.0, 0.7)]
     primary = design.spec.primary_um
 
     def merit(dz: float) -> float:
         try:
-            m = _mtf(to_optic(_with_last(big, t0 + dz)), primary, fields, [f30])
+            m = _mtf(
+                to_optic(_with_last(big, t0 + dz), apertures=clear),
+                primary,
+                fields,
+                [f30],
+            )
         except Exception:  # noqa: BLE001 - an untraceable focus is the worst
             return -1.0
         return m[0][0][0] + 0.5 * (m[1][0][0] + m[1][0][1])
@@ -255,8 +276,13 @@ def camera_mtf(design: Design, lens_class: str | None = None) -> dict[str, Any]:
         "efl_mm": round(abs(efl) * factor, 3),
         "focus_shift": best / factor,
     }
+    if clear is not None:
+        report["vignetting"] = vignetting
+        report["clear_apertures"] = [
+            None if a is None else round(a / factor, 4) for a in clear
+        ]
     try:
-        optic = to_optic(_with_last(big, t0 + best))
+        optic = to_optic(_with_last(big, t0 + best), apertures=clear)
         per_wl = [
             _mtf(optic, w, fields, [f10, f30]) for w in design.spec.wavelengths_um
         ]
@@ -277,20 +303,33 @@ def camera_mtf(design: Design, lens_class: str | None = None) -> dict[str, Any]:
     return report
 
 
-def _wfe_total(design: Design, rings: int) -> float:
-    """RMS over fields and wavelengths of the RMS wavefront error, in waves."""
+def _wfe_total(design: Design, rings: int, vignetting: float | None = None) -> float:
+    """RMS over fields and wavelengths of the RMS wavefront error, in waves.
+
+    ``vignetting`` clips the trace to the design's clear apertures (None: no
+    clipping); a trace with no ray left counts as infinite.
+    """
     from optivibe_gym.scoring import _wfe
     from optivibe_gym.to_optiland import to_optic
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        values = _wfe(to_optic(design), rings)
+        try:
+            values = _wfe(
+                to_optic(design, apertures=_apertures(design, vignetting)), rings
+            )
+        except ValueError:
+            if vignetting is None:
+                raise
+            return math.inf
     if not values or not all(math.isfinite(v) for v in values):
         return math.inf
     return math.sqrt(sum(v * v for v in values) / len(values))
 
 
-def refocus(design: Design, rings: int = 6, iters: int = 15) -> Design:
+def refocus(
+    design: Design, rings: int = 6, iters: int = 15, vignetting: float | None = None
+) -> Design:
     """Set the last air space to best focus.
 
     Starts from the paraxial focus, then minimizes the RMS wavefront error over
@@ -300,6 +339,8 @@ def refocus(design: Design, rings: int = 6, iters: int = 15) -> Design:
         design: The design; not modified.
         rings: Rays (rings) per wavefront evaluation.
         iters: Least-squares evaluation cap.
+        vignetting: Clip the trace to the design's clear apertures at this
+            pupil fraction (``clear_apertures``); None clips nothing.
 
     Returns:
         A copy with the last surface's thickness refocused. Infinity-output
@@ -310,7 +351,7 @@ def refocus(design: Design, rings: int = 6, iters: int = 15) -> Design:
     from optiland.optimization import LeastSquares, OptimizationProblem
     from optivibe_gym.to_optiland import scalar, to_optic
 
-    optic = to_optic(design)
+    optic = to_optic(design, apertures=_apertures(design, vignetting))
     last = max(len(design.object_medium), 1) + len(design.surfaces) - 1
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -538,6 +579,7 @@ def stabilise_row(
     rings: int = 6,
     gate: float = GATE_WAVES,
     notes: list[str] | None = None,
+    vignetting: float | None = None,
 ) -> dict[str, Any]:
     """Stabilise one row.
 
@@ -548,6 +590,9 @@ def stabilise_row(
         notes: The row's entries from the class's ``notes.jsonl``. A row whose
             notes say its aspheres are not structured is dropped: traced as
             spheres it is a different lens.
+        vignetting: Pupil fraction of the full-field rim rays that set the
+            clear apertures every trace is clipped to (``clear_apertures``);
+            None (the default) traces with nothing clipped.
 
     Returns:
         A report with ``id``, ``kept``, ``reason``, the chosen stop and focus,
@@ -608,8 +653,8 @@ def stabilise_row(
     scan_error = ""
     for k in range(len(base.surfaces)):
         try:
-            d = refocus(with_stop(base, k), rings)
-            scan[k] = _wfe_total(d, rings)
+            d = refocus(with_stop(base, k), rings, vignetting=vignetting)
+            scan[k] = _wfe_total(d, rings, vignetting)
         except Exception as exc:  # noqa: BLE001 - this stop position fails to trace
             scan[k] = math.inf
             scan_error = scan_error or f"{type(exc).__name__}: {exc}"
@@ -649,8 +694,8 @@ def stabilise_row(
             )
     flags.append(f"stop: surface {labels[stop]} from {source}")
 
-    final = refocus(with_stop(base, stop), rings)
-    wfe = _wfe_total(final, rings)
+    final = refocus(with_stop(base, stop), rings, vignetting=vignetting)
+    wfe = _wfe_total(final, rings, vignetting)
     last_before = base.surfaces[-1].thickness
     last_after = final.surfaces[-1].thickness
     report: dict[str, Any] = {
@@ -668,10 +713,15 @@ def stabilise_row(
         "last_thickness_after": round(last_after, 6),
         "flags": flags,
     }
+    if vignetting is not None:
+        report["vignetting"] = vignetting
+        report["clear_apertures"] = [
+            None if h is None else round(h, 4) for h in _apertures(final, vignetting)
+        ]
     # Eyepieces are traced from the eye like a camera lens but keep the wave gate
     # (owner, 2026-12-10): the full-frame scaling means nothing for them.
     if is_camera(base) and loaded.lens_class != "eyepiece":
-        mtf = camera_mtf(final, loaded.lens_class)
+        mtf = camera_mtf(final, loaded.lens_class, vignetting)
         report["mtf"] = mtf
         if not mtf["ok"]:
             why = mtf.get("error") or (
@@ -697,13 +747,18 @@ def stabilise_row(
         "last_thickness_before": last_before,
         "flags": flags,
     }
+    if vignetting is not None:
+        out["stabilised"]["vignetting"] = vignetting
+        out["stabilised"]["clear_apertures"] = report["clear_apertures"]
     if "mtf" in report:
         out["stabilised"]["mtf"] = report["mtf"]
     report.update(kept=True, reason="ok", row=out)
     return report
 
 
-def _work(args: tuple[dict[str, Any], int, float, list[str]]) -> dict[str, Any]:
+def _work(
+    args: tuple[dict[str, Any], int, float, list[str], float | None],
+) -> dict[str, Any]:
     try:
         return stabilise_row(*args)
     except Exception as exc:  # noqa: BLE001 - one bad row must not stop the run
@@ -721,6 +776,7 @@ def stabilise_dir(
     jobs: int = 1,
     gate: float = GATE_WAVES,
     rings: int = 6,
+    vignetting: float | None = None,
 ) -> list[dict[str, Any]]:
     """Stabilise every class file under ``data_dir`` into ``out_dir``.
 
@@ -731,6 +787,8 @@ def stabilise_dir(
         jobs: Worker processes.
         gate: Highest RMS wavefront error kept, in waves.
         rings: Rays (rings) per wavefront evaluation.
+        vignetting: Clip every trace to the clear apertures at this pupil
+            fraction (``clear_apertures``); None clips nothing.
 
     Returns:
         The per-row reports, without the rows themselves.
@@ -748,7 +806,10 @@ def stabilise_dir(
                 )
         else:
             work += [(path, row) for row in rows]
-    args = [(row, rings, gate, notes.get(row.get("id", ""), [])) for _, row in work]
+    args = [
+        (row, rings, gate, notes.get(row.get("id", ""), []), vignetting)
+        for _, row in work
+    ]
     if jobs > 1:
         import multiprocessing as mp
 
@@ -781,10 +842,19 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     ap.add_argument("--gate", type=float, default=GATE_WAVES)
     ap.add_argument("--rings", type=int, default=6)
+    ap.add_argument(
+        "--vignetting",
+        type=float,
+        default=None,
+        help="clip traces to the clear apertures at this pupil fraction in "
+        "(0, 1] (default: nothing clipped)",
+    )
     a = ap.parse_args(argv)
     for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         os.environ.setdefault(var, "1")
-    reports = stabilise_dir(a.data_dir, a.out_dir, a.jobs, a.gate, a.rings)
+    reports = stabilise_dir(
+        a.data_dir, a.out_dir, a.jobs, a.gate, a.rings, a.vignetting
+    )
     kept = sum(r["kept"] for r in reports)
     print(f"kept {kept}/{len(reports)}")
     for r in reports:
