@@ -6,6 +6,10 @@ engineering decisions about what to change, so its optimizer gets closer to the 
 lens, and the gain has not saturated with compute or data**, so a larger run (27B on a
 cluster) is justified.
 
+Venue and domain (owner, 2026-12-11): an optics journal (Optics Express first), on microscope
+objectives, starting after runs 4/5 as the baseline. See `publication-plan.md` for the
+reasoning, the hardware trade-off and the gating items (partial dispersion first).
+
 Key point (owner): we reward the engineer's decisions, not the optimizer's. The student
 uses the optimizer as its own tool; the ultimate goal is to reproduce the patent lens.
 Headline metric: the gain the student's decisions give its optimizer toward the patent
