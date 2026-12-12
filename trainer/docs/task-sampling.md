@@ -16,6 +16,11 @@ A task is **one reference lens plus one breakage seed**.
 A task is written as a key, `"<lens id>|fix|<breakage seed>"`. There are 94 × 10,000 = 940,000
 possible keys. A run of 8 steps × 8 tasks uses 64 of them.
 
+**The 94 lenses do not limit the number of tasks.** Each lens yields thousands of different repair
+problems, so a run of tens of steps meets almost no repeated task. What the 94 lenses (50 patents)
+do limit is how many kinds of lens the model learns to repair. The held-out patents measure that:
+whether repairing these lenses carries over to lenses the model never trained on.
+
 ## How a lens is broken
 
 `gym/src/optivibe_gym/perturb.py` stacks **two** changes on the lens:
