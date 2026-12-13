@@ -104,6 +104,13 @@ Two questions:
    faster loop means more experiments for the paper on this one card. The owner's worry: a smaller model may not hold
    enough optics knowledge to start from. The bench answers that before any training run is spent on it.
 
+**Run 6 gym change (owner 2026-12-12): optimize each patent before breaking it.** Patent writers often detune a
+prescription on purpose so it cannot be copied one to one, so the as-printed lens is not an optimum. Today the gym
+breaks the as-printed lens and scores against it after one 20-iteration polish (US4690517-ex1: 9.5 waves as printed,
+4.3 after one polish, 3.0 converged). Change: polish each patent to convergence under the gym's merit (stop, focus,
+EFL and limits held), use that as the reference AND as the lens that is broken, and keep the as-printed lens and the
+drift on record. Sent to the gym session (optilandGYM) 12-12.
+
 ### Run 6 options (decide from run 5 and the 4B bench)
 
 - More lenses per step (agy research, `research/group-size-research-agy.md`: 16 x 6 suggested for the H200 run).
