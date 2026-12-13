@@ -111,6 +111,13 @@ breaks the as-printed lens and scores against it after one 20-iteration polish (
 EFL and limits held), use that as the reference AND as the lens that is broken, and keep the as-printed lens and the
 drift on record. Sent to the gym session (optilandGYM) 12-12.
 
+**How to read runs 4 and 5 (owner 2026-12-12).** Their reward compares the model's design with the broken lens
+polished the same way with no edits (the no-edit baseline): that comparison stands, since both sides get the same
+optimizer. They must NOT be compared with the raw (as-printed) patent: the gym's one polish makes 9 of the first 15
+patents worse than printed (optmon, e.g. US4241983-ex1 0.07 -> 34.8 waves), so a polished design will look worse than
+the printed patent for reasons that are the optimizer's, not the model's. Comparisons with the patent wait for run 6's
+monotonic stabilise (never worse than printed; gym session plan, 12-12).
+
 ### Run 6 options (decide from run 5 and the 4B bench)
 
 - More lenses per step (agy research, `research/group-size-research-agy.md`: 16 x 6 suggested for the H200 run).
