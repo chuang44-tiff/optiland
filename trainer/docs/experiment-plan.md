@@ -61,6 +61,39 @@ should know:
 3. **Can one card do it?** Whether a week-long run on the single 96 GB GPU is stable (memory, crashes, resume) and
    worth it, since a cluster is not affordable now.
 
+### Questions to answer when run 5 ends (owner 2026-12-12)
+
+**Optimizer quality (owner's priority).** The model only decides edits; a 20-iteration damped-least-squares polish
+(`opt_iters=20`, merit = RMS wavefront at the field points) does the numbers. If the polish is weak, the reward
+measures the optimizer as much as the model.
+1. **Is one polish converged?** Re-polish a sample of final designs with the evaluation-only chained polish
+   (`converged_score`): how much score is left on the table after 20 iterations? If a lot, rewards are noisy because
+   the polish stops early, and longer polishing may matter more than any RL knob.
+2. **Does the polish damage good lenses?** The reference is the patent lens after the same polish. Across the 23
+   run-5 tasks seen so far its RMS wavefront has a median of 3.7 waves; only 5 are under 1 wave and 8 are over 5
+   (one at 191). Check the raw patent before and after polish: is the patent itself that poor at d-line over the
+   full field, or does the polish (or the merit) push it somewhere worse?
+3. **Model vs optimizer alone.** The reward already compares with the broken lens polished with no edits. How often
+   does the optimizer alone get most of the way, and how much do the model's edits add on top?
+4. **Independent check.** Take 5-10 final designs and polish them in OpticStudio (the owner's licence, one seat):
+   does a professional optimizer agree on which designs are better? This is the outside oracle the paper needs.
+5. **Cost.** Time per polish and failed polishes per step (the GPU sits idle while the CPU polishes; see the
+   utilization dips).
+
+**Did RL work?**
+6. Reward per step with a trend line, and the same per lens family. Held-out lenses before vs after (checkpoint 0
+   vs last).
+7. Round-1 score per step (the target) and the pivot signal (round 2->3 change; best design in the last round).
+8. Malformed-edit rate per step: the first thing that should fall if the model learns the gym's format.
+
+**Which knobs.**
+9. Groups with no spread per step; tries cut at the token caps; thinking length per step (does it grow or shrink?).
+10. Which breakage kinds the model fixes and which it never does (remove element, move stop, split doublet...).
+11. The two broken references (ref_total 0: US4099850-ex2, US4241983-ex1): fix or drop before run 6.
+
+**One card for a week?**
+12. Host and GPU memory over the whole run, step time drift, any crash or resume.
+
 ### Before run 6: bench Qwen3.5-4B (owner 2026-12-12)
 
 Two questions:
