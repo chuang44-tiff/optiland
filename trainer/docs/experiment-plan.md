@@ -52,6 +52,17 @@ All numbers below are on **held-out patent families** unless marked otherwise.
 - [ ] Track per-family scores, not only the mean.
 - [ ] 3 seeds.
 
+### Run 5 stopped (owner 2026-12-12 21:57)
+
+Stopped during step 5, at 21:58. Checkpoints 1-4 are kept in /media/linuxmachine/Dataset1/optivibe-ckpt/rl5-20261212/,
+and the GPU was released at 21:59. Reason: with `--edge-limits` (first used in run 5), the edge-thickness operands make
+the gym's 20-iteration polish diverge on lenses whose printed rims fail the limit. The rims are measured at an
+unvignetted full-field rim, and optimize() keeps the last iterate rather than the best one, so references and tries
+on those lenses were scored through a broken polish (gym session diagnosis, 12-12). Run 4 had edge limits off.
+Owner: no training before Monday, when they set proper vignetting in OptiLand with the gym session. Steps 1-4 stay as
+a record (all healthy: no crash or OOM, entropy 0.63-0.66). The optimizer monitor's data is saved beside the run log
+(optmon.jsonl, optmon.py).
+
 ### What run 5 must answer (owner 2026-12-12)
 
 Run 5 runs longer than 8 steps if its first 8 are clean (extension to Mon 12-14 05:40, up to 24 steps). By its end we
