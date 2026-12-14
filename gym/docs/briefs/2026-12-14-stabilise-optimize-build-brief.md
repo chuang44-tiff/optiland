@@ -11,6 +11,9 @@
   surfaces. The script need this to make it work. Real lens will have a mecnhchial stop to apature varies."
 - "For phone lens we need to very the aspherical variables (do not vary the conic!!!!) to stablize it."
   Then: "the rules for phone asphere surface apply to all patent with asphere surface" (amendment, same day).
+  Then: "if there are k not zero we just vary the k", and the owner chose "k + A6 and up" (same day): on a surface
+  whose printed conic k is not 0, vary k and its existing A6 and higher terms, and hold A4 as printed. k and A4
+  both set the r^4 term, so they are never free together. A surface with printed k = 0 never has k varied.
 - Earlier (2026-12-12): set the vignetting; do not limit the lens by a hard physical diameter; set the
   F-number or NA. Edge thickness can never be negative on a real lens.
 
@@ -71,7 +74,7 @@ The order is: convert → place the stop → refocus → **optimize to buildable
 3. **Variables.** Every radius, every air gap and every glass thickness (`vary_glass_thickness=True`). For
    every row whose design has aspheric surfaces (any class; amended 2026-12-14), also every aspheric
    coefficient that the surface already has (the
-   orders present in its `asph` dict). **Never the conic. Never add an order the patent does not have.**
+   orders present in its `asph` dict). **Conic rule (amended 2026-12-14):** if the printed k is 0, never vary k (vary the existing A-terms, A4 included). If the printed k is not 0, vary k and the existing A6 and higher terms, and hold A4 as printed. **Never add an order the patent does not have.**
    Add this as a new `ScoreConfig` field, `vary_asphere: bool = False`, used in `_build_problem`. The field
    must NOT change `measure_key` for any config that leaves it at its default: the gym's measurement cache
    and runs 4/5 depend on that key. Add a test proving the default key is byte-identical to before.
@@ -101,7 +104,7 @@ The order is: convert → place the stop → refocus → **optimize to buildable
    - `wfe_before`, `wfe_after`, `efl_before`, `efl_after`;
    - `edges_before` and `edges_after`, the dicts from `edge_thicknesses`;
    - `max_rel_radius_change` and `max_thickness_change` (mm);
-   - `max_rel_asph_change`, whenever aspheres were varied.
+   - `max_rel_asph_change`, whenever aspheres were varied, and `max_rel_conic_change`, whenever a conic was varied (`conic` is then in `varied`).
 
    Also put these in the report.
 8. **CLI.** `python -m optivibe_gym.stabilise IN OUT --optimize [--vignetting 0.7] [--max-rounds 8]
@@ -115,7 +118,7 @@ The order is: convert → place the stop → refocus → **optimize to buildable
   held. `as_printed` holds the input values.
 - A floating stop: a row with a plane air surface marked as the stated stop keeps the stop there in
   optimize mode, even when the scan prefers another surface. In default mode the old rule still applies.
-- The conic is never varied, and no new asph order appears. Any row with aspheres, phone or not, may have its
+- A conic printed as 0 stays 0. On a surface with a non-zero printed conic, k and A6+ may change and A4 stays as printed. No new asph order appears. Any row with aspheres, phone or not, may have its
   existing asph coefficients changed. A row without aspheres gets no asphere variables.
 - Keep-best: with a stubbed optimize sequence where a later round is worse, or not buildable, the earlier
   buildable candidate is chosen.
