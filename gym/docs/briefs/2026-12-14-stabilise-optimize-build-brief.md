@@ -10,6 +10,7 @@
 - "the stop at 16 is crorect and it is a floating stop. The stop is a actually surface between two glass
   surfaces. The script need this to make it work. Real lens will have a mecnhchial stop to apature varies."
 - "For phone lens we need to very the aspherical variables (do not vary the conic!!!!) to stablize it."
+  Then: "the rules for phone asphere surface apply to all patent with asphere surface" (amendment, same day).
 - Earlier (2026-12-12): set the vignetting; do not limit the lens by a hard physical diameter; set the
   F-number or NA. Edge thickness can never be negative on a real lens.
 
@@ -68,14 +69,15 @@ The order is: convert → place the stop → refocus → **optimize to buildable
    `semi_diameter` wins for its surface. Never the unvignetted rim in this mode. Set the F-number through
    the row's aperture spec as today; set no hard physical diameter.
 3. **Variables.** Every radius, every air gap and every glass thickness (`vary_glass_thickness=True`). For
-   rows with `lens_class == "phone"`, also every aspheric coefficient that the surface already has (the
+   every row whose design has aspheric surfaces (any class; amended 2026-12-14), also every aspheric
+   coefficient that the surface already has (the
    orders present in its `asph` dict). **Never the conic. Never add an order the patent does not have.**
    Add this as a new `ScoreConfig` field, `vary_asphere: bool = False`, used in `_build_problem`. The field
    must NOT change `measure_key` for any config that leaves it at its default: the gym's measurement cache
    and runs 4/5 depend on that key. Add a test proving the default key is byte-identical to before.
 4. **Optimize to convergence.** Chain `scoring.optimize` with
    `ScoreConfig(edge_limits=True, clear_apertures=True, vignetting=v, vary_glass_thickness=True,
-   vary_asphere=<phone>)` and the row's own limits (`limits_from`). Stop when the RMS WFE improves by less
+   vary_asphere=<design has aspheres>)` and the row's own limits (`limits_from`). Stop when the RMS WFE improves by less
    than 1% between rounds, or after `max_rounds` (default 8, a CLI flag).
 5. **Pick the result (keep-best).** A candidate is the lens after the stop/refocus step or after any round.
    It is **buildable** when all of these hold:
@@ -90,16 +92,16 @@ The order is: convert → place the stop → refocus → **optimize to buildable
    numbers.
 6. **Gate.** Run the existing camera MTF gate (or the wave gate for non-camera rows) on the chosen lens,
    with the same vignetting. Drop it if it fails, as today.
-7. **Write.** Write the chosen radii, thicknesses and (phone) aspheric coefficients back into the row's
+7. **Write.** Write the chosen radii, thicknesses and aspheric coefficients back into the row's
    surfaces. `row_to_design(out).design` must reproduce the chosen design. Keep the patent's values in
    `out["as_printed"]`: per lens surface, its radius, thickness and asph exactly as they were in the input
    row. Add `out["stabilised"]["optimize"]` with:
    - `rounds`, `vignetting`, `varied`, which lists the variable kinds used (`radius`, `thickness`, and
-     `asphere` for phone rows);
+     `asphere` when aspheres were varied);
    - `wfe_before`, `wfe_after`, `efl_before`, `efl_after`;
    - `edges_before` and `edges_after`, the dicts from `edge_thicknesses`;
    - `max_rel_radius_change` and `max_thickness_change` (mm);
-   - for phone rows, `max_rel_asph_change`.
+   - `max_rel_asph_change`, whenever aspheres were varied.
 
    Also put these in the report.
 8. **CLI.** `python -m optivibe_gym.stabilise IN OUT --optimize [--vignetting 0.7] [--max-rounds 8]
@@ -113,8 +115,8 @@ The order is: convert → place the stop → refocus → **optimize to buildable
   held. `as_printed` holds the input values.
 - A floating stop: a row with a plane air surface marked as the stated stop keeps the stop there in
   optimize mode, even when the scan prefers another surface. In default mode the old rule still applies.
-- The conic is never varied, and no new asph order appears. A phone-class row's existing asph coefficients
-  may change. A non-phone row's asph coefficients do not change.
+- The conic is never varied, and no new asph order appears. Any row with aspheres, phone or not, may have its
+  existing asph coefficients changed. A row without aspheres gets no asphere variables.
 - Keep-best: with a stubbed optimize sequence where a later round is worse, or not buildable, the earlier
   buildable candidate is chosen.
 - No buildable candidate: the row is dropped with the stated reason.
