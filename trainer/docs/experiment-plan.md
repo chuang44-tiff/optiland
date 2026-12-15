@@ -60,6 +60,12 @@ No training run (single card or 4x H200) until the owner has looked at PNGs of:
 Owner's rule for gym and optiland work: "show me (human) png". The gym session makes the GT contact sheets per lens
 class once stabilise (real ray aiming, floating stop, objectives reversed) is settled and the data is regenerated;
 llmtrainer supplies the seed-bench rows and their PNGs from the regenerated data. New data = new sheets = a new look.
+Sheet format (agreed with the gym session 12-14; one shared drawing function from the gym, called by both sides):
+one PNG per class, pages of at most 12 lenses (4 x 3), 80 dpi; optiland `Optic.draw` with real aiming, fields
+0/0.7/1.0, 3 rays per field, clear-rim dots (v = 0.7) and the stop plane marked; a two-line title per lens (id, class,
+stop source; WFE at v = 0.7, minimum glass/air edge and centre air, MTF10 axis and 0.7 field, kept/dropped and why).
+GT cell: as printed | stabilised. Seed cell: GT | broken | reoptimized, same axis limits within a cell. Problem rows
+first. Names `<gt|seed>-<class>-p<page>.png`.
 
 ### Run 5 stopped (owner 2026-12-12 21:57)
 
