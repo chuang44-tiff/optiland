@@ -127,3 +127,32 @@ clear, write-back keeps the null last thickness, the gap is an installed variabl
 microscope row WITH a stated inside stop keeps it inside; a stated "between k and image
 plane" lands behind the lens; an unmarked flat table row named by the re-read becomes the
 stop.
+
+## Amendment 2 (owner, 2026-12-14, after the first build)
+
+Build result: 277 passed, 24 failed. 23 are optimize-mode tests on a singlet fixture (no
+internal air gap, no stated stop: the literal brief dropped the row); 1 is
+`test_real_nikon_gauss_row_passes_the_camera_mtf_gate[0.5]` in DEFAULT mode, where the legacy
+scan still puts the stop on lens surface 10. Real data: 3 rows have no gap that can hold the
+plane (US4213674-ex1, whose agreed re-read puts the stop behind the lens; US3958865-ex1;
+US4190324-ex1).
+
+Owner rulings (verbatim), answering "external floating stop as the first surface for a lens
+with nothing stated and no gap?" and "default mode uses the same placement, scan retired?":
+- "1: put it there and optimizer will stablized it."
+- "2: yes replace"
+
+Changes:
+1. No stated stop and no internal air gap able to hold the plane (and not a microscope,
+   which keeps its external stop behind the last lens until the reversal brief makes it the
+   first surface): an EXTERNAL floating stop plane as the FIRST surface, in front of the first
+   lens, at CENTER_MIN_AIR_MM (0.1 mm) from its vertex. Its gap is a polish variable with the
+   0.1 mm floor (it floats; the optimizer places it). Object distance and spec unchanged
+   (the plane sits in the object-side space). `stop_source: "external front (no gap)"`.
+   A stated stop still always wins (US4213674-ex1 stays behind the lens).
+2. DEFAULT (non-optimize) stabilise uses the same stop placement as optimize mode (table
+   plane / re-read / text / class rule / external / plane scan). The legacy stop-on-a-lens-
+   surface scan is removed. Default mode is not byte-identical any more (owner-approved, as
+   with real aiming). Re-pin any moved number (old/new/why), never a tolerance.
+3. The 23 singlet tests must pass through rule 1, not by editing their fixtures. The Nikon
+   test at 0.5 must pass through rule 2; if it still fails, report why and do not re-pin.
