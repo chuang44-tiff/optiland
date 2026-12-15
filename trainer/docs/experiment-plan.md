@@ -52,6 +52,15 @@ All numbers below are on **held-out patent families** unless marked otherwise.
 - [ ] Track per-family scores, not only the mean.
 - [ ] 3 seeds.
 
+### Standing gate before ANY training run (owner, first-hand, 2026-12-14)
+
+No training run (single card or 4x H200) until the owner has looked at PNGs of:
+1. **every ground-truth lens**: the stabilised patent rows, so they can judge the integrity of the GT;
+2. **every seed**: each broken lens after the gym optimizer (the seed bench), so they can inspect the breakages.
+Owner's rule for gym and optiland work: "show me (human) png". The gym session makes the GT contact sheets per lens
+class once stabilise (real ray aiming, floating stop, objectives reversed) is settled and the data is regenerated;
+llmtrainer supplies the seed-bench rows and their PNGs from the regenerated data. New data = new sheets = a new look.
+
 ### Run 5 stopped (owner 2026-12-12 21:57)
 
 Stopped during step 5, at 21:58. Checkpoints 1-4 are kept in /media/linuxmachine/Dataset1/optivibe-ckpt/rl5-20261212/,
