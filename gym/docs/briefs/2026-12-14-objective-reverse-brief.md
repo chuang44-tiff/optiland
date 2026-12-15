@@ -68,3 +68,29 @@ Before reporting done, draw 3 objectives (one dry, one immersion, one high-NA) i
 orientations (patent order with today's ideal surface, and reversed) with EFL, NA, field and
 WFE in the titles, and the stop marked. Save the PNGs and list their paths; the orchestrator
 looks at them and shows the owner before any commit.
+
+## Amendment 1 (owner, 2026-12-15, before the build)
+
+Base is now 636db742 (real aiming + floating stop + amendment 3 committed; 304 passed,
+1 skipped).
+
+Owner ruling (verbatim): "for clear stop locations with objective we put them at the stop
+location base on patent".
+
+1. Stop source order for objectives (unchanged precedence of the floating-stop code): a stop
+   the patent states clearly (table stop row, agreed agy stop re-read, patent text) is placed
+   AT THAT LOCATION, mapped through the reversal (a stated distance from a surface keeps its
+   distance; "between surfaces i and i+1" maps to the reversed pair). It is treated exactly
+   like a stated stop in any other class. Only with no stated stop does the external stop
+   become the floating FIRST surface. Record `stop_source` as today. Note: the 12-14 agy
+   re-read found no stated stop for any of the 82 microscope rows, so most objectives take the
+   first-surface rule; a test with a synthetic stated stop must pin rule 1.
+2. Free vs held front gap (from floating-stop amendment 3: a floating front gap froze the
+   polish on the f/1.5 singlet; the hand-flipped US6128139-ex2 did not freeze). For every
+   objective in the PNG gate, run optimize-mode stabilise twice, front gap free and front gap
+   held at its start, and report per round: WFE, EFL error, min glass/air edge, buildable,
+   stop gap. Ship the free version (owner rule) and report the held numbers beside it.
+3. PNG gate objectives: one dry, one immersion, one high-NA, and at least one of them NOT
+   buildable as printed (pick from the data by measuring; say how it was picked). Hand-flip
+   reference for checking: US6128139-ex2 flipped gives EFL 19.9523 (same as unflipped),
+   EPD 9.976, half-angle 3.156 deg (object height 1.1 mm), WFE 0.096 waves at v = 0.7.
