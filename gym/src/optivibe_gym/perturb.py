@@ -294,8 +294,45 @@ _FUNCS = {
 }
 
 
+class NotApplicable(ValueError):
+    """A forced structural kind cannot be applied to this design.
+
+    Attributes:
+        kind: The structural kind that did not apply.
+    """
+
+    def __init__(self, kind: str):
+        """Record the kind that did not apply."""
+        super().__init__(kind)
+        self.kind = kind
+
+
+def applicable_structural_kinds(design: Design) -> list[str]:
+    """The structural kinds that can break ``design``, in ``STRUCTURAL`` order.
+
+    Each kind is tried on its own deep copy with a throwaway
+    ``random.Random(0)``: neither the caller's design nor any caller rng is
+    touched. Whether a kind applies never depends on the draw (each returns
+    None only for a design property such as no cemented interface).
+
+    Args:
+        design: The reference design; it is not modified.
+
+    Returns:
+        The kinds that apply.
+    """
+    out = []
+    for kind in STRUCTURAL:
+        if _FUNCS[kind](copy.deepcopy(design), random.Random(0)):
+            out.append(kind)
+    return out
+
+
 def perturb(
-    design: Design, rng: random.Random, n_changes: int = 2
+    design: Design,
+    rng: random.Random,
+    n_changes: int = 2,
+    first_kind: str | None = None,
 ) -> tuple[Design, list[dict[str, Any]]]:
     """Apply ``n_changes`` different breakages, one of them structural.
 
@@ -303,19 +340,35 @@ def perturb(
         design: The reference design; it is not modified.
         rng: Random generator, from ``rng_for``.
         n_changes: How many breakages to stack.
+        first_kind: When set, the structural kind to apply first (one of
+            ``STRUCTURAL``); it becomes the log's first record and the second
+            change and every amount stay random from ``rng``. None keeps the
+            random structural draw, byte-identical to the old behaviour.
 
     Returns:
         The broken design and the log of what was applied.
+
+    Raises:
+        ValueError: If ``first_kind`` is not a structural kind.
+        NotApplicable: If ``first_kind`` does not apply to ``design``.
     """
+    if first_kind is not None and first_kind not in STRUCTURAL:
+        raise ValueError(f"first_kind {first_kind!r} is not one of {STRUCTURAL}")
     broken = copy.deepcopy(design)
     log: list[dict[str, Any]] = []
-    first = list(STRUCTURAL)
-    rng.shuffle(first)
-    for kind in first:
-        record = _FUNCS[kind](broken, rng)
-        if record:
-            log.append(record)
-            break
+    if first_kind is not None:
+        record = _FUNCS[first_kind](broken, rng)
+        if not record:
+            raise NotApplicable(first_kind)
+        log.append(record)
+    else:
+        first = list(STRUCTURAL)
+        rng.shuffle(first)
+        for kind in first:
+            record = _FUNCS[kind](broken, rng)
+            if record:
+                log.append(record)
+                break
     rest = [k for k in KINDS if not log or k != log[0]["kind"]]
     rng.shuffle(rest)
     for kind in rest:

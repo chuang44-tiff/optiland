@@ -1,0 +1,291 @@
+{
+ "doublet:0": {
+  "design": "Design(spec=SystemSpec(aperture_type='EPD', aperture_value=10.0, field_type='half_angle_deg', field_max=1.0, wavelengths_um=[0.4861, 0.5876, 0.6563], primary_um=0.5876, object_distance=inf, image_at_infinity=False, tube_lens_efl=None), surfaces=[Surface(radius=61.47, thickness=6.0, glass=Glass(n=1.5168, v=64.17, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=True), Surface(radius=-67.8352340293315, thickness=1.9008459877034785, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-25.354216732852205, thickness=2.5, glass=Glass(n=1.6727, v=32.21, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-129.94, thickness=95.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False)], object_medium=[(None, inf)], flags=['wavelengths: default d-line set'], image_medium=[])",
+  "log": [
+   {
+    "kind": "split_cemented",
+    "surface": 2
+   },
+   {
+    "factors": [
+     0.568,
+     1.52
+    ],
+    "kind": "scale_radii",
+    "surfaces": [
+     3,
+     2
+    ]
+   }
+  ]
+ },
+ "doublet:1": {
+  "design": "Design(spec=SystemSpec(aperture_type='EPD', aperture_value=10.0, field_type='half_angle_deg', field_max=1.0, wavelengths_um=[0.4861, 0.5876, 0.6563], primary_um=0.5876, object_distance=inf, image_at_infinity=False, tube_lens_efl=None), surfaces=[Surface(radius=61.47, thickness=8.5, glass=Glass(n=1.8052, v=25.4, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=True), Surface(radius=-129.94, thickness=95.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False)], object_medium=[(None, inf)], flags=['wavelengths: default d-line set'], image_medium=[])",
+  "log": [
+   {
+    "kind": "merge_doublet",
+    "surface": 2
+   },
+   {
+    "from": [
+     1.5168,
+     64.17
+    ],
+    "kind": "swap_glass",
+    "surface": 1,
+    "to": [
+     1.8052,
+     25.4
+    ]
+   }
+  ]
+ },
+ "doublet:2": {
+  "design": "Design(spec=SystemSpec(aperture_type='EPD', aperture_value=10.0, field_type='half_angle_deg', field_max=1.0, wavelengths_um=[0.4861, 0.5876, 0.6563], primary_um=0.5876, object_distance=inf, image_at_infinity=False, tube_lens_efl=None), surfaces=[Surface(radius=42.85014933611067, thickness=8.5, glass=Glass(n=1.5168, v=64.17, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=True), Surface(radius=-258.01600992644114, thickness=95.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False)], object_medium=[(None, inf)], flags=['wavelengths: default d-line set'], image_medium=[])",
+  "log": [
+   {
+    "kind": "merge_doublet",
+    "surface": 2
+   },
+   {
+    "factors": [
+     1.986,
+     0.697
+    ],
+    "kind": "scale_radii",
+    "surfaces": [
+     2,
+     1
+    ]
+   }
+  ]
+ },
+ "doublet:3": {
+  "design": "Design(spec=SystemSpec(aperture_type='EPD', aperture_value=10.0, field_type='half_angle_deg', field_max=1.0, wavelengths_um=[0.4861, 0.5876, 0.6563], primary_um=0.5876, object_distance=inf, image_at_infinity=False, tube_lens_efl=None), surfaces=[Surface(radius=61.47, thickness=6.0, glass=Glass(n=1.5168, v=64.17, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-26.391725655094568, thickness=2.5, glass=Glass(n=1.6727, v=32.21, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-241.64987562951887, thickness=95.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=True)], object_medium=[(None, inf)], flags=['wavelengths: default d-line set'], image_medium=[])",
+  "log": [
+   {
+    "from": 1,
+    "kind": "move_stop",
+    "to": 3
+   },
+   {
+    "factors": [
+     1.86,
+     0.591
+    ],
+    "kind": "scale_radii",
+    "surfaces": [
+     3,
+     2
+    ]
+   }
+  ]
+ },
+ "doublet:4": {
+  "design": "Design(spec=SystemSpec(aperture_type='EPD', aperture_value=10.0, field_type='half_angle_deg', field_max=1.0, wavelengths_um=[0.4861, 0.5876, 0.6563], primary_um=0.5876, object_distance=inf, image_at_infinity=False, tube_lens_efl=None), surfaces=[Surface(radius=61.47, thickness=6.0, glass=Glass(n=1.5168, v=64.17, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-44.64, thickness=2.091138821174578, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-44.64, thickness=2.5, glass=Glass(n=1.6727, v=32.21, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=True), Surface(radius=-129.94, thickness=95.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False)], object_medium=[(None, inf)], flags=['wavelengths: default d-line set'], image_medium=[])",
+  "log": [
+   {
+    "kind": "split_cemented",
+    "surface": 2
+   },
+   {
+    "from": 1,
+    "kind": "move_stop",
+    "to": 3
+   }
+  ]
+ },
+ "gauss:0": {
+  "design": "Design(spec=SystemSpec(aperture_type='image_FNO', aperture_value=4.0, field_type='half_angle_deg', field_max=10.0, wavelengths_um=[0.4861, 0.5876, 0.6563], primary_um=0.5876, object_distance=inf, image_at_infinity=False, tube_lens_efl=None), surfaces=[Surface(radius=40.0, thickness=5.0, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=200.0, thickness=1.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=25.0, thickness=6.0, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-60.0, thickness=2.0, glass=Glass(n=1.5891, v=61.3, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=18.0, thickness=4.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=inf, thickness=4.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=True), Surface(radius=-20.0, thickness=2.0, glass=Glass(n=1.62004, v=36.37, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=30.0, thickness=5.0, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-25.0, thickness=0.3, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-122.00759482918492, thickness=0.4, glass=Glass(n=1.5891, v=61.3, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-162.69305576080941, thickness=0.3, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=60.0, thickness=4.0, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-80.0, thickness=40.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False)], object_medium=[(None, inf)], flags=['wavelengths: default d-line set'], image_medium=[])",
+  "log": [
+   {
+    "after": 9,
+    "glass": [
+     1.5891,
+     61.3
+    ],
+    "kind": "insert_element"
+   },
+   {
+    "from": [
+     1.62004,
+     36.37
+    ],
+    "kind": "swap_glass",
+    "surface": 4,
+    "to": [
+     1.5891,
+     61.3
+    ]
+   }
+  ]
+ },
+ "gauss:1": {
+  "design": "Design(spec=SystemSpec(aperture_type='image_FNO', aperture_value=4.0, field_type='half_angle_deg', field_max=10.0, wavelengths_um=[0.4861, 0.5876, 0.6563], primary_um=0.5876, object_distance=inf, image_at_infinity=False, tube_lens_efl=None), surfaces=[Surface(radius=25.0, thickness=6.0, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-60.0, thickness=1.8194452257511684, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-60.0, thickness=2.0, glass=Glass(n=1.62004, v=36.37, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=18.0, thickness=4.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=inf, thickness=4.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=True), Surface(radius=-20.0, thickness=2.0, glass=Glass(n=1.62004, v=36.37, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=30.0, thickness=5.0, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-25.0, thickness=1.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=60.0, thickness=4.0, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-80.0, thickness=40.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False)], object_medium=[(None, inf)], flags=['wavelengths: default d-line set'], image_medium=[])",
+  "log": [
+   {
+    "kind": "split_cemented",
+    "surface": 4
+   },
+   {
+    "kind": "remove_element",
+    "surface": 1
+   }
+  ]
+ },
+ "gauss:2": {
+  "design": "Design(spec=SystemSpec(aperture_type='image_FNO', aperture_value=4.0, field_type='half_angle_deg', field_max=10.0, wavelengths_um=[0.4861, 0.5876, 0.6563], primary_um=0.5876, object_distance=inf, image_at_infinity=False, tube_lens_efl=None), surfaces=[Surface(radius=40.0, thickness=5.0, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=200.0, thickness=1.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=25.0, thickness=6.0, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-60.0, thickness=2.0, glass=Glass(n=1.62004, v=36.37, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=18.0, thickness=4.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=inf, thickness=1.2, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=True), Surface(radius=182.13963866467026, thickness=1.6, glass=Glass(n=1.5168, v=64.2, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=204.47409867700048, thickness=1.2, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-20.0, thickness=7.0, glass=Glass(n=1.62004, v=36.37, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-25.0, thickness=1.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=60.0, thickness=4.0, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-80.0, thickness=40.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False)], object_medium=[(None, inf)], flags=['wavelengths: default d-line set'], image_medium=[])",
+  "log": [
+   {
+    "after": 6,
+    "glass": [
+     1.5168,
+     64.2
+    ],
+    "kind": "insert_element"
+   },
+   {
+    "kind": "merge_doublet",
+    "surface": 10
+   }
+  ]
+ },
+ "gauss:3": {
+  "design": "Design(spec=SystemSpec(aperture_type='image_FNO', aperture_value=4.0, field_type='half_angle_deg', field_max=10.0, wavelengths_um=[0.4861, 0.5876, 0.6563], primary_um=0.5876, object_distance=inf, image_at_infinity=False, tube_lens_efl=None), surfaces=[Surface(radius=40.0, thickness=5.0, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=200.0, thickness=1.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=25.0, thickness=6.0, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-60.0, thickness=2.0, glass=Glass(n=1.62004, v=36.37, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=18.0, thickness=4.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=inf, thickness=4.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-20.0, thickness=2.0, glass=Glass(n=1.62004, v=36.37, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=30.0, thickness=1.8782230647558076, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=30.0, thickness=5.0, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-25.0, thickness=1.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=60.0, thickness=4.0, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=True), Surface(radius=-80.0, thickness=40.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False)], object_medium=[(None, inf)], flags=['wavelengths: default d-line set'], image_medium=[])",
+  "log": [
+   {
+    "kind": "split_cemented",
+    "surface": 8
+   },
+   {
+    "from": 6,
+    "kind": "move_stop",
+    "to": 11
+   }
+  ]
+ },
+ "gauss:4": {
+  "design": "Design(spec=SystemSpec(aperture_type='image_FNO', aperture_value=4.0, field_type='half_angle_deg', field_max=10.0, wavelengths_um=[0.4861, 0.5876, 0.6563], primary_um=0.5876, object_distance=inf, image_at_infinity=False, tube_lens_efl=None), surfaces=[Surface(radius=40.0, thickness=5.0, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=200.0, thickness=1.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=25.0, thickness=6.0, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-60.0, thickness=2.0, glass=Glass(n=1.62004, v=36.37, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=18.0, thickness=4.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=inf, thickness=4.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=True), Surface(radius=-20.0, thickness=2.0, glass=Glass(n=1.62004, v=36.37, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=30.0, thickness=1.9072586170475585, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=30.0, thickness=5.0, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-25.0, thickness=45.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False)], object_medium=[(None, inf)], flags=['wavelengths: default d-line set'], image_medium=[])",
+  "log": [
+   {
+    "kind": "remove_element",
+    "surface": 10
+   },
+   {
+    "kind": "split_cemented",
+    "surface": 8
+   }
+  ]
+ },
+ "triplet:0": {
+  "design": "Design(spec=SystemSpec(aperture_type='image_FNO', aperture_value=5.0, field_type='half_angle_deg', field_max=14.0, wavelengths_um=[0.4861, 0.5876, 0.6563], primary_um=0.5876, object_distance=inf, image_at_infinity=False, tube_lens_efl=None), surfaces=[Surface(radius=22.01359, thickness=3.25896, glass=Glass(n=1.8052, v=25.4, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=True), Surface(radius=-435.76044, thickness=11.75793, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=79.6836, thickness=2.95208, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-18.39533, thickness=0.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False)], object_medium=[(None, inf)], flags=['stop: PLACEHOLDER at first lens surface', 'last thickness: not stated, refocus needed', 'wavelengths: default d-line set'], image_medium=[])",
+  "log": [
+   {
+    "kind": "remove_element",
+    "surface": 3
+   },
+   {
+    "from": [
+     1.62041,
+     60.32
+    ],
+    "kind": "swap_glass",
+    "surface": 1,
+    "to": [
+     1.8052,
+     25.4
+    ]
+   }
+  ]
+ },
+ "triplet:1": {
+  "design": "Design(spec=SystemSpec(aperture_type='image_FNO', aperture_value=5.0, field_type='half_angle_deg', field_max=14.0, wavelengths_um=[0.4861, 0.5876, 0.6563], primary_um=0.5876, object_distance=inf, image_at_infinity=False, tube_lens_efl=None), surfaces=[Surface(radius=22.01359, thickness=3.25896, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=True), Surface(radius=-435.76044, thickness=6.00755, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-22.21328, thickness=0.99997, glass=Glass(n=1.5638, v=60.8, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=20.29192, thickness=1.92598075, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-60.470080760262455, thickness=0.8984485, glass=Glass(n=1.7174, v=29.5, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-39.19278829660311, thickness=1.92598075, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=79.6836, thickness=2.95208, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-18.39533, thickness=0.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False)], object_medium=[(None, inf)], flags=['stop: PLACEHOLDER at first lens surface', 'last thickness: not stated, refocus needed', 'wavelengths: default d-line set'], image_medium=[])",
+  "log": [
+   {
+    "after": 4,
+    "glass": [
+     1.7174,
+     29.5
+    ],
+    "kind": "insert_element"
+   },
+   {
+    "from": [
+     1.62004,
+     36.37
+    ],
+    "kind": "swap_glass",
+    "surface": 3,
+    "to": [
+     1.5638,
+     60.8
+    ]
+   }
+  ]
+ },
+ "triplet:2": {
+  "design": "Design(spec=SystemSpec(aperture_type='image_FNO', aperture_value=5.0, field_type='half_angle_deg', field_max=14.0, wavelengths_um=[0.4861, 0.5876, 0.6563], primary_um=0.5876, object_distance=inf, image_at_infinity=False, tube_lens_efl=None), surfaces=[Surface(radius=22.01359, thickness=3.25896, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-435.76044, thickness=6.00755, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-22.21328, thickness=0.99997, glass=Glass(n=1.62004, v=36.37, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=20.29192, thickness=1.92598075, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=True), Surface(radius=34.13871253410842, thickness=0.8984485, glass=Glass(n=1.7174, v=29.5, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-45.11030748560913, thickness=1.92598075, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=79.6836, thickness=2.95208, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-18.39533, thickness=0.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False)], object_medium=[(None, inf)], flags=['stop: PLACEHOLDER at first lens surface', 'last thickness: not stated, refocus needed', 'wavelengths: default d-line set'], image_medium=[])",
+  "log": [
+   {
+    "from": 1,
+    "kind": "move_stop",
+    "to": 4
+   },
+   {
+    "after": 4,
+    "glass": [
+     1.7174,
+     29.5
+    ],
+    "kind": "insert_element"
+   }
+  ]
+ },
+ "triplet:3": {
+  "design": "Design(spec=SystemSpec(aperture_type='image_FNO', aperture_value=5.0, field_type='half_angle_deg', field_max=14.0, wavelengths_um=[0.4861, 0.5876, 0.6563], primary_um=0.5876, object_distance=inf, image_at_infinity=False, tube_lens_efl=None), surfaces=[Surface(radius=22.01359, thickness=3.25896, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-435.76044, thickness=6.00755, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-22.21328, thickness=0.99997, glass=Glass(n=1.5891, v=61.3, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=20.29192, thickness=4.75041, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=79.6836, thickness=2.95208, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=True), Surface(radius=-18.39533, thickness=0.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False)], object_medium=[(None, inf)], flags=['stop: PLACEHOLDER at first lens surface', 'last thickness: not stated, refocus needed', 'wavelengths: default d-line set'], image_medium=[])",
+  "log": [
+   {
+    "from": 1,
+    "kind": "move_stop",
+    "to": 5
+   },
+   {
+    "from": [
+     1.62004,
+     36.37
+    ],
+    "kind": "swap_glass",
+    "surface": 3,
+    "to": [
+     1.5891,
+     61.3
+    ]
+   }
+  ]
+ },
+ "triplet:4": {
+  "design": "Design(spec=SystemSpec(aperture_type='image_FNO', aperture_value=5.0, field_type='half_angle_deg', field_max=14.0, wavelengths_um=[0.4861, 0.5876, 0.6563], primary_um=0.5876, object_distance=inf, image_at_infinity=False, tube_lens_efl=None), surfaces=[Surface(radius=22.01359, thickness=3.25896, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=True), Surface(radius=-435.76044, thickness=6.00755, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-22.21328, thickness=0.99997, glass=Glass(n=1.5891, v=61.3, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=20.29192, thickness=1.92598075, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-30.128139570979833, thickness=0.8984485, glass=Glass(n=1.62, v=36.4, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=59.14457869256745, thickness=1.92598075, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=79.6836, thickness=2.95208, glass=Glass(n=1.62041, v=60.32, line='d', assumed=False), conic=0.0, asph={}, semi_diameter=None, is_stop=False), Surface(radius=-18.39533, thickness=0.0, glass=None, conic=0.0, asph={}, semi_diameter=None, is_stop=False)], object_medium=[(None, inf)], flags=['stop: PLACEHOLDER at first lens surface', 'last thickness: not stated, refocus needed', 'wavelengths: default d-line set'], image_medium=[])",
+  "log": [
+   {
+    "after": 4,
+    "glass": [
+     1.62,
+     36.4
+    ],
+    "kind": "insert_element"
+   },
+   {
+    "from": [
+     1.62004,
+     36.37
+    ],
+    "kind": "swap_glass",
+    "surface": 3,
+    "to": [
+     1.5891,
+     61.3
+    ]
+   }
+  ]
+ }
+}

@@ -42,9 +42,19 @@ from optivibe_gym.table_parser import (
     design_to_table,
     parse_table,
 )
+from optivibe_gym.task_start import (
+    SCHEMA_VERSION as TASK_START_SCHEMA,
+)
+from optivibe_gym.task_start import (
+    design_from_table,
+    design_sha256,
+    reference_sha256,
+)
 from optivibe_gym.to_optiland import FIELD_POINTS, as_d_line, objective_efl, to_optic
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from optivibe_gym.design import Design
 
 log = logging.getLogger(__name__)
@@ -89,6 +99,11 @@ class EnvConfig:
             further than one long run of the same total length.
         converged_tol: The chain stops once a run improves the score by less
             than this.
+        reward_min_gain: A precomputed start's fix reward counts a gain only
+            when the fraction of the gap closed (``_closed``) exceeds this;
+            below it the improvement term is 0. Losses are never thresholded.
+            It applies only to an episode that starts from a ``task_starts``
+            entry (run 6); every other episode is unchanged.
     """
 
     max_edit_rounds: int = 5
@@ -105,6 +120,7 @@ class EnvConfig:
     optimizer_report: bool = False
     converged_runs: int = 10
     converged_tol: float = 1e-3
+    reward_min_gain: float = 0.01
 
 
 def _finite_or_none(value: float | None) -> float | None:
@@ -183,6 +199,7 @@ class _Episode:
     start_total: float | None = None
     perturbation: list[dict[str, Any]] = field(default_factory=list)
     done: bool = False
+    precomputed: dict[str, Any] | None = None
 
 
 class Env:
@@ -196,6 +213,7 @@ class Env:
         config: EnvConfig | None = None,
         phrases: str | Path | None = None,
         cache_dir: str | Path | None = None,
+        task_starts: Mapping[str, dict[str, Any]] | None = None,
     ):
         """Create the environment.
 
@@ -209,6 +227,13 @@ class Env:
             phrases: Phrase file path; the packaged file by default.
             cache_dir: Where reference measurements are cached across
                 processes; no disk cache when None.
+            task_starts: Precomputed fix-mode starts, ``{"{task_id}:{seed}":
+                entry}`` with entries from ``task_start.TaskStart.to_entry``.
+                A fix ``reset`` whose key is here starts from the entry's
+                design with no perturbation (``perturbation`` and
+                ``start_total`` come from the entry), and its baseline is
+                floored at the entry's ``start_total``. None (the default)
+                leaves every episode as it was.
         """
         if tasks is None:
             data_dir = data_dir or os.environ.get("PATENT_GYM_DATA")
@@ -221,6 +246,7 @@ class Env:
         self.phrases = load_phrases(phrases)
         self.cache_dir = Path(cache_dir) if cache_dir else None
         self._memo: dict[str, Measurement] = {}
+        self.task_starts = task_starts
         self._ep: _Episode | None = None
         self.info: dict[str, Any] = {}
 
@@ -354,9 +380,16 @@ class Env:
             *self._optimizer_block(efl, limits),
         ]
         if mode == "fix":
-            broken, log, start, start_total = self._fix_start(
-                row, seed, efl, limits, ref, ref_total
-            )
+            entry = (self.task_starts or {}).get(f"{task_id}:{seed}")
+            if entry is not None:
+                broken, log, start, start_total = self._precomputed_start(
+                    row, entry, efl, limits
+                )
+                ep.precomputed = entry
+            else:
+                broken, log, start, start_total = self._fix_start(
+                    row, seed, efl, limits, ref, ref_total
+                )
             ep.base, ep.perturbation, ep.start_total = broken, log, start_total
             ep.start = broken
             ep.chain, ep.current_total = [start], start_total
@@ -376,6 +409,11 @@ class Env:
             "perturbation": ep.perturbation,
             "start_total": _finite_or_none(ep.start_total),
         }
+        if ep.precomputed is not None:
+            self.info["task_start"] = {
+                k: ep.precomputed.get(k)
+                for k in ("first_kind", "redraws", "converged", "buildable")
+            }
         return "\n\n".join(p for p in parts if p)
 
     def step(self, text: str) -> dict[str, Any]:
@@ -448,9 +486,11 @@ class Env:
                     ep.current_total = breakdown["total"]
                     ep.n_opt += 1
                     if ep.mode == "fix":
-                        base_total = self._fix_baseline(ep)
+                        base_total = self._baseline_total(ep, breakdown)
                         breakdown["baseline_total"] = base_total
-                        breakdown["engineering"] = self._closed(ep, base_total)
+                        breakdown["engineering"] = self._gap_closed_reward(
+                            ep, base_total, breakdown
+                        )
                     ep.base = m.design if self.cfg.edits_on_optimized else design
                     lines.append(
                         self._say(
@@ -516,9 +556,11 @@ class Env:
             raise RuntimeError("no episode")
         cost = self.cfg.round_cost * max(0, ep.round - 1)
         if ep.mode == "fix":
-            base_total = self._fix_baseline(ep)
+            base_total = self._baseline_total(ep)
             return (
-                self._closed(ep, base_total) + self._cement_bonus(ep, base_total) - cost
+                self._gap_closed_reward(ep, base_total)
+                + self._cement_bonus(ep, base_total)
+                - cost
             )
         if not ep.scores:
             return -1.0 - cost
@@ -561,6 +603,49 @@ class Env:
             )
         m = ep.chain[k - 1]
         return score(m, ep.ref, ep.target_efl, self.scfg)["total"]
+
+    def _baseline_total(
+        self, ep: _Episode, log: dict[str, float] | None = None
+    ) -> float:
+        """The baseline a fix reward is measured from.
+
+        A precomputed start takes rule B: ``max(start_total, _fix_baseline)``,
+        so optimizer drift below the start never pays a no-edit try; both
+        values go into ``log`` (``start_total``, ``fix_baseline_total``). Any
+        other episode uses ``_fix_baseline`` alone.
+        """
+        fixed = self._fix_baseline(ep)
+        if ep.precomputed is None:
+            return fixed
+        floor = ep.start_total
+        if log is not None:
+            log["start_total"] = floor
+            log["fix_baseline_total"] = fixed
+        return max(floor, fixed)
+
+    def _gap_closed_reward(
+        self,
+        ep: _Episode,
+        base_total: float,
+        log: dict[str, float] | None = None,
+    ) -> float:
+        """The gap-closed term of a fix reward.
+
+        For a precomputed start a gain counts only when the fraction of the gap
+        closed exceeds ``reward_min_gain``; a smaller gain gives 0, a loss is
+        kept as it is. The raw fraction, the threshold and whether the gain
+        counted go into ``log``. Other episodes return ``_closed`` as before.
+        """
+        closed = self._closed(ep, base_total)
+        if ep.precomputed is None:
+            return closed
+        threshold = self.cfg.reward_min_gain
+        counted = closed > threshold
+        if log is not None:
+            log["closed_raw"] = closed
+            log["reward_min_gain"] = threshold
+            log["gain_counted"] = 1.0 if counted else 0.0
+        return closed if (counted or closed <= 0) else 0.0
 
     def _baseline_track_ratio(self, ep: _Episode) -> float:
         """Track of the polished no-edit baseline over the raw patent's track
@@ -607,6 +692,41 @@ class Env:
             if start.ok and start_total <= ref_total - self.cfg.fix_min_gap:
                 break
         return broken, log, start, start_total
+
+    def _precomputed_start(
+        self,
+        row: PatentRow,
+        entry: Mapping[str, Any],
+        efl: float,
+        limits: Limits,
+    ) -> tuple[Design, list[dict[str, Any]], Measurement, float]:
+        """The broken start of a fix task from a ``task_starts`` entry.
+
+        Nothing is perturbed. The start is measured here like any start, so the
+        no-edit baseline chain begins from it.
+
+        Raises:
+            ValueError: If the entry's schema version is not known, its design
+                does not match its ``design_sha256``, or its reference is not
+                this env's (``reference_sha256``), e.g. after a re-stabilise.
+        """
+        if entry.get("schema_version") != TASK_START_SCHEMA:
+            raise ValueError(
+                f"task start for {row.id}: schema_version "
+                f"{entry.get('schema_version')!r}, expected {TASK_START_SCHEMA}"
+            )
+        if entry.get("reference_sha256") != reference_sha256(row.design):
+            raise ValueError(
+                f"task start for {row.id} was built on another reference "
+                "(reference_sha256 differs): rebuild it"
+            )
+        design = design_from_table(entry["design"], row.design)
+        if design_sha256(design) != entry.get("design_sha256"):
+            raise ValueError(
+                f"task start for {row.id}: design does not match its design_sha256"
+            )
+        start = self._measure(design, efl, limits)
+        return design, list(entry["perturbation"]), start, entry["start_total"]
 
     def _optimizer_block(self, efl: float, limits: Limits) -> list[str]:
         """The optional statement of the optimizer's settings, or nothing."""
