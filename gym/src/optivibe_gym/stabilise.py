@@ -920,6 +920,10 @@ STOP_LABEL_PATTERN = r"diaphragm|stop|\bst\b|絞|iris"
 SRC_TABLE = "table plane"
 SRC_REREAD = "stop reread"
 SRC_TEXT = "patent text"
+# The patent drawing, read by the agy vision pass (patent-stop-finder): a stop
+# the drawing shows, else the axis crossing of the drawn chief ray.
+SRC_DRAWN = "patent drawing (stop)"
+SRC_CHIEF = "patent drawing (chief ray)"
 SRC_CLASS = "class rule"
 SRC_SCAN = "plane scan"
 SRC_EXTERNAL = "class rule (external, behind last lens)"
@@ -927,6 +931,11 @@ SRC_EXTERNAL = "class rule (external, behind last lens)"
 # external stop is the first surface.
 SRC_EXTERNAL_FIRST = "class rule (external, first surface)"
 SRC_FIRST = "first lens surface (no gap)"
+# An objective with no stated, drawn or chief-ray stop: the paraxial focal point
+# on the tube side (owner, 2026-12-15).
+SRC_BFP = "class rule (back focal point)"
+# The ``source`` strings of a stop-vision entry and the label each one gets.
+VISION_SOURCES = {"drawn stop": SRC_DRAWN, "chief ray": SRC_CHIEF}
 # Objectives with no stated stop get an external stop behind the last lens
 # (owner, 2026-12-14: "put a a stop at the back not on the glass. the diea is
 # that external stop (input hole of objective body)").
@@ -1241,6 +1250,70 @@ def _lens_row_labels(row: dict[str, Any]) -> tuple[list[int], list[str]]:
     return lens_rows, labels
 
 
+def back_focal_placement(design: Design) -> tuple[str, int, float] | None:
+    """Where the tube-side focal point of an objective falls, as a placement.
+
+    The point is where a chief ray that is parallel to the axis at the specimen
+    first crosses the axis (paraxial y-nu trace, patent order: specimen first).
+
+    Args:
+        design: The objective in patent order, no plane inserted yet.
+
+    Returns:
+        ``("gap", g, d)`` with the air gap ``g`` that holds the point (or, when
+        the point lies in glass or in a gap too thin for a plane, the nearest
+        air gap that holds a plane, by axial distance) and the distance ``d``
+        of the point from surface ``g``, clamped into the gap; ``("behind", n -
+        1, d)`` when the point is behind the last lens; None when the ray never
+        crosses the axis (so the caller keeps the old external stop) or no air
+        gap holds a plane.
+    """
+    surfaces = design.surfaces
+    n_obj = 1.0
+    if design.object_medium and design.object_medium[-1][0] is not None:
+        n_obj = design.object_medium[-1][0].n
+    y, u, z = 1.0, 0.0, 0.0
+    start = [0.0]
+    for s in surfaces[:-1]:
+        start.append(start[-1] + s.thickness)
+    cross: tuple[int, float] | None = None  # (surface after which, z)
+    last = len(surfaces) - 1
+    for i, s in enumerate(surfaces):
+        n2 = s.glass.n if s.glass is not None else 1.0
+        c = 0.0 if not math.isfinite(s.radius) else 1.0 / s.radius
+        u = (n_obj * u - y * (n2 - n_obj) * c) / n2
+        n_obj = n2
+        if u != 0.0:
+            dz = -y / u
+            if i == last and dz >= 0.0:
+                return ("behind", last, dz) if s.glass is None else None
+            if i < last and 0.0 <= dz <= surfaces[i].thickness:
+                cross = (i, z + dz)
+                break
+        if i < last:
+            y += u * surfaces[i].thickness
+            z += surfaces[i].thickness
+    if cross is None:
+        return None
+    g, zc = cross
+    usable = [
+        k
+        for k in air_gaps(design)
+        if design.surfaces[k].thickness >= 2.0 * CENTER_MIN_AIR_MM
+    ]
+    if g in usable:
+        return "gap", g, zc - start[g]
+
+    def apart(k: int) -> float:
+        lo, hi = start[k], start[k] + surfaces[k].thickness
+        return max(lo - zc, zc - hi, 0.0)
+
+    if not usable:
+        return None
+    k = min(usable, key=apart)  # ties: the front-most gap
+    return "gap", k, min(max(zc - start[k], 0.0), surfaces[k].thickness)
+
+
 def choose_stop(
     design: Design,
     labels: list[str],
@@ -1249,11 +1322,18 @@ def choose_stop(
     reread: dict[str, Any] | None,
     hint_text: str | None,
     scale: float = 1.0,
+    *,
+    drawn: dict[str, Any] | None = None,
+    chief: dict[str, Any] | None = None,
+    bfp: bool = False,
 ) -> tuple[str, tuple[str, int, float]] | None:
     """The stop's source and place from the patent, first usable source wins.
 
     Order: the table's own flat air-air stop row; the agy re-read; the patent
-    text; the class rule (``double-gauss``: midpoint of the largest air gap).
+    text; the stop drawn in the patent figure; the axis crossing of the drawn
+    chief ray; the class rule (``double-gauss``: midpoint of the largest air
+    gap; objectives: the back focal point when ``bfp``, else behind the last
+    lens).
 
     Args:
         design: The design, no plane inserted yet.
@@ -1263,6 +1343,11 @@ def choose_stop(
         reread: Agreed re-read reading (``reread_reading``) or None.
         hint_text: The printed stop position, or None.
         scale: Factor the row was scaled by.
+        drawn: Reading of a stop the drawing shows (``reread_reading`` of a
+            stop-vision entry) or None.
+        chief: Reading of the drawn chief ray's axis crossing, or None.
+        bfp: The row is an objective in patent order (specimen first): with no
+            stop stated, drawn or chief-ray, use the back focal point.
 
     Returns:
         ``(source, placement)`` as ``resolve_stop_reading`` returns the
@@ -1273,6 +1358,8 @@ def choose_stop(
     for source, reading in (
         (SRC_REREAD, reread),
         (SRC_TEXT, parse_stop_reading(hint_text, labels)),
+        (SRC_DRAWN, drawn),
+        (SRC_CHIEF, chief),
     ):
         if reading is None:
             continue
@@ -1286,9 +1373,88 @@ def choose_stop(
             total = design.surfaces[g].thickness
             if total >= 2.0 * CENTER_MIN_AIR_MM:
                 return SRC_CLASS, ("gap", g, total / 2.0)
+    if lens_class in EXTERNAL_STOP_CLASSES and bfp:
+        at = back_focal_placement(design)
+        if at is not None:
+            return SRC_BFP, at
     if lens_class in EXTERNAL_STOP_CLASSES and design.surfaces[-1].glass is None:
         return SRC_EXTERNAL, ("behind", len(design.surfaces) - 1, CENTER_MIN_AIR_MM)
     return None
+
+
+def _sag(s: Any, h: float) -> float:
+    """Sag of a lens surface at height ``h`` (conic and even/odd aspheric terms).
+
+    Returns nan when the height lies outside the surface's sphere.
+    """
+    c = 0.0 if not math.isfinite(s.radius) else 1.0 / s.radius
+    root = 1.0 - (1.0 + s.conic) * c * c * h * h
+    if root < 0.0:
+        return math.nan
+    z = c * h * h / (1.0 + math.sqrt(root))
+    return z + sum(a * h**p for p, a in s.asph.items())
+
+
+def clear_of_rims(
+    design: Design,
+    gap: int | None,
+    distance: float,
+    vignetting: float | None,
+    behind: bool = False,
+) -> tuple[float, bool]:
+    """Move a stop plane's start position clear of the neighbouring rims.
+
+    The plane keeps at least ``CENTER_MIN_AIR_MM`` from each neighbouring
+    surface's sag at that surface's clear rim, not only from its vertex (a
+    concave neighbour's rim reaches past a plane that is clear of the vertex).
+
+    Args:
+        design: The design, no plane inserted yet.
+        gap: The lens surface the air follows (the front neighbour); for
+            ``behind`` the last lens surface.
+        distance: Wanted distance of the plane from surface ``gap``.
+        vignetting: Pupil fraction for derived clear apertures (None: 0.7; a
+            printed ``semi_diameter`` is used as printed).
+        behind: The plane goes behind the last lens (only the front rim counts,
+            there is no rear limit).
+
+    Returns:
+        ``(distance, ok)``: the distance, moved only as far as needed; ``ok``
+        False when the gap cannot clear both rims (or a rim is unknown): the
+        distance is then the vertex rule's and the caller flags the row.
+    """
+    assert gap is not None
+    cma = CENTER_MIN_AIR_MM
+    front = design.surfaces[gap]
+    total = front.thickness
+    if behind:
+        vertex = max(distance, cma)
+        trial = insert_external_stop(design, vertex)
+    else:
+        vertex = min(max(distance, cma), total - cma)
+        trial = insert_stop_plane(design, gap, vertex)
+    sds = [front.semi_diameter]
+    if not behind:
+        sds.append(design.surfaces[gap + 1].semi_diameter)
+    if any(sd is None or sd <= 0 for sd in sds):
+        derived = _apertures(trial, vignetting or OPT_VIGNETTING) or []
+        ap = [derived[gap] if len(derived) > gap else None]
+        if not behind:
+            ap.append(derived[gap + 2] if len(derived) > gap + 2 else None)
+        sds = [
+            sd if sd is not None and sd > 0 else a
+            for sd, a in zip(sds, ap, strict=True)
+        ]
+    rims = [None if sds[0] is None else _sag(front, sds[0])]
+    if not behind:
+        rims.append(None if sds[1] is None else _sag(design.surfaces[gap + 1], sds[1]))
+    if any(r is None or math.isnan(r) for r in rims):
+        return vertex, False
+    lo = max(cma, rims[0] + cma)
+    hi = math.inf if behind else min(total - cma, total + rims[1] - cma)
+    if lo > hi:
+        return vertex, False
+    return min(max(vertex, lo), hi), True
 
 
 def _plane_scan(
@@ -1335,6 +1501,7 @@ def _place_stop_plane(
     rings: int,
     vignetting: float | None,
     stop_reread: dict[str, Any] | None,
+    stop_vision: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Optimize mode: put the stop on a flat air plane and rebuild the row.
 
@@ -1350,6 +1517,8 @@ def _place_stop_plane(
     scale = float((row.get("scaled") or {}).get("factor") or 1.0)
     planes = [k for k in table_stop if is_plane_stop_row(base, k)]
     hint_text = _stop_hint_text(row)
+    seen = reread_reading(stop_vision, rid)
+    vision = VISION_SOURCES.get(((stop_vision or {}).get(rid) or {}).get("source"))
     picked = choose_stop(
         base,
         labels,
@@ -1358,6 +1527,9 @@ def _place_stop_plane(
         reread_reading(stop_reread, rid),
         hint_text,
         scale,
+        drawn=seen if vision == SRC_DRAWN else None,
+        chief=seen if vision == SRC_CHIEF else None,
+        bfp=row.get("orientation") == SPECIMEN_FIRST,
     )
     scan: dict[int, float] = {}
     if picked is None:
@@ -1387,6 +1559,9 @@ def _place_stop_plane(
         gap: list[str | None] | None = None
         stop, dist = 0, None
     elif kind in ("gap", "behind"):
+        distance, clear = clear_of_rims(base, k, distance, vignetting, kind == "behind")
+        if not clear:
+            flags.append("stop: plane cannot clear the lens rims")
         if kind == "gap":
             total = base.surfaces[k].thickness
             front = insert_stop_plane(base, k, distance).surfaces[k].thickness
@@ -1445,6 +1620,7 @@ def stabilise_row(
     max_rounds: int = OPT_MAX_ROUNDS,
     stop_reread: dict[str, Any] | None = None,
     hold_front_gap: bool = False,
+    stop_vision: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Stabilise one row.
 
@@ -1464,8 +1640,10 @@ def stabilise_row(
             edge limits at the vignetted clear apertures). The stop is always
             a flat plane in air of its own (an iris), never a lens surface:
             the table's own plane row, else the agy stop re-read, else the
-            patent text, else the double-gauss class rule (midpoint of the
-            largest air gap), else a scan over the air gaps (flagged).
+            patent text, else the stop the patent drawing shows, else the
+            axis crossing of the drawn chief ray, else the class rule
+            (double-gauss: midpoint of the largest air gap; objectives: the
+            back focal point), else a scan over the air gaps (flagged).
             Rounds repeat until the wavefront error
             improves by under 1 percent or ``max_rounds``; the buildable
             candidate with the lowest error is kept, else the row is dropped.
@@ -1478,6 +1656,10 @@ def stabilise_row(
             side whose stop is its first surface: keep the stop's gap to the
             first lens at its start instead of letting it float (a comparison
             run; the shipped lens always floats the stop).
+        stop_vision: The patent-drawing stop reading, ``{id: {"agreed": bool,
+            "A": ..., "source": "drawn stop" | "chief ray"}}`` (the
+            ``stop_reread.py`` format); only an agreed entry is used. Optimize
+            mode only.
 
     Returns:
         A report with ``id``, ``kept``, ``reason``, the chosen stop and focus,
@@ -1543,6 +1725,7 @@ def stabilise_row(
         rings,
         vignetting,
         stop_reread,
+        stop_vision,
     )
     if "drop" in placed:
         return placed["drop"]
@@ -1750,8 +1933,19 @@ def stabilise_row(
 def _work(
     args: tuple[Any, ...],
 ) -> dict[str, Any]:
+    row, rings, gate, notes, vignetting, optimize, max_rounds, vision, reread = args
     try:
-        return stabilise_row(*args)
+        return stabilise_row(
+            row,
+            rings,
+            gate,
+            notes,
+            vignetting,
+            optimize,
+            max_rounds,
+            reread,
+            **({} if vision is None else {"stop_vision": vision}),
+        )
     except Exception as exc:  # noqa: BLE001 - one bad row must not stop the run
         rid = args[0].get("id", "?")
         return {
@@ -1771,6 +1965,7 @@ def stabilise_dir(
     optimize: bool = False,
     max_rounds: int = OPT_MAX_ROUNDS,
     stop_reread: str | Path | None = None,
+    stop_vision: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     """Stabilise every class file under ``data_dir`` into ``out_dir``.
 
@@ -1789,6 +1984,9 @@ def stabilise_dir(
         max_rounds: Most polish rounds per row in optimize mode.
         stop_reread: Path of the JSON written by ``stop_reread.py``; its agreed
             entries place the stop (optimize mode only).
+        stop_vision: Path of the JSON of the patent-drawing stop readings
+            (``stop_reread.py`` format plus ``source``); its agreed entries
+            place the stop after the stated sources (optimize mode only).
 
     Returns:
         The per-row reports, without the rows themselves.
@@ -1812,6 +2010,10 @@ def stabilise_dir(
     if stop_reread is not None:
         with open(stop_reread, encoding="utf-8") as fh:
             reread = json.load(fh)
+    vision: dict[str, Any] = {}
+    if stop_vision is not None:
+        with open(stop_vision, encoding="utf-8") as fh:
+            vision = json.load(fh)
     args = [
         (
             row,
@@ -1821,6 +2023,7 @@ def stabilise_dir(
             vignetting,
             optimize,
             max_rounds,
+            {row["id"]: vision[row["id"]]} if row.get("id") in vision else None,
             {row["id"]: reread[row["id"]]} if row.get("id") in reread else None,
         )
         for _, row in work
@@ -1878,12 +2081,22 @@ def main(argv: list[str] | None = None) -> None:
         help="JSON of the agy stop re-read (stop_reread.py); its agreed entries "
         "place the stop plane",
     )
+    ap.add_argument(
+        "--stop-vision",
+        metavar="PATH",
+        default=None,
+        help="JSON of the patent-drawing stop readings (stop_reread.py format, "
+        "each entry with a source: 'drawn stop' or 'chief ray'); its agreed "
+        "entries place the stop after the table, the re-read and the text",
+    )
     a = ap.parse_args(argv)
     for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         os.environ.setdefault(var, "1")
     extra = {"optimize": True, "max_rounds": a.max_rounds} if a.optimize else {}
     if a.stop_reread:
         extra["stop_reread"] = a.stop_reread
+    if a.stop_vision:
+        extra["stop_vision"] = a.stop_vision
     reports = stabilise_dir(
         a.data_dir, a.out_dir, a.jobs, a.gate, a.rings, a.vignetting, **extra
     )

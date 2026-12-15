@@ -29,7 +29,6 @@ from optivibe_gym.patent_loader import (
 )
 from optivibe_gym.scoring import PolishConfig
 from optivibe_gym.stabilise import (
-    SRC_EXTERNAL_FIRST,
     refocus,
     scale_design,
     stabilise_row,
@@ -311,21 +310,27 @@ def test_a_finite_conjugate_objective_is_left_as_printed_and_flagged():
 def test_no_stated_stop_makes_the_stop_the_first_surface_and_it_floats(
     fast, monkeypatch
 ):
-    """Rule 2: external floating plane first, 0.1 mm from the first lens vertex."""
+    """Rule 2: the external floating plane is the first surface, at the focal point."""
     from optiland.optimization import OptimizationProblem
 
     rep = stabilise_row(objective(), rings=4, gate=1e9, max_rounds=1, optimize=True)
     assert rep["kept"], rep
-    assert rep["stop_source"] == SRC_EXTERNAL_FIRST
+    # 2026-12-15: no stated stop -> the back focal point; here it lies behind
+    # the last lens, so the external stop sits at the focal point's distance
+    # (it was 0.1 mm), and is the first surface after the flip.
+    focal = stabilise.back_focal_placement(patent_order(objective()))
+    assert focal[:2] == ("behind", 3)
+    assert focal[2] > 10.0
+    assert rep["stop_source"] == stabilise.SRC_BFP
     assert rep["stop_gap"] == [None, "5"]
-    assert rep["stop_distance_mm"] == pytest.approx(0.1)
+    assert rep["stop_distance_mm"] == pytest.approx(focal[2])
     out = rep["row"]
     assert out["orientation"] == INFINITY_FIRST
     d = row_to_design(out).design
     assert d.stop_index == 0
     plane = d.surfaces[0]
     assert math.isinf(plane.radius) and plane.glass is None
-    assert plane.thickness == pytest.approx(0.1)
+    assert plane.thickness == pytest.approx(focal[2])
     assert out["surfaces"][0]["label_in_patent"] == "stop"
     # the stop gap is an ordinary polish variable with the 0.1 mm floor
     seen = []
