@@ -116,3 +116,14 @@ trainer callers (`max_rounds`/`polish_iters`/`measure`), anything in this brief 
   `ScoreConfig` with a different `opt_iters`.
 - Trainer callers (llmtrainer): `task_cache._build_one` passes `converge_tol`, `score_config`,
   `reference_id`, `n_changes=1`; no `max_rounds`/`polish_iters`, so no deprecated aliases are needed.
+
+## Amendment 2 (owner, 12-15, first-hand)
+
+- C confirmed as written (blocks of 10 cycles, at most 50, settled when two consecutive checkpoints differ by
+  under 0.1% with the `max(|t|, 0.05)` floor).
+- F: the hang guard is 15 minutes: `ScoreConfig.opt_timeout_s` default 120.0 -> 900.0. Measured (no limit,
+  nice 19, one thread; CPU time = wall time, so not load): US11703666-ex1 41 s, US4062630-ex1 124 s,
+  US8305692-ex1 471 s, US3728011-ex1 722 s. A 2-minute guard would have dropped three of them.
+- `opt_timeout_s` must NOT be part of `measure_key` (a time limit does not change what a finished
+  measurement returns): add it to `SCORE_ONLY_FIELDS` or exclude it explicitly, so existing cached
+  measurements stay valid; test that changing only `opt_timeout_s` keeps the key.
