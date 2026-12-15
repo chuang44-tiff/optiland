@@ -165,6 +165,13 @@ monotonic stabilise (never worse than printed; gym session plan, 12-12).
   rays could not trace (start_total -1.0), not from a hard repair. By first kind, positive tries: merge 14/36,
   insert 14/36, move stop 12/42, remove 11/48, split 5/30 (split is the hardest). Keep two changes; log reward per
   kind; decide on a redraw rule for untraceable broken lenses (owner).
+- **Decided (owner 2026-12-15): stabilise every broken lens before the model sees it, and redraw untraceable ones.**
+  Per task: break -> run the gym optimizer (optimize-mode stabilise) on the broken lens -> if rays still cannot be
+  traced, redraw the breakage seed -> hand the stabilised broken lens to the model. The model then starts where the
+  optimizer gets stuck, so its reward measures design decisions, not gains the optimizer would make anyway; the
+  no-edit baseline is that same stabilised lens. The task list is fixed in advance, so all tasks are precomputed
+  offline on CPU (once per task, not per try) into a frozen, checksummed task cache. That cache is also what the
+  seed PNG sheets show (GT | broken | stabilised), so the owner inspects the exact starting lenses the model gets.
 
 ### H200 run plan (owner 2026-12-15)
 
