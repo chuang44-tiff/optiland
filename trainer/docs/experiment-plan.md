@@ -172,6 +172,14 @@ monotonic stabilise (never worse than printed; gym session plan, 12-12).
   no-edit baseline is that same stabilised lens. The task list is fixed in advance, so all tasks are precomputed
   offline on CPU (once per task, not per try) into a frozen, checksummed task cache. That cache is also what the
   seed PNG sheets show (GT | broken | stabilised), so the owner inspects the exact starting lenses the model gets.
+- **Reward rules for run 6 (owner 2026-12-15, gym brief amendments 2-3):**
+  - baseline = max(start_total, the start re-polished as often as the model's design), both logged, so optimizer
+    drift alone never earns reward;
+  - each starting lens is polished to its local minimum (stop until a round gains < 1e-4 relative), and the entry
+    records whether it converged;
+  - a gain counts only when the fraction of the gap closed exceeds 0.01; losses are not thresholded; each try logs
+    raw closed, the threshold and whether it counted. The threshold lives in the env; the trainer clip [-1, 1.2]
+    is unchanged. Watch: tries under the threshold tie, so check the zero-variance group rate.
 
 ### H200 run plan (owner 2026-12-15)
 
