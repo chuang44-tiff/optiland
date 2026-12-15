@@ -90,3 +90,14 @@ llmtrainer agreed, with these changes. They override the sections above where th
 - **`TaskStart`** also returns the unpolished broken design and its score total. They are for the middle panel of the seed sheets.
 - **The env entry** has these fields: `schema_version`, `task_id`, `seed`, `first_kind`, `redraws`, `perturbation`, `reference_id`, `reference_sha256`, `gym_git_sha`, `broken_unpolished` + `broken_unpolished_total`, `design` + `design_sha256` + `start_total`, a measurement summary, `buildable` and `by_round`. `reset()` checks both `design_sha256` and `reference_sha256` against the env's own reference, and raises on a mismatch. A re-stabilised reference therefore invalidates old entries.
 - **Baseline floor (PENDING THE OWNER: a reward-rule change; do not build until the owner says yes).** For a precomputed start, the baseline becomes `max(start_total, _fix_baseline(ep))`, and both values are logged. This stops optimizer drift from paying a no-edit try. The report must state whether the polish is monotonic, meaning never worse than its input, in which case the floor never changes anything.
+
+## Amendment 2: owner rulings on the baseline (2026-12-15)
+
+- **Rule B adopted.** For a precomputed start, baseline = `max(start_total, _fix_baseline(ep))`, and both values are logged. This replaces "PENDING THE OWNER" in amendment 1.
+- **The seed sits at its local minimum** (owner: "this will base on the fact we hit the local minimum for the seed").
+  - `build_task_start` polishes the broken lens to convergence: rounds continue until a round improves the total by less than `converge_tol` (relative), or the round cap is hit.
+  - The entry records `converged` (bool) and the last round's relative change.
+  - A start that hits the cap without converging is still returned, flagged `converged: false`, so the trainer can decide what to do with it.
+- **Reward threshold** (owner: "a threshold for reward to reduce chances of accidentally get better like 0.0001%").
+  - An improvement over the baseline counts only when it exceeds `reward_min_gain`, relative to the baseline total. Below that, the improvement term is 0. A loss below the threshold is not forgiven; only gains are thresholded.
+  - The setting is an env config field, default to be set by the owner. Until then the code default is the value the owner names. All three are logged per try: the raw gain, the threshold, and whether the gain counted.
