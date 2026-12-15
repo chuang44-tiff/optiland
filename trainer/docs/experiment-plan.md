@@ -165,6 +165,10 @@ monotonic stabilise (never worse than printed; gym session plan, 12-12).
   rays could not trace (start_total -1.0), not from a hard repair. By first kind, positive tries: merge 14/36,
   insert 14/36, move stop 12/42, remove 11/48, split 5/30 (split is the hardest). Keep two changes; log reward per
   kind; decide on a redraw rule for untraceable broken lenses (owner).
+- **Decided (owner 2026-12-15): ONE breakage per lens, not two.** After looking at PNGs of two-breakage lenses the
+  owner judged them too much to recover ("I cannot recover those"). Each task now breaks only the scheduled structural
+  kind (`build_task_cache.py --n-changes 1`, the default; recorded in plan.json and guarded on resume). The radii,
+  glass and air-gap changes no longer appear as breakages; the optimizer largely undoes those anyway.
 - **Decided (owner 2026-12-15): stabilise every broken lens before the model sees it, and redraw untraceable ones.**
   Per task: break -> run the gym optimizer (optimize-mode stabilise) on the broken lens -> if rays still cannot be
   traced, redraw the breakage seed -> hand the stabilised broken lens to the model. The model then starts where the

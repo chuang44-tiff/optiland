@@ -1,7 +1,7 @@
 """Build the run-6 task cache offline on CPU (no GPU, no model).
 
     python trainer/scripts/build_task_cache.py --data DIR --steps 13 --tasks 8 --seed S --out DIR \
-        [--edge-limits] [--converge-tol 1e-4] [--workers 4]
+        [--edge-limits] [--converge-tol 1e-4] [--n-changes 1] [--workers 4]
 
 Writes plan.json, task_starts.json, failures.json and SHA256SUMS to --out; resumes if --out already holds a build
 (same seed, edge flag, tolerance and data; steps/tasks may grow: the plan is prefix-stable). Train with
@@ -26,12 +26,16 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=0, help="the training run's --seed")
     ap.add_argument("--edge-limits", action="store_true", help="must equal the training run's flag")
     ap.add_argument("--converge-tol", type=float, default=1e-4)
+    ap.add_argument("--n-changes", type=int, default=1, choices=(1, 2),
+                    help="breakages per lens; 1 = only the scheduled structural kind (owner 2026-12-15: two were "
+                         "too much to recover)")
     ap.add_argument("--workers", type=int, default=4)
     a = ap.parse_args(argv)
     from optivibe_trainer.task_cache import CacheError, build_cache
     try:
         s = build_cache(a.data, a.out, a.steps, a.tasks, a.seed, edge_limits=a.edge_limits,
-                        converge_tol=a.converge_tol, workers=a.workers)
+                        converge_tol=a.converge_tol, workers=a.workers,
+                        builder_kw={"n_changes": a.n_changes})
     except CacheError as exc:
         print(f"build_task_cache: {exc}", file=sys.stderr)
         return 2

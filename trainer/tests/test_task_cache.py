@@ -360,6 +360,8 @@ def test_builder_cli_runs(world, capsys):
     rc = m.main(["--data", world.data, "--out", world.out, "--steps", "1", "--tasks", "2", "--seed", "5", "--workers", "0"])
     assert rc == 0 and '"tasks": 2' in capsys.readouterr().out
     tc.verify_sums(world.out)
+    assert world.calls and all(kw.get("n_changes") == 1 for *_, kw in world.calls)  # owner 12-15: one breakage
+    assert json.load(open(os.path.join(world.out, "plan.json")))["args"]["builder_kw"] == {"n_changes": 1}
 
 
 # ---- one real build ---------------------------------------------------------------------------------------------------
