@@ -66,28 +66,25 @@ def test_infinity_output_keeps_its_null_last_thickness(monkeypatch):
 
 
 def test_camera_write_back_reports_the_written_lens(monkeypatch):
-    """Last thickness = chosen + focus shift; wfe_after is the written lens's."""
-    shift = 0.04
-    last, wfe_after = {}, {}
-    for s in (0.0, shift):
+    """Optimize mode writes no MTF focus shift (owner 2026-12-14): the last
+    thickness is the chosen candidate's whatever shift the gate would return."""
+    last = {}
+    for shift in (0.0, 0.04):
         stubbed(monkeypatch, [(9.0, -1.0), (2.0, 0.5), (3.0, 0.5)])
         monkeypatch.setattr(
             stabilise,
             "camera_mtf",
-            lambda *a, s=s, **k: {"ok": True, "focus_shift": s},
+            lambda *a, s=shift, **k: {"ok": True, "focus_shift": s},
         )
         rep = run(singlet(lens_class="phone"))
         assert rep["kept"], rep
         opt = rep["optimize"]
         assert opt["chosen_round"] == 1 and opt["wfe_chosen"] == 2.0
         written = row_to_design(rep["row"]).design
-        last[s] = written.surfaces[-1].thickness
-        wfe_after[s] = opt["wfe_after"]
+        last[shift] = written.surfaces[-1].thickness
         assert opt["wfe_after"] == pytest.approx(stabilise._wfe_total(written, 4, 0.7))
         assert rep["row"]["stabilised"]["optimize"] == opt
-    assert last[shift] - last[0.0] == pytest.approx(shift, abs=1e-6)
-    assert wfe_after[0.0] != 2.0  # always the written lens's own error
-    assert wfe_after[shift] != wfe_after[0.0]  # and it moves with the focus
+    assert last[0.04] == last[0.0]
 
 
 def test_polish_failure_before_any_round_keeps_the_start(monkeypatch):

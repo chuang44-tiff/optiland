@@ -100,6 +100,16 @@ class ScoreConfig:
             at its own clear rim (a flat land carries it outward) instead of
             both faces at the larger of the two rims, where the smaller face
             may not exist (its sag is nan). In the cache key only when True.
+        edge_min_glass: Least rim thickness of a glass element the polish
+            holds, in lens units (0.0 is the old ">= 0"). In the cache key
+            only when not 0.0.
+        edge_min_air: Least rim thickness of an internal air gap the polish
+            holds. In the cache key only when not 0.0.
+        center_min_air: Least centre thickness of an internal air gap: each
+            air thickness variable may not go below it (a gap that starts
+            lower may stay but not shrink). The image distance is not an
+            internal gap and is not limited. In the cache key only when not
+            0.0.
     """
 
     opt_iters: int = 20
@@ -126,6 +136,9 @@ class ScoreConfig:
     w_transmit: float = 1.0
     vary_asphere: bool = False
     edge_own_rim: bool = False
+    edge_min_glass: float = 0.0
+    edge_min_air: float = 0.0
+    center_min_air: float = 0.0
 
     @classmethod
     def smoke(cls) -> ScoreConfig:
@@ -218,6 +231,9 @@ def measure_key(cfg: ScoreConfig) -> str:
             # Off is the old behaviour: leave it out so old keys stay valid.
             and not (f.name == "vary_asphere" and not cfg.vary_asphere)
             and not (f.name == "edge_own_rim" and not cfg.edge_own_rim)
+            and not (f.name == "edge_min_glass" and cfg.edge_min_glass == 0.0)
+            and not (f.name == "edge_min_air" and cfg.edge_min_air == 0.0)
+            and not (f.name == "center_min_air" and cfg.center_min_air == 0.0)
             and not (f.name == "conic_surfaces" and cfg.conic_surfaces is None)
         )
     )
@@ -669,12 +685,15 @@ def _build_problem(
     surface with a printed conic k != 0, k itself with A4 held (never a k of
     0). Operands: EFL, image clearance, total track (when limited), rim
     thickness >= 0 of every glass and internal air gap, and the wavefront at
-    every field and wavelength.
+    every field and wavelength. ``cfg.edge_min_glass`` / ``cfg.edge_min_air``
+    raise the rim floors, and ``cfg.center_min_air`` floors each internal air
+    gap's thickness variable at ``min(center_min_air, its start)``.
     """
     _register_operands()
     optic = to_optic(design)
     first, last = _lens_range(design)
     problem = OptimizationProblem()
+    air_gaps = {k for kind, k in _edge_pairs(design) if kind == "air"}
     for k, s in enumerate(design.surfaces):
         idx = first + k
         if math.isfinite(s.radius):
@@ -682,7 +701,12 @@ def _build_problem(
         is_glass = s.glass is not None
         if is_glass and not cfg.vary_glass_thickness:
             continue
-        lo = min(limits.glass_t_min, s.thickness) if is_glass else 0.0
+        if is_glass:
+            lo = min(limits.glass_t_min, s.thickness)
+        elif idx in air_gaps and cfg.center_min_air > 0.0:
+            lo = min(cfg.center_min_air, s.thickness)
+        else:
+            lo = 0.0
         problem.add_variable(
             optic,
             "thickness",
@@ -742,10 +766,10 @@ def _build_problem(
         )
     if edge_ops and _rim_apertures(optic, design, cfg):
         edge_weight = cfg.efl_weight * 1000.0 / max(_track(design), 1e-9)
-        for _, k in _edge_pairs(design):
+        for kind, k in _edge_pairs(design):
             problem.add_operand(
                 "optivibe_edge_own_rim" if cfg.edge_own_rim else "edge_thickness",
-                min_val=0.0,
+                min_val=cfg.edge_min_glass if kind == "glass" else cfg.edge_min_air,
                 weight=edge_weight,
                 input_data={"optic": optic, "surface_number": k},
             )

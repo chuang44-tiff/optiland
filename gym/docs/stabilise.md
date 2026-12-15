@@ -34,27 +34,32 @@ Convert, place the stop, refocus, optimize to buildable, gate, write.
 3. **Buildable.** A candidate lens is buildable when all of these hold:
    - it traces with finite WFE;
    - |EFL / target - 1| <= 1e-3;
-   - every glass edge and every internal air edge is >= -1e-3 mm at the vignetted rims, and none is NaN;
-   - every glass centre is >= `limits.glass_t_min`.
+   - every glass edge is >= 0.5 mm and every internal air edge is >= 0.1 mm at the vignetted rims (each with a 1e-3 mm tolerance), and none is NaN (rule 9);
+   - every glass centre is >= `limits.glass_t_min`;
+   - every internal air gap centre is >= 0.1 mm (rule 9).
 
 4. **Keep-best selection.** A candidate is the lens after the stop and refocus step, or after any optimize round. Keep the buildable candidate with the lowest WFE. Never take the last round blindly: optiland's least-squares can return a worse result than an earlier round. If no candidate is buildable, drop the row with the reason `not buildable after stabilise`, and record the closest candidate's numbers.
 
    Rounds run until the RMS WFE improves by less than 1% between rounds, or until `max_rounds` (default 8, a CLI flag).
 
-5. **The gate.** The existing camera MTF gate (or the wave gate for non-camera rows) runs on the chosen lens, with the same vignetting. The row is dropped if it fails.
+5. **The gate.** The existing camera MTF gate (or the wave gate for non-camera rows) runs on the chosen lens, with the same vignetting, and with no focus search in optimize mode (rule 10). The row is dropped if it fails.
 
 6. **What is stored.**
    - The row's surfaces hold the chosen radii, thicknesses and aspheric coefficients. `row_to_design(out).design` must reproduce the chosen design.
    - `out["as_printed"]` holds the input row's `surfaces` verbatim (every surface, strings and all), copied before the object row is marked, contact pairs are merged and the row is scaled to its headline EFL.
    - For an image-at-infinity design (a microscope objective whose last thickness is null) the last lens surface's thickness is never written: the row keeps its null, so it reloads with its tube lens.
    - A surface whose printed conic is not 0 always has its conic written, even if a round brought it to 0, and it keeps varying k in every round. The printed conic, not each round's current one, decides which surfaces vary k. On those surfaces every existing term below r^6 (A3, A4, A5) is held; A6 and up vary.
-   - The camera MTF gate's focus shift is written into the last gap (it is what the gate verified). `wfe_chosen` is the selected candidate's WFE; `wfe_after` is the WFE of the lens actually written, re-traced from the reloaded row (it differs from `wfe_chosen` when a focus shift was written); `max_rel_*` and `max_thickness_change` describe the written lens.
+   - No MTF focus shift is written (rule 10). `wfe_chosen` is the selected candidate's WFE; `wfe_after` is the WFE of the lens actually written, re-traced from the reloaded row (it equals `wfe_chosen` up to the 6-decimal rounding of the written thicknesses); `max_rel_*` and `max_thickness_change` describe the written lens.
    - `out["stabilised"]["optimize"]` holds `rounds`, `chosen_round`, `vignetting`, `varied` (the variable kinds actually installed in the polish problem: `radius`, `thickness`, `asphere`, `conic`; empty when no round ran), `wfe_before`, `wfe_chosen`, `wfe_after`, `efl_before`, `efl_after`, `edges_before`, `edges_after`, `wfe_by_round`, `max_rel_radius_change`, `max_thickness_change` (mm), `max_rel_asph_change` when asphere variables were installed and `max_rel_conic_change` when the conic was varied.
    - An edge that is NaN or infinite counts as unknown: the candidate is not buildable.
 
 7. **Output goes to a new dataset.** The CLI is `python -m optivibe_gym.stabilise IN OUT --optimize [--vignetting 0.7] [--max-rounds 8] [--jobs N]`. Output goes to a new directory only. The default mode, without `--optimize`, is unchanged and keeps its old rule (the stop scan, and never re-optimizing the patent lens), so the run 4 and run 5 datasets stay reproducible. The new `ScoreConfig` field `vary_asphere` (default `False`) must not change `measure_key` for any config that leaves it at the default.
 
 8. **Rim thickness with each face at its own rim.** In optimize mode the polish, the buildable check and `edges_before` / `edges_after` use `ScoreConfig.edge_own_rim`: the edge of a gap is `t - sag_k(h_k) + sag_k+1(h_k+1)`, each face at its own clear rim, because a real lens has a flat land outside each face's clear aperture. optiland's `edge_thickness` evaluates both faces at the larger rim, and a smaller face that cannot reach it (a sphere with |R| below that height) gives a NaN sag, so the lens was dropped as not buildable. Probe: US10126534-ex2 surface 1 (R = 3.435, rim 3.237) was evaluated at r = 4.983 > R. A face with no sag at its own rim still gives NaN. The default mode is unchanged.
+
+9. **Edge and centre minimums (optimize mode only).** Owner, 2026-12-14: "2: yes we can do that this is a good choice". At the clear rim, a glass edge must be >= 0.5 mm, an internal air edge >= 0.1 mm, and an internal air gap centre >= 0.1 mm (constants `EDGE_MIN_GLASS_MM`, `EDGE_MIN_AIR_MM`, `CENTER_MIN_AIR_MM` in `stabilise.py`; lens units). New `ScoreConfig` fields `edge_min_glass`, `edge_min_air`, `center_min_air` (default 0.0, appended last, left out of `measure_key` at 0.0) carry them. The polish uses them as the `min_val` of the edge operands and as the floor `min(center_min_air, start)` of each internal air thickness variable (a gap that starts below the minimum may stay but not shrink). The buildable check applies the same limits, each with the 1e-3 mm tolerance; the drop reason stays `not buildable after stabilise` and `closest` lists `failed_limits` and the `limits`. Centre glass keeps its `glass_t_min` rule. The last thickness (the image distance) is not an internal gap and is not limited. The default mode and the default `ScoreConfig` are unchanged.
+
+10. **No MTF refocus (optimize mode only).** Owner, 2026-12-14: "yeah MTF refocusing is not really need." The written lens is the chosen candidate at its own focus (its last gap from the WFE refocus). The camera MTF gate measures that lens at shift 0 (`camera_mtf(..., refocus=False)`); the report's `focus_shift` is 0.0 and no shift is added to the last thickness. Evidence for the change: the old shift made the written lens worse than the chosen one (retrofocus US8000035-ex3 6.54 -> 13.05 waves; double-Gauss US5139342-ex1 2.854 -> 3.131; telephoto US20020048092-ex1 1.381 -> 1.547). The default mode still searches and writes the shift.
 
 ## Worked example: US11500175-ex1
 

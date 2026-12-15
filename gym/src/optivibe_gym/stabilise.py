@@ -215,7 +215,10 @@ def _apertures(design: Design, vignetting: float | None) -> list[float | None] |
 
 
 def camera_mtf(
-    design: Design, lens_class: str | None = None, vignetting: float | None = None
+    design: Design,
+    lens_class: str | None = None,
+    vignetting: float | None = None,
+    refocus: bool = True,
 ) -> dict[str, Any]:
     """Sensor-aware MTF check of a camera lens.
 
@@ -230,10 +233,13 @@ def camera_mtf(
         vignetting: Pupil fraction of the full-field rim rays that set the
             clear apertures the trace is clipped to (``clear_apertures``);
             None traces the lens with nothing clipped.
+        refocus: Search a focus shift for the best MTF merit (the default).
+            False measures the lens as given, at shift 0 only.
 
     Returns:
         ``scale``, ``sensor_half_diagonal_mm``, ``freqs_lpmm``, ``efl_mm`` (at
-        sensor scale), ``focus_shift`` (at the patent's scale), the MTF values,
+        sensor scale), ``focus_shift`` (at the patent's scale; 0.0 without
+        ``refocus``), the MTF values,
         and ``ok`` when both thresholds are met; ``error`` if the MTF could not
         be traced. With ``vignetting``, also ``vignetting`` and
         ``clear_apertures`` (at the patent's scale, None where untraceable).
@@ -266,12 +272,14 @@ def camera_mtf(
             return -1.0
         return m[0][0][0] + 0.5 * (m[1][0][0] + m[1][0][1])
 
-    reach = max(0.5 / k, 0.01 * abs(efl) * factor)
-    coarse = np.linspace(-reach, reach, 41)
-    best = float(coarse[int(np.argmax([merit(z) for z in coarse]))])
-    step = coarse[1] - coarse[0]
-    fine = np.linspace(best - step, best + step, 11)
-    best = float(fine[int(np.argmax([merit(z) for z in fine]))])
+    best = 0.0
+    if refocus:
+        reach = max(0.5 / k, 0.01 * abs(efl) * factor)
+        coarse = np.linspace(-reach, reach, 41)
+        best = float(coarse[int(np.argmax([merit(z) for z in coarse]))])
+        step = coarse[1] - coarse[0]
+        fine = np.linspace(best - step, best + step, 11)
+        best = float(fine[int(np.argmax([merit(z) for z in fine]))])
 
     report: dict[str, Any] = {
         "scale": round(factor, 6),
@@ -585,10 +593,29 @@ OPT_MAX_ROUNDS = 8
 OPT_MIN_IMPROVEMENT = 0.01
 EFL_TOLERANCE = 1e-3
 EDGE_TOLERANCE_MM = 1e-3
+# Optimize-mode minimums (mm, lens units) at the clear rim; owner 2026-12-14:
+# "2: yes we can do that this is a good choice".
+EDGE_MIN_GLASS_MM = 0.5
+EDGE_MIN_AIR_MM = 0.1
+CENTER_MIN_AIR_MM = 0.1
 
 
-def _violation(cand: dict[str, Any], t_min: float) -> float:
-    """How far a candidate is from buildable (0 = buildable, inf = unknown)."""
+def _violation(
+    cand: dict[str, Any],
+    t_min: float,
+    edge_min_glass: float = 0.0,
+    edge_min_air: float = 0.0,
+    center_min_air: float = 0.0,
+) -> float:
+    """How far a candidate is from buildable (0 = buildable, inf = unknown).
+
+    Args:
+        cand: The candidate (``wfe``, ``efl_rel``, ``edges``).
+        t_min: Thinnest glass centre.
+        edge_min_glass: Least glass rim thickness.
+        edge_min_air: Least internal air rim thickness.
+        center_min_air: Least internal air centre thickness.
+    """
     if not math.isfinite(cand["wfe"]) or not math.isfinite(cand["efl_rel"]):
         return math.inf
     total = max(0.0, abs(cand["efl_rel"]) - EFL_TOLERANCE)
@@ -599,11 +626,60 @@ def _violation(cand: dict[str, Any], t_min: float) -> float:
         edge = edges[f"min_edge_{kind}"]
         if not math.isfinite(edge):  # nan or +-inf: the rim is unknown
             return math.inf
-        total += max(0.0, -EDGE_TOLERANCE_MM - edge)
+        floor = edge_min_glass if kind == "glass" else edge_min_air
+        total += max(0.0, floor - EDGE_TOLERANCE_MM - edge)
     centre = edges["min_center_glass"]
     if not math.isnan(centre):
         total += max(0.0, t_min - centre)
+    air = edges["min_center_air"]
+    if not math.isnan(air):
+        total += max(0.0, center_min_air - EDGE_TOLERANCE_MM - air)
     return total
+
+
+def failed_limits(
+    cand: dict[str, Any],
+    t_min: float,
+    edge_min_glass: float = 0.0,
+    edge_min_air: float = 0.0,
+    center_min_air: float = 0.0,
+) -> list[str]:
+    """Names of the buildable limits a candidate misses.
+
+    Args:
+        cand: The candidate (``wfe``, ``efl_rel``, ``edges``).
+        t_min: Thinnest glass centre.
+        edge_min_glass: Least glass rim thickness.
+        edge_min_air: Least internal air rim thickness.
+        center_min_air: Least internal air centre thickness.
+
+    Returns:
+        A subset of ``efl``, ``edge_glass``, ``edge_air``, ``center_glass``,
+        ``center_air``, plus ``unknown`` when the WFE, the EFL or an edge of a
+        kind the lens has is not finite (as ``_violation`` treats it).
+    """
+    e = cand["edges"]
+    out = []
+    if not math.isfinite(cand["wfe"]) or not math.isfinite(cand["efl_rel"]):
+        out.append("unknown")
+    elif abs(cand["efl_rel"]) > EFL_TOLERANCE:
+        out.append("efl")
+    if "unknown" not in out and any(
+        not math.isnan(e[f"min_center_{kind}"])
+        and not math.isfinite(e[f"min_edge_{kind}"])
+        for kind in ("glass", "air")
+    ):
+        out.append("unknown")
+    for name, value, floor in (
+        ("edge_glass", e["min_edge_glass"], edge_min_glass),
+        ("edge_air", e["min_edge_air"], edge_min_air),
+        ("center_glass", e["min_center_glass"], t_min),
+        ("center_air", e["min_center_air"], center_min_air),
+    ):
+        tol = 0.0 if name == "center_glass" else EDGE_TOLERANCE_MM
+        if math.isfinite(value) and value < floor - tol:
+            out.append(name)
+    return out
 
 
 def _candidate(
@@ -628,7 +704,13 @@ def _candidate(
         "efl_rel": efl / abs(target) - 1.0 if math.isfinite(efl) else math.nan,
         "edges": edge_thicknesses(design, cfg),
     }
-    cand["violation"] = _violation(cand, t_min)
+    mins = (
+        getattr(cfg, "edge_min_glass", 0.0),
+        getattr(cfg, "edge_min_air", 0.0),
+        getattr(cfg, "center_min_air", 0.0),
+    )
+    cand["violation"] = _violation(cand, t_min, *mins)
+    cand["failed"] = failed_limits(cand, t_min, *mins)
     cand["buildable"] = cand["violation"] == 0.0
     return cand
 
@@ -658,6 +740,9 @@ def _optimize_to_buildable(
         vary_glass_thickness=True,
         vary_asphere=has_asph,
         edge_own_rim=True,
+        edge_min_glass=EDGE_MIN_GLASS_MM,
+        edge_min_air=EDGE_MIN_AIR_MM,
+        center_min_air=CENTER_MIN_AIR_MM,
         opt_rings=rings,
         conic_surfaces=tuple(
             k
@@ -953,6 +1038,12 @@ def stabilise_row(
                     else close_c["efl_rel"],
                     "edges": _jsonable(close_c["edges"]),
                     "glass_t_min": limits.glass_t_min,
+                    "failed_limits": close_c.get("failed", []),
+                    "limits": {
+                        "edge_min_glass": EDGE_MIN_GLASS_MM,
+                        "edge_min_air": EDGE_MIN_AIR_MM,
+                        "center_min_air": CENTER_MIN_AIR_MM,
+                    },
                 },
                 "flags": flags,
             }
@@ -1000,7 +1091,10 @@ def stabilise_row(
     # Eyepieces are traced from the eye like a camera lens but keep the wave gate
     # (owner, 2026-12-10): the full-frame scaling means nothing for them.
     if is_camera(base) and loaded.lens_class != "eyepiece":
-        mtf = camera_mtf(final, loaded.lens_class, vignetting)
+        # Optimize mode keeps the chosen lens at its own focus: the MTF gate
+        # judges it as is, with no focus search (owner 2026-12-14: "yeah MTF
+        # refocusing is not really need.").
+        mtf = camera_mtf(final, loaded.lens_class, vignetting, refocus=not optimize)
         report["mtf"] = mtf
         if not mtf["ok"]:
             why = mtf.get("error") or (
@@ -1008,8 +1102,9 @@ def stabilise_row(
             )
             report.update(kept=False, reason=f"camera MTF gate: {why}")
             return report
-        last_after += mtf["focus_shift"]
-        report["last_thickness_after"] = round(last_after, 6)
+        if not optimize:
+            last_after += mtf["focus_shift"]
+            report["last_thickness_after"] = round(last_after, 6)
     elif not math.isfinite(wfe) or wfe > gate:
         report.update(kept=False, reason=f"gate: {wfe:.2f} waves > {gate}")
         return report
@@ -1022,9 +1117,9 @@ def stabilise_row(
         _write_back(out, lens_rows, final, base)
         if not base.spec.image_at_infinity:
             out["surfaces"][lens_rows[-1]]["thickness"] = round(last_after, 6)
-        # Report the lens actually written (it carries the gate's focus shift,
-        # and an image-at-infinity row its own last thickness), not the
-        # candidate that was chosen.
+        # Report the lens actually written (rounded thicknesses, and an
+        # image-at-infinity row its own last thickness); it should equal the
+        # chosen candidate, and this re-trace is the check.
         written = row_to_design(out).design
         wfe_written = _wfe_total(written, rings, vignetting)
         opt_info["wfe_after"] = wfe_written if math.isfinite(wfe_written) else None

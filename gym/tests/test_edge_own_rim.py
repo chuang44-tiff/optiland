@@ -114,9 +114,15 @@ def test_measure_key_is_unchanged_at_default():
 
 
 def test_edge_own_rim_is_the_last_field_and_defaults_off():
-    """edge_own_rim is the last ScoreConfig field and is off by default."""
+    """edge_own_rim precedes the three edge-minimum fields and is off by default."""
     names = [f.name for f in dc.fields(ScoreConfig)]
-    assert names[-2:] == ["vary_asphere", "edge_own_rim"]
+    assert names[-5:] == [
+        "vary_asphere",
+        "edge_own_rim",
+        "edge_min_glass",
+        "edge_min_air",
+        "center_min_air",
+    ]
     assert ScoreConfig().edge_own_rim is False
 
 

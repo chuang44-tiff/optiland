@@ -155,12 +155,15 @@ def test_full_field_trace_that_fails_today_passes_with_and_without_apertures():
 def test_new_score_fields_default_off_and_come_last():
     """The new fields default off and sit after every old one."""
     names = [f.name for f in dc.fields(ScoreConfig)]
-    assert names[-5:] == [
+    assert names[-8:] == [
         "clear_apertures",
         "vignetting",
         "w_transmit",
         "vary_asphere",
         "edge_own_rim",
+        "edge_min_glass",
+        "edge_min_air",
+        "center_min_air",
     ]
     cfg = ScoreConfig()
     assert cfg.clear_apertures is False

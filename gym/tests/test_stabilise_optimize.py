@@ -220,7 +220,8 @@ def test_printed_conic_is_varied_with_a4_held_and_no_new_order(spy_variables):
 
 def test_zero_printed_conic_is_never_varied(spy_variables):
     """k == 0: the conic stays 0 and A4 is free."""
-    rep = run(singlet(aspheric=True, k="0"))
+    # 5 rounds: with the 0.5 mm glass-edge minimum the EFL needs more than 3.
+    rep = run(singlet(aspheric=True, k="0"), max_rounds=5)
     assert rep["kept"], rep
     opt = rep["optimize"]
     assert "asphere" in opt["varied"] and "conic" not in opt["varied"]
