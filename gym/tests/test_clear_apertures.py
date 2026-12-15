@@ -78,15 +78,18 @@ def test_vignetting_outside_zero_one_is_refused(triplet, bad):
 
 
 def test_untraceable_surface_gets_no_aperture():
-    """Where a rule ray misses the surface, the aperture is None, not a number."""
+    """A rule ray that cannot be aimed is vignetted: at 30 deg the full-field lower
+    rim ray does not exist, and the last two surfaces take their aperture from the
+    rays that trace (before real aiming they got None). None remains only for a
+    surface no rule ray reaches."""
     row = copy.deepcopy(TRIPLET)
-    row["spec"]["field"]["max"] = 30.0  # the full-field rim rays miss the last two
+    row["spec"]["field"]["max"] = 30.0
     design = row_to_design(row).design
     out = clear_apertures(design, 0.5)
     assert len(out) == 6
-    assert out[4] is None
-    assert out[5] is None
-    assert all(a is not None and math.isfinite(a) and a > 0 for a in out[:4])
+    assert all(a is not None and math.isfinite(a) and a > 0 for a in out)
+    assert out[4] == 17.375152581247548
+    assert out[5] == 14.595474047116312
 
 
 # ----- the clipped trace -----
@@ -180,13 +183,16 @@ def test_new_fields_are_part_of_the_measurement_key():
     assert measure_key(base) == measure_key(dc.replace(base, w_transmit=3.0))
 
 
-# HEAD values (before this change), taken with the old optiland and gym trees.
+# Pinned values with real (robust) ray aiming (owner, 2026-12-14); the values
+# before it were wfe_total 241.78518165763538, min_edge_glass
+# 0.7497931861546396, min_edge_air 3.52388430768693, doublet total
+# 0.9940283070696181 (paraxial aiming missed the real stop).
 HEAD_TRIPLET = {
-    "wfe_total": 241.78518165763538,
-    "min_edge_glass": 0.7497931861546396,
-    "min_edge_air": 3.52388430768693,
+    "wfe_total": 227.080228551661,
+    "min_edge_glass": 1.0009018447358926,
+    "min_edge_air": 3.5964282722062575,
 }
-HEAD_DOUBLET_TOTAL = 0.9940283070696181
+HEAD_DOUBLET_TOTAL = 0.9926910786476418
 
 
 def test_flag_off_reproduces_the_old_numbers_exactly(doublet, triplet):
@@ -326,7 +332,7 @@ def test_stabilise_records_the_apertures_it_used():
     rep = stabilise_row(copy.deepcopy(TRIPLET), rings=4, vignetting=0.5)
     assert rep["kept"], rep["reason"]
     assert rep["vignetting"] == 0.5
-    assert len(rep["clear_apertures"]) == 6
+    assert len(rep["clear_apertures"]) == 7  # six lens surfaces + the stop plane
     assert rep["row"]["stabilised"]["vignetting"] == 0.5
     assert rep["row"]["stabilised"]["clear_apertures"] == rep["clear_apertures"]
     plain = stabilise_row(copy.deepcopy(TRIPLET), rings=4)

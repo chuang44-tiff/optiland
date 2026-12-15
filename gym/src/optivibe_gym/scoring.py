@@ -24,6 +24,7 @@ from optivibe_gym.to_optiland import (
     scalar,
     set_clear_apertures,
     to_optic,
+    unaimable_chief_field,
 )
 
 if TYPE_CHECKING:
@@ -910,6 +911,10 @@ def _measure_body(
         try:
             opt = optimize(design, target_efl, cfg, limits, edge_ops)
             optic = to_optic(opt)
+            bad_hy = unaimable_chief_field(optic)
+            if bad_hy is not None:
+                # No real beam at this field: the lens is not traceable.
+                raise ValueError(f"chief ray cannot be aimed at field {bad_hy:g}")
             if cfg.clear_apertures:
                 # Apertures of the polished lens itself: the polish changed it.
                 set_clear_apertures(

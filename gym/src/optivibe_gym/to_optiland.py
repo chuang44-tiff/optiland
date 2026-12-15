@@ -189,34 +189,59 @@ def to_optic(
         lens.fields.add(y=frac * spec.field_max)
     for w in spec.wavelengths_um:
         lens.wavelengths.add(w, is_primary=math.isclose(w, spec.primary_um))
-    if not _chief_rays_trace(lens, field_points, spec.primary_um):
-        # Paraxial ray aiming misses the stop at wide field (a large pupil
-        # aberration); aim by solving for the real stop point instead.
-        lens.ray_tracer.set_aiming("robust")
+    # Real (robust) ray aiming on every lens (owner, 2026-12-14: "no use ray
+    # aiming for all this is the only proper way"). Paraxial aiming misses the
+    # real stop on a wide-field lens even when the chief ray traces.
+    lens.ray_tracer.set_aiming("robust")
     if apertures is not None:
         # After the aiming choice: aiming must see the unclipped lens.
         set_clear_apertures(lens, design, apertures)
     return lens
 
 
-def _chief_rays_trace(
-    lens: Optic, field_points: tuple[float, ...], wavelength: float
-) -> bool:
-    """Whether the chief ray reaches the image at every field point."""
+def unaimable_chief_field(
+    optic: Optic,
+    field_points: tuple[float, ...] = FIELD_POINTS,
+    wavelength: float | None = None,
+) -> float | None:
+    """The first field point whose chief ray cannot be aimed, or None.
+
+    A chief ray (centre of the pupil) that cannot be aimed through the stop, or
+    that does not reach the image with finite coordinates, means the lens has
+    no real beam at that field; the design is then not traceable.
+
+    Args:
+        optic: An optic built by ``to_optic``.
+        field_points: Field positions as fractions of the maximum field.
+        wavelength: Wavelength in micrometres; the primary one when None.
+
+    Returns:
+        The failing field fraction, or None when every chief ray aims.
+    """
     import warnings
 
     import numpy as np
 
+    wl = optic.primary_wavelength if wavelength is None else wavelength
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         for hy in field_points:
             try:
-                lens.trace_generic(0.0, hy, 0.0, 0.0, wavelength)
-                if not np.all(np.isfinite(np.asarray(lens.surfaces.y[-1]))):
-                    return False
+                optic.trace_generic(0.0, hy, 0.0, 0.0, wl)
+                if not np.all(np.isfinite(np.asarray(optic.surfaces.y[-1]))):
+                    return hy
             except Exception:  # noqa: BLE001 - any aiming failure means "no"
-                return False
-    return True
+                return hy
+    return None
+
+
+def chief_rays_aim(
+    optic: Optic,
+    field_points: tuple[float, ...] = FIELD_POINTS,
+    wavelength: float | None = None,
+) -> bool:
+    """Whether the chief ray can be aimed at every field point."""
+    return unaimable_chief_field(optic, field_points, wavelength) is None
 
 
 def objective_efl(design: Design) -> float:

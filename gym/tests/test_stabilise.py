@@ -78,21 +78,21 @@ def test_triplet_is_stabilised_and_reloads(tmp_path):
     assert 30.0 < rep["last_thickness_after"] < 60.0
     out = row_to_design(rep["row"]).design
     assert out.stop_index is not None
-    assert [s.radius for s in out.surfaces] == [
+    # The stop is a plane of its own now; every printed lens surface is unchanged.
+    lens = [s for i, s in enumerate(out.surfaces) if i != out.stop_index]
+    assert [s.radius for s in lens] == [
         s.radius for s in row_to_design(TRIPLET).design.surfaces
     ]
 
 
 def test_patent_text_stop_is_used_when_close():
-    """A printed stop near the scan's best is taken from the patent."""
+    """A printed stop is stated: it is used, as a plane next to that surface."""
     row = copy.deepcopy(TRIPLET)
     row["stop_as_printed"] = "4"
     rep = stabilise_row(row, rings=4)
     assert rep["kept"], rep
-    if rep["stop_source"].startswith("patent text"):
-        assert rep["stop_label"] in ("4", "5")
-    else:
-        assert any("not used" in f for f in rep["flags"])
+    assert rep["stop_source"] == "patent text"
+    assert rep["stop_gap"] == ["4", "5"]
 
 
 def test_stabilise_dir_writes_rows_and_report(tmp_path):
@@ -117,12 +117,21 @@ def test_unstructured_asphere_row_is_dropped():
 
 
 def test_diaphragm_row_is_the_stop():
-    """A table row labelled as the diaphragm is taken as the patent's stop."""
+    """A flat air row labelled as the diaphragm is taken as the patent's stop."""
     row = copy.deepcopy(TRIPLET)
-    row["surfaces"][4]["label_in_patent"] = "4(Diaphragm)"
+    row["surfaces"][2]["thickness"] = "3.0"  # split the 6.00755 mm air gap
+    row["surfaces"].insert(
+        3,
+        {
+            "label_in_patent": "3(Diaphragm)",
+            "radius": "inf",
+            "thickness": "3.00755",
+            "material": AIR,
+        },
+    )
     rep = stabilise_row(row, rings=4)
-    assert rep["stop_label"] == "4(Diaphragm)"
-    assert rep["stop_source"] == "patent table"
+    assert rep["stop_label"] == "3(Diaphragm)"
+    assert rep["stop_source"] == "table plane"
 
 
 def test_scaling_keeps_shape_and_scales_efl():
@@ -229,13 +238,14 @@ def test_sensor_size_by_class():
 
 def test_small_sensor_is_read_at_picture_height_frequencies():
     """A phone-class lens is tested at its sensor size, at full-frame-equivalent lp/mm."""
-    from optivibe_gym.stabilise import camera_mtf
+    from optivibe_gym.stabilise import camera_mtf, image_height
 
     d = with_stop(row_to_design(TRIPLET).design, 3)
     full = camera_mtf(d)
     small = camera_mtf(d, "phone")
     assert full["freqs_lpmm"] == [10.0, 30.0]
-    k = 21.63 / small["sensor_half_diagonal_mm"]
+    # The report rounds the sensor to 3 decimals; the frequencies use it unrounded.
+    k = 21.63 / image_height(d)
     assert small["freqs_lpmm"] == pytest.approx([10 * k, 30 * k], abs=0.01)
     # Same geometric blur per picture height; the small sensor adds diffraction.
     assert small["axis_mtf30"] <= full["axis_mtf30"] + 0.02
@@ -263,8 +273,8 @@ WIDE = {
 }
 
 
-def test_wide_field_chief_ray_falls_back_to_robust_aiming():
-    """Paraxial aiming misses at wide field; the chief ray is then aimed by solve."""
+def test_robust_aiming_is_always_on():
+    """Every lens is aimed by solving for the real stop, wide field or not."""
     import numpy as np
 
     from optivibe_gym.to_optiland import to_optic
@@ -273,9 +283,10 @@ def test_wide_field_chief_ray_falls_back_to_robust_aiming():
     assert wide.ray_tracer.ray_aiming_config["mode"] == "robust"
     wide.trace_generic(0.0, 1.0, 0.0, 0.0, 0.5876)
     assert np.all(np.isfinite(np.asarray(wide.surfaces.y[-1])))
-    # A design that traces keeps the default aiming, so its scores do not move.
+    # A design whose paraxial chief ray traces is aimed the same way (owner,
+    # 2026-12-14): its scores move to the real beam.
     triplet = to_optic(row_to_design(TRIPLET).design)
-    assert triplet.ray_tracer.ray_aiming_config.get("mode", "paraxial") == "paraxial"
+    assert triplet.ray_tracer.ray_aiming_config["mode"] == "robust"
 
 
 def _odd_row():
@@ -347,7 +358,7 @@ def test_stabilise_labels_stay_aligned_with_an_unmarked_object_row():
     row["surfaces"][0] = {"label_in_patent": "0", "radius": "inf", "thickness": None, "material": AIR}
     rep = stabilise_row(row, rings=4)
     assert rep["kept"], rep
-    assert rep["stop_label"] in {"1", "2", "3", "4", "5", "6"}
+    assert rep["stop_label"] == "stop"  # no stated stop: the plane scan's plane
     assert rep["row"]["surfaces"][0]["role"] == "object"
     assert sum(bool(s.get("is_stop")) for s in rep["row"]["surfaces"]) == 1
     assert rep["row"]["surfaces"][-1]["thickness"] > 30.0

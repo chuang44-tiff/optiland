@@ -18,7 +18,7 @@ import math
 import warnings
 from typing import TYPE_CHECKING, Any
 
-from optivibe_gym.to_optiland import scalar, to_optic
+from optivibe_gym.to_optiland import FIELD_POINTS, scalar, to_optic
 
 if TYPE_CHECKING:
     from optivibe_gym.design import Design
@@ -57,10 +57,32 @@ def _aoi_deg(optic: Any, k: int, y: float, m_in: float, n_in: float) -> float:
 def _ray(
     optic: Any, hy: float, py: float
 ) -> tuple[list[float], list[float], list[float]]:
-    """Trace one meridional ray; heights and directions after each surface."""
-    optic.trace_generic(0.0, hy, 0.0, py, optic.primary_wavelength)
+    """Trace one meridional ray; heights and directions after each surface.
+
+    A ray the robust aimer cannot place (it raises ``ValueError``) does not
+    exist in the real lens: it is vignetted, and every value is NaN.
+    """
+    try:
+        optic.trace_generic(0.0, hy, 0.0, py, optic.primary_wavelength)
+    except ValueError:
+        log.debug("ray (hy=%s, py=%s) cannot be aimed: vignetted", hy, py)
+        nan = [math.nan] * len(optic.surfaces.surfaces)
+        return list(nan), list(nan), list(nan)
     s = optic.surfaces
     return _flat(s.y), _flat(s.M), _flat(s.N)
+
+
+def _max_heights(rays: list[list[float]], missing: float) -> list[float]:
+    """Per-surface largest |y| over the rays that traced to it.
+
+    A NaN or infinite height (a vignetted ray, or one that missed the surface)
+    is skipped; ``missing`` stands for a surface no ray traced to.
+    """
+    out = []
+    for column in zip(*rays, strict=True):
+        vals = [abs(v) for v in column if math.isfinite(v)]
+        out.append(max(vals) if vals else missing)
+    return out
 
 
 def rim_heights(optic: Any) -> list[float]:
@@ -68,7 +90,9 @@ def rim_heights(optic: Any) -> list[float]:
 
     Three meridional rays are traced: the on-axis marginal ray and the upper
     and lower rim rays at full field. The heights are the clear semi-apertures
-    of the beam (no vignetting is applied).
+    of the beam (no vignetting is applied). A rim ray the robust aimer cannot
+    place does not exist in the lens: it is vignetted, and the heights come
+    from the rays that trace.
 
     Args:
         optic: An optiland optic built by ``to_optic``.
@@ -76,18 +100,12 @@ def rim_heights(optic: Any) -> list[float]:
     Returns:
         One height per optic surface, object surface first.
     """
-    heights: list[float] | None = None
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        for hy, py in ((0.0, 1.0), (1.0, 1.0), (1.0, -1.0)):
-            y, _, _ = _ray(optic, hy, py)
-            mags = [abs(v) if math.isfinite(v) else math.inf for v in y]
-            heights = (
-                mags
-                if heights is None
-                else [max(a, b) for a, b in zip(heights, mags, strict=True)]
-            )
-    return heights or []
+        rays = [
+            _ray(optic, hy, py)[0] for hy, py in ((0.0, 1.0), (1.0, 1.0), (1.0, -1.0))
+        ]
+    return _max_heights(rays, math.inf)
 
 
 def clear_apertures(
@@ -95,17 +113,20 @@ def clear_apertures(
 ) -> list[float | None]:
     """The clear semi-aperture of every lens surface, from real rays.
 
-    Per surface, the larger of the on-axis marginal ray height at the full
-    pupil and the heights of the full-field rays at pupil coordinates
-    ``+vignetting`` and ``-vignetting`` (upper and lower rim, meridional) and
-    of the full-field chief ray. ``vignetting = 1.0`` gives the unvignetted
-    rim of ``rim_heights``; a smaller value lets the full-field beam be
-    clipped, as on a real lens. A printed ``semi_diameter`` replaces the
+    Per surface, the largest height of the on-axis marginal rays (pupil +1 and
+    -1) and, at every scored field point (``FIELD_POINTS``, the axis aside),
+    of the rim rays at pupil ``+vignetting`` and ``-vignetting`` (upper and
+    lower, meridional) and of the chief ray. ``vignetting = 1.0`` gives the
+    unvignetted rim of every field; a ray the aimer cannot place is vignetted
+    (the heights come from the rays that trace); a smaller value lets each
+    field's beam be clipped, as on a real lens. Under real aiming the lower rim
+    ray of the full field often cannot be aimed, so the smaller fields set the
+    rim the beam they carry needs. A printed ``semi_diameter`` replaces the
     derived value for its surface.
 
     Args:
         design: The design (normally with the stop placed).
-        vignetting: Pupil fraction of the full-field rim rays, in (0, 1].
+        vignetting: Pupil fraction of the rim rays of each field, in (0, 1].
         optic: The optic of ``design`` without apertures; built when None.
 
     Returns:
@@ -122,21 +143,15 @@ def clear_apertures(
     derived: list[float | None] = [None] * n
     try:
         optic = optic if optic is not None else to_optic(design)
-        heights: list[float] | None = None
-        rays = ((0.0, 1.0), (1.0, vignetting), (1.0, -vignetting), (1.0, 0.0))
+        rays = [(0.0, 1.0), (0.0, -1.0)]
+        for hy in FIELD_POINTS:
+            if hy > 0.0:
+                rays += [(hy, vignetting), (hy, -vignetting), (hy, 0.0)]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            for hy, py in rays:
-                y, _, _ = _ray(optic, hy, py)
-                mags = [abs(v) if math.isfinite(v) else math.nan for v in y]
-                if heights is None:
-                    heights = mags
-                else:
-                    heights = [
-                        math.nan if math.isnan(a) or math.isnan(b) else max(a, b)
-                        for a, b in zip(heights, mags, strict=True)
-                    ]
-        span = (heights or [])[first : first + n]
+            traced = [_ray(optic, hy, py)[0] for hy, py in rays]
+        heights = _max_heights(traced, math.nan)
+        span = heights[first : first + n]
         if len(span) == n:
             derived = [h if math.isfinite(h) and h > 0 else None for h in span]
     except Exception:  # noqa: BLE001 - no derivable apertures; printed ones remain

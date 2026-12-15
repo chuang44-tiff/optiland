@@ -167,15 +167,15 @@ def floating_stop_row() -> dict:
 
 
 def test_stated_floating_stop_stays_on_the_plane_surface():
-    """Optimize mode keeps the stated plane stop; default mode scans onto a lens."""
+    """Both modes keep the stated plane stop (the old default scan moved it)."""
     row = floating_stop_row()
     default = stabilise_row(row, rings=4)
-    # The scan prefers the lens surface that closes the gap, so the old rule moves it.
-    assert default["stop_label"] == "4"
+    assert default["stop_label"] == "3"  # was "4": the default scan is retired
     assert "optimize" not in default and "as_printed" not in default["row"]
     rep = run(row, max_rounds=1)
     assert rep["stop_label"] == "3"
-    assert rep["stop_source"].startswith("patent text")
+    # A bare number on a flat air-air row is the table's own plane (floating stop).
+    assert rep["stop_source"] == "table plane"
     plane = row_to_design(rep["row"]).design.surfaces[2]
     assert math.isinf(plane.radius) and plane.is_stop
 
@@ -187,7 +187,9 @@ def test_stop_marked_by_an_earlier_stabilise_run_is_not_the_patents():
     row["stabilised"] = {"stop_label": "4", "stop_source": "scan"}
     assert run(row, max_rounds=1)["stop_label"] == "3"
     row["stabilised"]["stop_source"] = "patent table"
-    assert run(row, max_rounds=1)["stop_label"] == "4"
+    # A table stop on a lens surface is not a plane stop: the stop is never a lens
+    # surface in optimize mode, so the printed text (the flat row 3) still wins.
+    assert run(row, max_rounds=1)["stop_label"] == "3"
 
 
 # --- the variables -----------------------------------------------------------
