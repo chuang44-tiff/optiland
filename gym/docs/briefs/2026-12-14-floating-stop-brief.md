@@ -156,3 +156,36 @@ Changes:
    with real aiming). Re-pin any moved number (old/new/why), never a tolerance.
 3. The 23 singlet tests must pass through rule 1, not by editing their fixtures. The Nikon
    test at 0.5 must pass through rule 2; if it still fails, report why and do not re-pin.
+
+## Amendment 3 (owner, 2026-12-15, after the second build)
+
+Build result: 301 passed, 5 failed, 1 skipped. The 5 are optimize-mode singlet tests: with
+amendment 2's external front plane the polish freezes after round 1 (measured on the f/1.5
+test singlet, real aiming: 15 rounds x 100 iterations stay at WFE 31.8, EFL +0.165 %, glass
+edge 0.41 mm, not buildable; the plane's gap moves only 0.10 -> 0.12 mm; a 1.00x / 1.02x /
+1.10x track cap and gap starts of 0.5 / 2 / 5 mm all fail the same way; the same lens with
+the gap held at 0.1 mm is buildable in round 1, WFE 22.2 by round 3, R1 24.5 / R2 -105.2,
+centre 7.35 mm, edge 2.83 mm). Scripts and PNG:
+/tmp/claude-1000/s/431763371640/scratchpad/track/ (singlet-long.png).
+
+Owner ruling (verbatim), answering "singlets and cemented lenses with no air gap: stop on
+the first lens surface, not a separate floating plane?":
+- "yeah you are right ... For signle lens we dont need to do this."
+
+Changes (replace amendment 2 change 1; changes 2 and 3 otherwise stand):
+1. No stated stop and no internal air gap able to hold the plane, and not a microscope: the
+   stop is ON THE FIRST LENS SURFACE (the lens rim is the aperture). No stop plane is
+   inserted, no stop gap exists, nothing about the stop is varied.
+   `stop_source: "first lens surface (no gap)"`. `insert_external_front` and
+   `_row_with_front_plane` are removed if nothing else uses them (grep first; the objective
+   reversal brief will bring its own front-stop code).
+2. A stated stop still always wins (US4213674-ex1 keeps its plane behind the lens).
+3. The 5 failing singlet tests must pass through change 1, not by editing their fixtures or
+   loosening a number. Tests this cycle wrote for the external front plane (and any index
+   shift made for it) flip to change 1: list each as old/new/why.
+4. PNG gate: redraw the singlet (before / after, real aiming) with the stop on the first
+   surface; the orchestrator looks at it before the commit.
+
+Note for the objective reversal (brief 3f75adf0), not built here: a floating FRONT gap froze
+the solver on this singlet. When the reversal runs, measure every objective's polish with the
+front gap free AND held, and report both before anything is decided.
