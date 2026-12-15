@@ -187,7 +187,7 @@ def git_sha(path):
         return None
 
 
-def build_cache(data, out, steps, tasks, seed, edge_limits=False, converge_tol=1e-4, workers=4, builder_kw=None,
+def build_cache(data, out, steps, tasks, seed, edge_limits=False, converge_tol=1e-3, workers=4, builder_kw=None,
                 repo=None, log=print):
     """Build (or resume) the cache for steps x tasks plan items. Returns the summary dict."""
     from optivibe_gym.patent_loader import load_dataset

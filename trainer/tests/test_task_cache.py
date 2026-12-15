@@ -73,7 +73,7 @@ def test_outputs_sums_and_summary(world):
     p = plan_of(world)
     assert p["complete"] and len(p["plan"]) == 6
     assert p["plan"] == [dict(it, tries=1) for it in balanced_plan(ROWS, {}, 6, 5)]
-    assert p["args"]["seed"] == 5 and p["args"]["edge_limits"] is False and p["args"]["converge_tol"] == 1e-4
+    assert p["args"]["seed"] == 5 and p["args"]["edge_limits"] is False and p["args"]["converge_tol"] == 1e-3
     assert p["data_sha256sums_sha256"] == tc.data_hash(world.data)
     starts = json.load(open(os.path.join(world.out, "task_starts.json")))
     assert list(starts) == [f"{it['task_id']}:{it['seed']}" for it in p["plan"]]
