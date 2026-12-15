@@ -149,6 +149,23 @@ monotonic stabilise (never worse than printed; gym session plan, 12-12).
 - More lenses per step (agy research, `research/group-size-research-agy.md`: 16 x 6 suggested for the H200 run).
 - 2 rounds instead of 3, if run 5 keeps showing round 3 adding nothing (see the rounds decision below).
 
+### Run 6 data and schedule (owner 2026-12-15)
+
+- **Camera only** (owner): the rl45 set, 94 train + 18 held-out, same split by patent, every row re-stabilised on the
+  new gym code (floating stop, real ray aiming, stop source order). The 19 rows with no stated or drawn stop may be
+  dropped after the owner's PNG review. Purpose: confirm the reward works before adding classes.
+- **Balanced task schedule** (replaces pure random draws): shuffled rounds over the patents, every patent once per
+  round before any repeats; within a patent, cycle its lenses. The structural breakage kind rotates per patent across
+  rounds (only kinds that apply to that lens); the second change and the amounts stay random. Needs a forced-kind
+  option in the gym's perturb (gym session) and a new `task_keys` (trainer).
+- **Length: 13 steps** (8 tasks/step, about 2 patent rounds, ~1 day on one card). **If it runs well, 13 more**
+  (owner): the list is prefix-stable, so the extension continues into rounds 3-4 with the next breakage kinds.
+- **Are two breakages too hard? (owner question).** Run 5 (old scoring, 32 groups): 22 groups had at least one
+  try better than the no-edit baseline; only 3 had all 6 tries equal, and all 3 started from a broken lens that
+  rays could not trace (start_total -1.0), not from a hard repair. By first kind, positive tries: merge 14/36,
+  insert 14/36, move stop 12/42, remove 11/48, split 5/30 (split is the hardest). Keep two changes; log reward per
+  kind; decide on a redraw rule for untraceable broken lenses (owner).
+
 ### H200 run plan (owner 2026-12-15)
 
 Still behind the standing PNG gate, and the pod is created only on the owner's go with the live price shown
