@@ -81,3 +81,12 @@ Call stabilise helpers; do not change `stabilise.py`.
 ## Deliverable to llmtrainer
 
 The API (signatures above), the commit sha, and one example call. llmtrainer builds the frozen task cache. The owner's seed PNG sheets (GT | broken | polished broken) are drawn from that cache.
+
+## Amendment 1: llmtrainer's alignment review (2026-12-15; the owner asked for the review)
+
+llmtrainer agreed, with these changes. They override the sections above where the two differ.
+- **Kinds.** Forced kinds use the exact `perturb.STRUCTURAL` strings. Store `first_kind` in the entry, for the record. The env key stays `"task_id:seed"` (the trainer splits its own `"id|fix|seed"` key).
+- **`TaskStartFailed`** carries, for each attempt, the reason and the perturbation log.
+- **`TaskStart`** also returns the unpolished broken design and its score total. They are for the middle panel of the seed sheets.
+- **The env entry** has these fields: `schema_version`, `task_id`, `seed`, `first_kind`, `redraws`, `perturbation`, `reference_id`, `reference_sha256`, `gym_git_sha`, `broken_unpolished` + `broken_unpolished_total`, `design` + `design_sha256` + `start_total`, a measurement summary, `buildable` and `by_round`. `reset()` checks both `design_sha256` and `reference_sha256` against the env's own reference, and raises on a mismatch. A re-stabilised reference therefore invalidates old entries.
+- **Baseline floor (PENDING THE OWNER: a reward-rule change; do not build until the owner says yes).** For a precomputed start, the baseline becomes `max(start_total, _fix_baseline(ep))`, and both values are logged. This stops optimizer drift from paying a no-edit try. The report must state whether the polish is monotonic, meaning never worse than its input, in which case the floor never changes anything.
