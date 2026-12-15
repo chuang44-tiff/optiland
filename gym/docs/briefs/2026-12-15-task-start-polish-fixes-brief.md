@@ -99,3 +99,20 @@ warmed one. Test: after `warm_reference`, a second Env on the same `cache_dir` r
 
 Diff summary, test output (`-n 6`, nice 19, `CUDA_VISIBLE_DEVICES=`), the caller enumeration (F), the
 trainer callers (`max_rounds`/`polish_iters`/`measure`), anything in this brief that turned out wrong.
+
+## Amendment 1 (llmtrainer review, 12-15)
+
+- C: the relative change uses a floored denominator: `abs(t_k - t_{k-1}) / max(abs(t_{k-1}), REL_FLOOR)`,
+  `REL_FLOOR = 0.05` (replaces `_rel_change`'s 1e-6 floor for the convergence test). Test matrix: a total
+  sitting near 0 (e.g. 0.001 -> 0.002) is converged under the floor and would not be without it; mutate the
+  floor back to 1e-6 and watch that test go red.
+- Exact import paths (the trainer catches these): `optivibe_gym.scoring.MeasureHang` and
+  `optivibe_gym.task_start.ReferenceMeasureFailed`; both also re-exported from `optivibe_gym.env`.
+  `ReferenceMeasureFailed` carries `.task_id` and `.issue`.
+- G: `Env._measure`'s disk key already includes `scoring.measure_key(cfg)` (every non-score `ScoreConfig`
+  field), the EFL and the limits. It does not include the gym code version; the trainer ties the warmed cache
+  to the gym git sha (cache builder side). The cycle constants are task-start polish settings, not `measure`
+  settings, so they are rightly outside the key. Add a test: a warmed measurement is not reused under a
+  `ScoreConfig` with a different `opt_iters`.
+- Trainer callers (llmtrainer): `task_cache._build_one` passes `converge_tol`, `score_config`,
+  `reference_id`, `n_changes=1`; no `max_rounds`/`polish_iters`, so no deprecated aliases are needed.
