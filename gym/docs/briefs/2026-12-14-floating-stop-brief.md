@@ -91,3 +91,39 @@ numbers are patent labels (`label_in_patent`). Read it as JSON only; never open 
   workers; it takes about 7-10 minutes with real aiming). List any pinned number that moves
   (old/new/why); never change a tolerance. Update `gym/docs/stabilise.md` with the owner
   quotes.
+
+## Amendment (owner, 2026-12-14, after the agy stop re-read)
+
+agy stop re-read results (`~/optivibe-pipeline/gym-pipeline/agy-tx/stop-reread/stop-reread-2026-12-14.json`,
+167 rows): 54 agreed (38 point at a stop row already in the table, e.g. "15絞 ∞", "13(St) ∞";
+16 give a gap), 105 both NOT STATED (all 82 microscope objectives, 11 telephoto, 9 macro,
+2 singlet-doublet, 1 retrofocus), 4 disagree, 4 pages not cached. In 10 rows the legacy scan
+overrode a stop row that IS in the table (its label was not recognised as the stop).
+
+Owner rulings (verbatim):
+- "put a a stop at the back not on the glass. the diea is that external stop (input hole of
+  objective body). lEt it floow to be like stop s1 s2 etc...."
+- "correct but i also clearifty that if the patent or drawing having stop inside put it inside"
+
+Changes to section 1:
+- A STATED stop always wins, wherever it is (inside the lens or behind it): table row, agy
+  re-read, patent text. The rules below apply only when nothing is stated.
+- New class rule for `microscope-dry` and `microscope-immersion` with no stated stop (replaces
+  the plane scan for them): an EXTERNAL stop plane behind the last lens surface, in the
+  image-side space, at CENTER_MIN_AIR_MM (0.1 mm) from the last lens vertex (never on the
+  glass). It is a surface of its own in the prescription, like any S1, S2, ... The gap
+  between the last lens surface and the stop plane is a polish variable (it floats, floor
+  0.1 mm). For an infinity-corrected objective the space after the stop keeps the
+  infinity / ideal-focusing-surface handling exactly as today (the null last thickness stays
+  null on write-back).
+- A stated stop behind the last lens (e.g. agy "between 7 and image plane") uses the same
+  mechanism: a plane in the image-side space at the printed distance, or at 0.1 mm if none.
+- An agy re-read `table_row` k whose row is a flat air-air surface is THE stop (case 1),
+  even if the row was not marked `is_stop` (the 10 rows above).
+- Record `stop_source: "class rule (external, behind last lens)"` for the new rule.
+
+Tests to add: microscope row with no stated stop -> stop plane after the last lens, 0.1 mm
+clear, write-back keeps the null last thickness, the gap is an installed variable; a
+microscope row WITH a stated inside stop keeps it inside; a stated "between k and image
+plane" lands behind the lens; an unmarked flat table row named by the re-read becomes the
+stop.
