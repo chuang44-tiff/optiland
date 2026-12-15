@@ -9,11 +9,12 @@ Kramer Harrison, 2025
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING
 
 import optiland.backend as be
 from optiland.psf.fft import ScalarFFTPSF, calculate_grid_size
-from optiland.utils import get_working_FNO
+from optiland.utils import _ray_validity, get_working_FNO
 
 from .base import BaseMTF
 
@@ -41,6 +42,10 @@ def _clear_disc_chord(n: int) -> float:
     x = be.linspace(-1, 1, n)
     x, y = be.meshgrid(x, x)
     return _longest_chord(x**2 + y**2 <= 1)
+
+
+# Pupil fractions tried, in order, when an edge-ray pair is not fully usable.
+_REDUCED_PUPIL_FRACTIONS = (0.95, 0.9, 0.8, 0.7, 0.5)
 
 
 class ScalarFFTMTF(BaseMTF):
@@ -273,6 +278,24 @@ class ScalarFFTMTF(BaseMTF):
         image. A mean F/# and an on-axis/off-axis F/# ratio cannot determine
         either directional bandwidth in general. Like the pupil FFT itself,
         this calibration assumes approximately affine pupil-to-cosine mapping.
+
+        An edge pair with a clipped or non-finite ray is replaced by a pair at
+        a smaller pupil fraction, see ``_retrace_edge_pair``. If no fraction
+        works, the clipped full-pupil pair is used if it is finite. One axis
+        never borrows the bandwidth of the other.
+
+        Args:
+            field: The normalized (Hx, Hy) field coordinates.
+
+        Returns:
+            The tangential and sagittal frequency steps in cycles/mm.
+
+        Raises:
+            ValueError: If the chief ray is not finite, or if an axis has no
+                usable edge pair.
+
+        Warns:
+            UserWarning: If an axis does not use an unclipped full-pupil pair.
         """
         rays = self.optic.trace_generic(
             *field,
@@ -285,12 +308,35 @@ class ScalarFFTMTF(BaseMTF):
         # coordinates. Localizing these fresh rays leaves the stored per-surface
         # trace snapshots in the global frame.
         geometry.cs.localize(rays)
+        directions = be.stack([rays.L, rays.M, rays.N], axis=-1)
+
+        finite, usable = _ray_validity(rays)
+        error = "MTF frequency steps could not be calculated due to raytrace errors."
+        if not finite[0]:
+            raise ValueError(error)
         normal = be.stack(geometry.surface_normal(rays), axis=-1)[0]
         normal = normal / be.sqrt(be.sum(normal**2))
-        directions = be.stack([rays.L, rays.M, rays.N], axis=-1)
-        differences = be.stack(
-            [directions[1] - directions[2], directions[3] - directions[4]]
-        )
+
+        differences = []
+        for pair, axis in ((slice(1, 3), "tangential"), (slice(3, 5), "sagittal")):
+            first, second = directions[pair]
+            difference = first - second
+            if not usable[pair].all():
+                retraced = self._retrace_edge_pair(field, axis)
+                if retraced is not None:
+                    difference = retraced
+                elif finite[pair].all():
+                    warnings.warn(
+                        f"FFT MTF {axis} frequency axis at field {tuple(field)}: no "
+                        "reduced pupil fraction gives an unclipped pair, so the axis "
+                        "comes from the clipped full-pupil edge rays.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                else:
+                    raise ValueError(error)
+            differences.append(difference)
+        differences = be.stack(differences)
         perpendicular = be.sum(differences * normal, axis=-1)
         projected = differences - perpendicular[:, None] * normal
         bandwidths = be.sqrt(be.sum(projected**2, axis=-1))
@@ -303,6 +349,47 @@ class ScalarFFTMTF(BaseMTF):
             / ((self.num_rays - 1) * self.resolved_wavelength * 1e-3)
         )
         return steps[0], steps[1]
+
+    def _retrace_edge_pair(
+        self, field: tuple[float, float], axis: str
+    ) -> BEArray | None:
+        """Retrace a +/- edge-ray pair inside the pupil and scale it to the edge.
+
+        The largest fraction in ``_REDUCED_PUPIL_FRACTIONS`` at which both rays
+        are finite and unclipped is used. The pair stays symmetric so that the
+        even-order terms cancel, which one ray against the chief ray would not do.
+
+        Args:
+            field: The normalized (Hx, Hy) field coordinates.
+            axis: "tangential" (pupil Y) or "sagittal" (pupil X).
+
+        Returns:
+            The direction difference divided by the pupil fraction, or None if
+            no fraction works.
+
+        Warns:
+            UserWarning: Names the pupil fraction used.
+        """
+        for fraction in _REDUCED_PUPIL_FRACTIONS:
+            pupil = be.array([fraction, -fraction])
+            zeros = be.zeros_like(pupil)
+            px, py = (zeros, pupil) if axis == "tangential" else (pupil, zeros)
+            rays = self.optic.trace_generic(
+                *field, Px=px, Py=py, wavelength=self.resolved_wavelength
+            )
+            if not _ray_validity(rays)[1].all():
+                continue
+            self.optic.image_surface.geometry.cs.localize(rays)
+            warnings.warn(
+                f"FFT MTF {axis} frequency axis at field {tuple(field)}: an edge "
+                "ray is clipped or failed to trace, so the axis comes from rays at "
+                f"pupil fraction {fraction}.",
+                UserWarning,
+                stacklevel=3,
+            )
+            directions = be.stack([rays.L, rays.M, rays.N], axis=-1)
+            return (directions[0] - directions[1]) / fraction
+        return None
 
     def _get_mtf_units_tang(self, k):
         """Return the tangential frequency step in cycles/mm for field k."""
