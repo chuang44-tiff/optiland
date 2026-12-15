@@ -101,3 +101,9 @@ llmtrainer agreed, with these changes. They override the sections above where th
 - **Reward threshold** (owner: "a threshold for reward to reduce chances of accidentally get better like 0.0001%").
   - An improvement over the baseline counts only when it exceeds `reward_min_gain`, relative to the baseline total. Below that, the improvement term is 0. A loss below the threshold is not forgiven; only gains are thresholded.
   - The setting is an env config field, default to be set by the owner. Until then the code default is the value the owner names. All three are logged per try: the raw gain, the threshold, and whether the gain counted.
+
+## Amendment 3: threshold values (owner, 2026-12-15; this replaces the "relative to the baseline total" wording of amendment 2)
+
+- **`reward_min_gain = 0.01`, applied to the fraction of the gap closed** (`_closed`: from the baseline toward the reference). It is not divided by the baseline total, which can be 0 or negative. A gain counts only when `closed > 0.01`; below that, the improvement term is 0. Losses are not thresholded. Owner: "if llm does it right the gain should be very obvious". The scale is the same for every lens. Per try, log `closed` (raw), the threshold, and whether the gain counted.
+- **`converge_tol = 1e-4`**, the relative per-round gain below which the seed's polish stops.
+- **The trainer is unchanged.** Its only reward step is the clip to [-1.0, 1.2].
