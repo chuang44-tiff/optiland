@@ -27,3 +27,6 @@ docs/examples/iso10110_output/
 /.compat-venv/
 /compatibility-reports/
 /downloaded-reports/
+
+# agy working folders (patent data, untrusted; never committed)
+gym/.agy-units/
