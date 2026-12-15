@@ -90,6 +90,16 @@ class ScoreConfig:
             relative shortfall. Clipping the worst outer rays would otherwise
             lower the (renormalised) wavefront error for free. Unused when
             ``clear_apertures`` is off.
+        vary_asphere: Also vary the aspheric coefficients each surface already
+            has (the orders in its ``asph``), never a new order. A surface
+            whose printed conic is not 0 also varies its conic, with A4 held
+            (both are r^4); a printed conic of 0 is never varied. In the
+            cache key only when True, so a config that leaves it off keeps
+            its old key.
+        edge_own_rim: Measure and constrain each rim thickness with every face
+            at its own clear rim (a flat land carries it outward) instead of
+            both faces at the larger of the two rims, where the smaller face
+            may not exist (its sag is nan). In the cache key only when True.
     """
 
     opt_iters: int = 20
@@ -114,6 +124,8 @@ class ScoreConfig:
     clear_apertures: bool = False
     vignetting: float = 1.0
     w_transmit: float = 1.0
+    vary_asphere: bool = False
+    edge_own_rim: bool = False
 
     @classmethod
     def smoke(cls) -> ScoreConfig:
@@ -203,6 +215,10 @@ def measure_key(cfg: ScoreConfig) -> str:
             (f.name, getattr(cfg, f.name))
             for f in fields(cfg)
             if f.name not in SCORE_ONLY_FIELDS
+            # Off is the old behaviour: leave it out so old keys stay valid.
+            and not (f.name == "vary_asphere" and not cfg.vary_asphere)
+            and not (f.name == "edge_own_rim" and not cfg.edge_own_rim)
+            and not (f.name == "conic_surfaces" and cfg.conic_surfaces is None)
         )
     )
 
@@ -308,6 +324,23 @@ def _thickness(optic: Any, surface: int) -> float:
     return scalar(optic.surfaces.get_thickness(surface))
 
 
+def _edge_own_rim(optic: Any, surface_number: int) -> Any:
+    """Rim thickness of the gap after a surface, each face at its own rim.
+
+    ``t - sag_k(h_k) + sag_k+1(h_k+1)``, with ``h`` each face's own
+    semi-aperture: the flat land outside a face's clear aperture carries the
+    face outward. nan when a face has no sag at its own rim.
+    """
+    import optiland.backend as be
+
+    s1 = optic.surfaces[surface_number]
+    s2 = optic.surfaces[surface_number + 1]
+    sag1 = s1.geometry.sag(y=be.array(s1.semi_aperture))
+    sag2 = s2.geometry.sag(y=be.array(s2.semi_aperture))
+    thickness = optic.surfaces.get_thickness(surface_number)
+    return be.ravel(thickness - sag1 + sag2)[0]
+
+
 def _register_operands() -> None:
     """Add the gym's limit operands to optiland's registry, once."""
     from optiland.optimization.operand.operand import operand_registry
@@ -315,6 +348,7 @@ def _register_operands() -> None:
     for name, func in (
         ("optivibe_track", _range_track),
         ("optivibe_thickness", _thickness),
+        ("optivibe_edge_own_rim", _edge_own_rim),
     ):
         if name not in operand_registry:
             operand_registry.register(name, func)
@@ -453,7 +487,8 @@ def edge_thicknesses(
     """Rim and centre thickness of a design's glasses and internal air gaps.
 
     Rim thickness is optiland's ``edge_thickness`` operand at the clear
-    semi-apertures of the real rim rays (``_set_rim_apertures``).
+    semi-apertures of the real rim rays (``_set_rim_apertures``); with
+    ``cfg.edge_own_rim``, each face is taken at its own rim instead.
 
     Args:
         design: The design to measure.
@@ -487,7 +522,10 @@ def edge_thicknesses(
             return out
         edges: dict[str, list[float]] = {"glass": [], "air": []}
         for kind, k in pairs:
-            edges[kind].append(scalar(LensOperand.edge_thickness(optic, k)))
+            if cfg is not None and cfg.edge_own_rim:
+                edges[kind].append(scalar(_edge_own_rim(optic, k)))
+            else:
+                edges[kind].append(scalar(LensOperand.edge_thickness(optic, k)))
     except _Timeout:
         raise
     except Exception:  # noqa: BLE001 - a rim that cannot be measured is just unknown
@@ -519,6 +557,103 @@ def _edge_ops_installable(design: Design, cfg: ScoreConfig | None = None) -> boo
         return False
 
 
+def _asph_index(asph: dict[int, float], power: int) -> int:
+    """Index of the ``power`` term in optiland's coefficient list.
+
+    Matches ``to_optiland``: odd-asphere lists start at r^1, even ones at r^2.
+    """
+    return power - 1 if any(p % 2 for p in asph) else power // 2 - 1
+
+
+def _asph_heights(optic: Any, design: Design, cfg: ScoreConfig) -> list[float]:
+    """Semi-aperture per lens surface, to scale the aspheric variables.
+
+    The vignetted clear aperture when ``cfg.clear_apertures`` is on, else the
+    unvignetted rim; a surface whose rim is unknown falls back to its printed
+    semi-diameter, then to a fraction of its radius, then to 1.
+    """
+    from optivibe_gym.raydata import clear_apertures, rim_heights
+
+    first, _ = _lens_range(design)
+    try:
+        if cfg.clear_apertures:
+            heights = list(clear_apertures(design, cfg.vignetting, optic))
+        else:
+            heights = list(rim_heights(optic))[first:]
+    except _Timeout:
+        raise
+    except Exception:  # noqa: BLE001 - fall back per surface below
+        heights = []
+    out = []
+    for k, s in enumerate(design.surfaces):
+        h = heights[k] if k < len(heights) else None
+        if h is None or not math.isfinite(h) or h <= 0:
+            h = s.semi_diameter or (
+                0.3 * abs(s.radius) if math.isfinite(s.radius) else 1.0
+            )
+        out.append(float(h) if h and h > 0 else 1.0)
+    return out
+
+
+@dataclass
+class PolishConfig(ScoreConfig):
+    """A ``ScoreConfig`` that also fixes which surfaces vary their conic.
+
+    A subclass, so the fields of ``ScoreConfig`` (and their pinned order) are
+    untouched.
+
+    Attributes:
+        conic_surfaces: Indices (into ``design.surfaces``) of the surfaces that
+            vary their conic, with every existing term below r^6 held. None
+            (the default) takes them from the design passed in (printed
+            conic != 0). Stabilise passes the printed lens's set for every
+            round, so a conic that reached 0 is still varied. In the cache key
+            only when set.
+    """
+
+    conic_surfaces: tuple[int, ...] | None = None
+
+
+def _conic_set(design: Design, cfg: ScoreConfig) -> frozenset[int]:
+    """Indices of the surfaces whose conic is varied (see ``PolishConfig``)."""
+    fixed = getattr(cfg, "conic_surfaces", None)
+    if fixed is not None:
+        return frozenset(fixed)
+    return frozenset(
+        k
+        for k, s in enumerate(design.surfaces)
+        if s.conic != 0 and math.isfinite(s.radius)
+    )
+
+
+def variable_kinds(
+    design: Design, target_efl: float, cfg: ScoreConfig, limits: Limits
+) -> list[str]:
+    """The kinds of variable ``optimize`` installs for ``design``.
+
+    Read from the optimization problem itself, in the order ``radius``,
+    ``thickness``, ``asphere`` (aspheric coefficients), ``conic``.
+
+    Args:
+        design: The design to optimize.
+        target_efl: EFL to hold.
+        cfg: Scoring configuration.
+        limits: Mechanical limits.
+
+    Returns:
+        The kinds present among the problem's variables.
+    """
+    problem, _ = _build_problem(design, target_efl, cfg, limits, cfg.edge_limits)
+    present = {v.type for v in problem.variables}
+    names = (
+        ("radius", "radius"),
+        ("thickness", "thickness"),
+        ("asphere_coeff", "asphere"),
+        ("conic", "conic"),
+    )
+    return [label for kind, label in names if kind in present]
+
+
 def _build_problem(
     design: Design,
     target_efl: float,
@@ -529,9 +664,12 @@ def _build_problem(
     """The optimization problem and its optic for one design.
 
     Variables: every radius, every air gap (>= 0) and, unless switched off,
-    every glass thickness (>= the thinnest glass). Operands: EFL, image
-    clearance, total track (when limited), rim thickness >= 0 of every glass
-    and internal air gap, and the wavefront at every field and wavelength.
+    every glass thickness (>= the thinnest glass) and, with
+    ``cfg.vary_asphere``, every aspheric order a surface already has and, on a
+    surface with a printed conic k != 0, k itself with A4 held (never a k of
+    0). Operands: EFL, image clearance, total track (when limited), rim
+    thickness >= 0 of every glass and internal air gap, and the wavefront at
+    every field and wavelength.
     """
     _register_operands()
     optic = to_optic(design)
@@ -552,6 +690,35 @@ def _build_problem(
             min_val=lo,
             max_val=max(2.0 * s.thickness, s.thickness + 20.0),
         )
+    if cfg.vary_asphere:
+        from optiland.optimization.scaling.linear import LinearScaler
+
+        heights = _asph_heights(optic, design, cfg)
+        conics = _conic_set(design, cfg)
+        for k, s in enumerate(design.surfaces):
+            h = heights[k]
+            if k in conics and math.isfinite(s.radius):
+                # k and A4 are both r^4: with a printed k the conic is varied
+                # and every term below r^6 (A3, A4, A5) is held. A printed k
+                # of 0 is never varied.
+                problem.add_variable(
+                    optic,
+                    "conic",
+                    surface_number=first + k,
+                    scaler=LinearScaler(factor=h**4 / (8.0 * abs(s.radius) ** 3)),
+                )
+            for power in s.asph:
+                if k in conics and power < 6:
+                    continue
+                # Scaled so the variable is the term's sag at the rim (mm): the
+                # default factor (10 ** (4 + 2 * index)) freezes the polish.
+                problem.add_variable(
+                    optic,
+                    "asphere_coeff",
+                    surface_number=first + k,
+                    coeff_number=_asph_index(s.asph, power),
+                    scaler=LinearScaler(factor=h**power),
+                )
     problem.add_operand(
         "f2_range",
         target=target_efl,
@@ -577,7 +744,7 @@ def _build_problem(
         edge_weight = cfg.efl_weight * 1000.0 / max(_track(design), 1e-9)
         for _, k in _edge_pairs(design):
             problem.add_operand(
-                "edge_thickness",
+                "optivibe_edge_own_rim" if cfg.edge_own_rim else "edge_thickness",
                 min_val=0.0,
                 weight=edge_weight,
                 input_data={"optic": optic, "surface_number": k},
@@ -643,12 +810,21 @@ def optimize(
             callback=stop_after_budget,
         )
     surfaces = []
+    conics = _conic_set(design, cfg)
     for k, s in enumerate(design.surfaces):
         idx = first + k
         geom = optic.surfaces[idx].geometry
         radius = scalar(geom.radius) if math.isfinite(s.radius) else s.radius
         thickness = scalar(optic.surfaces.get_thickness(idx))
-        surfaces.append(replace(s, radius=radius, thickness=thickness))
+        changes: dict[str, Any] = {"radius": radius, "thickness": thickness}
+        if cfg.vary_asphere and k in conics and math.isfinite(s.radius):
+            changes["conic"] = scalar(geom.k)
+        if cfg.vary_asphere and s.asph:
+            coeffs = geom.coefficients
+            changes["asph"] = {
+                p: scalar(coeffs[_asph_index(s.asph, p)]) for p in s.asph
+            }
+        surfaces.append(replace(s, **changes))
     return replace(design, surfaces=surfaces, flags=list(design.flags))
 
 

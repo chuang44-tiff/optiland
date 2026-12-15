@@ -370,7 +370,8 @@ def test_edge_limits_default_off_and_fields_appended():
     assert names[: len(OLD_SCORE_CONFIG_FIELDS)] == OLD_SCORE_CONFIG_FIELDS
     assert set(names[len(OLD_SCORE_CONFIG_FIELDS) :]) == {
         "w_aoi", "w_sensitivity", "aoi_span", "sens_span", "edge_limits",
-        "clear_apertures", "vignetting", "w_transmit",
+        "clear_apertures", "vignetting", "w_transmit", "vary_asphere",
+        "edge_own_rim",
     }  # fmt: skip
     mnames = [f.name for f in dc.fields(sc.Measurement)]
     assert mnames[: len(OLD_MEASUREMENT_FIELDS)] == OLD_MEASUREMENT_FIELDS

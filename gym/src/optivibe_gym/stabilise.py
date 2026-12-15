@@ -1,8 +1,10 @@
 """Stabilise patent lenses before they become reward targets.
 
-Fixes the setup only and never re-optimizes the patent lens: the aperture stop
-is placed, and the last air space (the image distance) is refocused. The
-patent's radii, glass thicknesses and glasses are left as printed.
+By default this fixes the setup only and never re-optimizes the patent lens:
+the aperture stop is placed, and the last air space (the image distance) is
+refocused. The patent's radii, glass thicknesses and glasses are left as
+printed. ``optimize=True`` (``--optimize``) is a separate mode that goes on to
+make the lens buildable (see :func:`stabilise_row`).
 
 Stop: a stop marked in the patent's own table wins. Otherwise every lens
 surface is tried as the stop and the one with the lowest RMS wavefront error is
@@ -23,6 +25,8 @@ gate (2 waves by default). Every decision is written to ``stabilise_report.json`
 Usage::
 
     python -m optivibe_gym.stabilise <data_dir> <out_dir> [--jobs N] [--gate W]
+    python -m optivibe_gym.stabilise <data_dir> <new_out_dir> --optimize \
+        [--vignetting 0.7] [--max-rounds 8] [--jobs N]
 """
 
 from __future__ import annotations
@@ -574,12 +578,204 @@ def merge_contact_pairs(row: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
     return out, merged
 
 
+OPT_VIGNETTING = 0.7
+OPT_MAX_ROUNDS = 8
+# A round that improves the RMS wavefront error by less than this fraction ends
+# the optimize loop.
+OPT_MIN_IMPROVEMENT = 0.01
+EFL_TOLERANCE = 1e-3
+EDGE_TOLERANCE_MM = 1e-3
+
+
+def _violation(cand: dict[str, Any], t_min: float) -> float:
+    """How far a candidate is from buildable (0 = buildable, inf = unknown)."""
+    if not math.isfinite(cand["wfe"]) or not math.isfinite(cand["efl_rel"]):
+        return math.inf
+    total = max(0.0, abs(cand["efl_rel"]) - EFL_TOLERANCE)
+    edges = cand["edges"]
+    for kind in ("glass", "air"):
+        if math.isnan(edges[f"min_center_{kind}"]):
+            continue  # no gap of this kind
+        edge = edges[f"min_edge_{kind}"]
+        if not math.isfinite(edge):  # nan or +-inf: the rim is unknown
+            return math.inf
+        total += max(0.0, -EDGE_TOLERANCE_MM - edge)
+    centre = edges["min_center_glass"]
+    if not math.isnan(centre):
+        total += max(0.0, t_min - centre)
+    return total
+
+
+def _candidate(
+    design: Design, target: float, cfg: Any, t_min: float, rings: int, v: float
+) -> dict[str, Any]:
+    """A design with the numbers the buildable test needs."""
+    from optivibe_gym.scoring import edge_thicknesses
+    from optivibe_gym.to_optiland import objective_efl
+
+    try:
+        wfe = _wfe_total(design, rings, v)
+    except Exception:  # noqa: BLE001 - an untraceable design is not buildable
+        wfe = math.inf
+    try:
+        efl = abs(objective_efl(design))
+    except Exception:  # noqa: BLE001
+        efl = math.nan
+    cand = {
+        "design": design,
+        "wfe": wfe,
+        "efl": efl,
+        "efl_rel": efl / abs(target) - 1.0 if math.isfinite(efl) else math.nan,
+        "edges": edge_thicknesses(design, cfg),
+    }
+    cand["violation"] = _violation(cand, t_min)
+    cand["buildable"] = cand["violation"] == 0.0
+    return cand
+
+
+def _optimize_to_buildable(
+    start: Design,
+    target: float,
+    rings: int,
+    v: float,
+    max_rounds: int,
+    has_asph: bool,
+) -> tuple[list[dict[str, Any]], Any, list[str]]:
+    """Chain polish rounds from ``start``; every round is a candidate.
+
+    Returns:
+        The candidates (index 0 is ``start``), the limits that applied and the
+        variable kinds the polish problem installed (empty when no round ran).
+        Which surfaces vary their conic is decided once, by the conic of
+        ``start`` (the printed lens), and holds for every round.
+    """
+    from optivibe_gym import scoring
+
+    cfg = scoring.PolishConfig(
+        edge_limits=True,
+        clear_apertures=True,
+        vignetting=v,
+        vary_glass_thickness=True,
+        vary_asphere=has_asph,
+        edge_own_rim=True,
+        opt_rings=rings,
+        conic_surfaces=tuple(
+            k
+            for k, s in enumerate(start.surfaces)
+            if s.conic != 0 and math.isfinite(s.radius)
+        ),
+    )
+    limits = scoring.limits_from(start, cfg)
+    cands = [_candidate(start, target, cfg, limits.glass_t_min, rings, v)]
+    cur = start
+    varied: list[str] = []
+    for _ in range(max_rounds):
+        try:
+            cur = scoring.optimize(cur, target, cfg, limits)
+        except Exception:  # noqa: BLE001 - keep what the earlier rounds found
+            break
+        if not varied:
+            try:
+                varied = scoring.variable_kinds(start, target, cfg, limits)
+            except Exception:  # noqa: BLE001 - the report is not worth the row
+                varied = []
+        cands.append(_candidate(cur, target, cfg, limits.glass_t_min, rings, v))
+        prev, new = cands[-2]["wfe"], cands[-1]["wfe"]
+        # Until one candidate is buildable, a round that scores worse than the
+        # (unbuildable) start is not convergence: the rim is still being fixed.
+        if (
+            _pick_buildable(cands) is not None
+            and math.isfinite(prev)
+            and prev > 0
+            and (prev - new) < OPT_MIN_IMPROVEMENT * prev
+        ):
+            break
+    return cands, limits, varied
+
+
+def _pick_buildable(cands: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The buildable candidate with the lowest wavefront error, or None."""
+    good = [c for c in cands if c["buildable"]]
+    return min(good, key=lambda c: c["wfe"]) if good else None
+
+
+def _jsonable(d: dict[str, float]) -> dict[str, float | None]:
+    return {k: (None if math.isnan(v) else v) for k, v in d.items()}
+
+
+def _write_back(
+    out: dict[str, Any],
+    lens_rows: list[int],
+    chosen: Design,
+    printed: Design,
+) -> None:
+    """Put the chosen radii, thicknesses and aspheric terms into ``out``.
+
+    The last lens surface's thickness is left as it is for an image-at-infinity
+    design (its row holds a null the loader reads as "to the tube lens"). The
+    conic is written on every surface whose printed conic (``printed``) is not
+    0, even when the polish brought it to 0.
+    """
+    last = len(chosen.surfaces) - 1
+    for n, (k, s) in enumerate(zip(lens_rows, chosen.surfaces, strict=True)):
+        srf = out["surfaces"][k]
+        if math.isfinite(s.radius):
+            srf["radius"] = s.radius
+        if not (n == last and printed.spec.image_at_infinity):
+            srf["thickness"] = s.thickness
+        block = srf.get("asphere") or {}
+        if block and printed.surfaces[n].conic != 0:
+            block["k"] = s.conic
+        coeffs = block.get("coeffs")
+        if coeffs and s.asph:
+            for key in list(coeffs):
+                power = int(str(key).lstrip("Aa"))
+                if power in s.asph:
+                    coeffs[key] = s.asph[power]
+
+
+def _max_changes(
+    before: Design, after: Design, varied: list[str] | None = None
+) -> dict[str, float]:
+    """Largest changes from ``before`` to ``after``.
+
+    ``varied`` limits the asphere and conic entries to the kinds actually
+    installed (None: every kind the surfaces carry). The last thickness of an
+    image-at-infinity design is not written back, so it is not counted.
+    """
+    rel_r, dt, rel_a, rel_k = 0.0, 0.0, 0.0, 0.0
+    asph = conic = False
+    last = len(before.surfaces) - 1
+    for n, (a, b) in enumerate(zip(before.surfaces, after.surfaces, strict=True)):
+        if math.isfinite(a.radius) and a.radius != 0:
+            rel_r = max(rel_r, abs(b.radius - a.radius) / abs(a.radius))
+        if not (n == last and before.spec.image_at_infinity):
+            dt = max(dt, abs(b.thickness - a.thickness))
+        if a.conic != 0 and (varied is None or "conic" in varied):
+            conic = True
+            rel_k = max(rel_k, abs(b.conic - a.conic) / abs(a.conic))
+        for p, v in a.asph.items():
+            if varied is not None and "asphere" not in varied:
+                break
+            asph = True
+            if v:
+                rel_a = max(rel_a, abs(b.asph.get(p, v) - v) / abs(v))
+    out = {"max_rel_radius_change": rel_r, "max_thickness_change": dt}
+    if asph:
+        out["max_rel_asph_change"] = rel_a
+    if conic:
+        out["max_rel_conic_change"] = rel_k
+    return out
+
+
 def stabilise_row(
     row: dict[str, Any],
     rings: int = 6,
     gate: float = GATE_WAVES,
     notes: list[str] | None = None,
     vignetting: float | None = None,
+    optimize: bool = False,
+    max_rounds: int = OPT_MAX_ROUNDS,
 ) -> dict[str, Any]:
     """Stabilise one row.
 
@@ -593,12 +789,28 @@ def stabilise_row(
         vignetting: Pupil fraction of the full-field rim rays that set the
             clear apertures every trace is clipped to (``clear_apertures``);
             None (the default) traces with nothing clipped.
+        optimize: Also optimize the lens to buildable (owner, 2026-12-14:
+            vary radii, air gaps and glass thicknesses, and every aspheric
+            order a surface already has, never the conic; then polish with
+            edge limits at the vignetted clear apertures). The stop is the one
+            the patent states (table, else text) and is never moved off a
+            floating plane surface; the scan only runs the choice when the
+            patent states none. Rounds repeat until the wavefront error
+            improves by under 1 percent or ``max_rounds``; the buildable
+            candidate with the lowest error is kept, else the row is dropped.
+            ``vignetting`` None means 0.7 here.
+        max_rounds: Most polish rounds in optimize mode.
 
     Returns:
         A report with ``id``, ``kept``, ``reason``, the chosen stop and focus,
         the scan, flags, and (when kept) ``row``: the stabilised JSON row.
     """
     rid = row.get("id", "?")
+    if optimize and vignetting is None:
+        vignetting = OPT_VIGNETTING
+    # The surfaces exactly as the input row has them, before anything rewrites
+    # them (object marking, contact merge, headline scaling).
+    printed_surfaces = copy.deepcopy(row.get("surfaces")) if optimize else None
     row = mark_object_row(row)
     row, merged = merge_contact_pairs(row)
     try:
@@ -644,6 +856,13 @@ def stabilise_row(
         flags.append(scaled)
     table_stop = [k for k, s in enumerate(base.surfaces) if s.is_stop]
     table_stop = table_stop if "stop: PLACEHOLDER" not in " ".join(base.flags) else []
+    if optimize and (row.get("stabilised") or {}).get("stop_source") not in (
+        None,
+        "patent table",
+    ):
+        # The row was stabilised before: its marked stop is that run's choice
+        # (scan or text), not the patent's own table.
+        table_stop = []
     # A table row labelled as the diaphragm is the patent's own stop.
     table_stop = table_stop or [
         k for k, lab in enumerate(labels) if re.search(r"diaphragm|stop", lab, re.I)
@@ -682,6 +901,16 @@ def stabilise_row(
                 f"stop: table stop {labels[stop]} gives {scan[stop]:.2f} waves, "
                 f"scan best {labels[best]} gives {scan[best]:.2f}"
             )
+    elif optimize and hints:
+        # The patent states the stop: use it as is, never by scan, and never
+        # move it off a floating plane surface onto a lens surface.
+        stop = hints[0]
+        source = f"patent text ({hint_text!r})"
+        if not close(stop):
+            flags.append(
+                f"stop: patent text {hint_text!r} gives {scan[stop]:.2f} waves, "
+                f"scan best {labels[best]} gives {scan[best]:.2f}; kept"
+            )
     elif hints and close(min(hints, key=lambda k: scan[k])):
         stop = min(hints, key=lambda k: scan[k])
         source = f"patent text ({hint_text!r})"
@@ -696,6 +925,56 @@ def stabilise_row(
 
     final = refocus(with_stop(base, stop), rings, vignetting=vignetting)
     wfe = _wfe_total(final, rings, vignetting)
+    opt_info: dict[str, Any] | None = None
+    if optimize:
+        from optivibe_gym.to_optiland import objective_efl
+
+        target = abs(objective_efl(base))
+        has_asph = any(sf.asph or sf.conic != 0 for sf in base.surfaces)
+        cands, limits, varied = _optimize_to_buildable(
+            final, target, rings, vignetting, max_rounds, has_asph
+        )
+        picked = _pick_buildable(cands)
+        if picked is None:
+            close_c = min(cands, key=lambda c: (c["violation"], c["wfe"]))
+            return {
+                "id": rid,
+                "kept": False,
+                "reason": "not buildable after stabilise",
+                "stop_label": labels[stop],
+                "stop_source": source,
+                "rounds": len(cands) - 1,
+                "closest": {
+                    "wfe_waves": close_c["wfe"]
+                    if math.isfinite(close_c["wfe"])
+                    else None,
+                    "efl_rel_error": None
+                    if math.isnan(close_c["efl_rel"])
+                    else close_c["efl_rel"],
+                    "edges": _jsonable(close_c["edges"]),
+                    "glass_t_min": limits.glass_t_min,
+                },
+                "flags": flags,
+            }
+        final, wfe = picked["design"], picked["wfe"]
+        first = cands[0]
+        opt_info = {
+            "rounds": len(cands) - 1,
+            "chosen_round": cands.index(picked),
+            "vignetting": vignetting,
+            "varied": varied,
+            "wfe_before": first["wfe"] if math.isfinite(first["wfe"]) else None,
+            "wfe_chosen": wfe,
+            "wfe_after": wfe,
+            "efl_before": first["efl"],
+            "efl_after": picked["efl"],
+            "edges_before": _jsonable(first["edges"]),
+            "edges_after": _jsonable(picked["edges"]),
+            "wfe_by_round": [
+                c["wfe"] if math.isfinite(c["wfe"]) else None for c in cands
+            ],
+            **_max_changes(base, final, varied),
+        }
     last_before = base.surfaces[-1].thickness
     last_after = final.surfaces[-1].thickness
     report: dict[str, Any] = {
@@ -738,7 +1017,19 @@ def stabilise_row(
     out = copy.deepcopy(row)
     for n, k in enumerate(lens_rows):
         out["surfaces"][k]["is_stop"] = n == stop
-    if not base.spec.image_at_infinity:
+    if optimize:
+        out["as_printed"] = printed_surfaces
+        _write_back(out, lens_rows, final, base)
+        if not base.spec.image_at_infinity:
+            out["surfaces"][lens_rows[-1]]["thickness"] = round(last_after, 6)
+        # Report the lens actually written (it carries the gate's focus shift,
+        # and an image-at-infinity row its own last thickness), not the
+        # candidate that was chosen.
+        written = row_to_design(out).design
+        wfe_written = _wfe_total(written, rings, vignetting)
+        opt_info["wfe_after"] = wfe_written if math.isfinite(wfe_written) else None
+        opt_info.update(_max_changes(base, written, varied))
+    elif not base.spec.image_at_infinity:
         out["surfaces"][lens_rows[-1]]["thickness"] = round(last_after, 6)
     out["stabilised"] = {
         "stop_label": labels[stop],
@@ -752,12 +1043,15 @@ def stabilise_row(
         out["stabilised"]["clear_apertures"] = report["clear_apertures"]
     if "mtf" in report:
         out["stabilised"]["mtf"] = report["mtf"]
+    if opt_info is not None:
+        out["stabilised"]["optimize"] = opt_info
+        report["optimize"] = opt_info
     report.update(kept=True, reason="ok", row=out)
     return report
 
 
 def _work(
-    args: tuple[dict[str, Any], int, float, list[str], float | None],
+    args: tuple[Any, ...],
 ) -> dict[str, Any]:
     try:
         return stabilise_row(*args)
@@ -777,6 +1071,8 @@ def stabilise_dir(
     gate: float = GATE_WAVES,
     rings: int = 6,
     vignetting: float | None = None,
+    optimize: bool = False,
+    max_rounds: int = OPT_MAX_ROUNDS,
 ) -> list[dict[str, Any]]:
     """Stabilise every class file under ``data_dir`` into ``out_dir``.
 
@@ -788,12 +1084,18 @@ def stabilise_dir(
         gate: Highest RMS wavefront error kept, in waves.
         rings: Rays (rings) per wavefront evaluation.
         vignetting: Clip every trace to the clear apertures at this pupil
-            fraction (``clear_apertures``); None clips nothing.
+            fraction (``clear_apertures``); None clips nothing (0.7 with
+            ``optimize``).
+        optimize: Optimize each row to buildable (see ``stabilise_row``).
+            ``out_dir`` must then be new (absent or empty).
+        max_rounds: Most polish rounds per row in optimize mode.
 
     Returns:
         The per-row reports, without the rows themselves.
     """
     data_dir, out_dir = Path(data_dir), Path(out_dir)
+    if optimize and out_dir.exists() and any(out_dir.iterdir()):
+        raise FileExistsError(f"optimize mode writes to a new directory: {out_dir}")
     work: list[tuple[Path, dict[str, Any]]] = []
     notes: dict[str, list[str]] = {}
     for path in sorted(data_dir.glob("*/*.jsonl")):
@@ -806,8 +1108,9 @@ def stabilise_dir(
                 )
         else:
             work += [(path, row) for row in rows]
+    extra = (optimize, max_rounds) if optimize else ()
     args = [
-        (row, rings, gate, notes.get(row.get("id", ""), []), vignetting)
+        (row, rings, gate, notes.get(row.get("id", ""), []), vignetting, *extra)
         for _, row in work
     ]
     if jobs > 1:
@@ -849,11 +1152,19 @@ def main(argv: list[str] | None = None) -> None:
         help="clip traces to the clear apertures at this pupil fraction in "
         "(0, 1] (default: nothing clipped)",
     )
+    ap.add_argument(
+        "--optimize",
+        action="store_true",
+        help="also optimize each lens to buildable (writes to a NEW directory; "
+        "--vignetting defaults to 0.7)",
+    )
+    ap.add_argument("--max-rounds", type=int, default=OPT_MAX_ROUNDS)
     a = ap.parse_args(argv)
     for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         os.environ.setdefault(var, "1")
+    extra = {"optimize": True, "max_rounds": a.max_rounds} if a.optimize else {}
     reports = stabilise_dir(
-        a.data_dir, a.out_dir, a.jobs, a.gate, a.rings, a.vignetting
+        a.data_dir, a.out_dir, a.jobs, a.gate, a.rings, a.vignetting, **extra
     )
     kept = sum(r["kept"] for r in reports)
     print(f"kept {kept}/{len(reports)}")
