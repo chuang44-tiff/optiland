@@ -149,6 +149,24 @@ monotonic stabilise (never worse than printed; gym session plan, 12-12).
 - More lenses per step (agy research, `research/group-size-research-agy.md`: 16 x 6 suggested for the H200 run).
 - 2 rounds instead of 3, if run 5 keeps showing round 3 adding nothing (see the rounds decision below).
 
+### H200 run plan (owner 2026-12-15)
+
+Still behind the standing PNG gate, and the pod is created only on the owner's go with the live price shown
+(4x H200 SXM secure read 2026-12-15: $5.29/GPU/h, $21.16/h for 4).
+
+- **Card: 4x H200 SXM**, chosen over RTX PRO 6000 ($2.69/GPU/h). The PRO 6000 has about 2.5x less memory
+  bandwidth, uses PCIe with no NVLink, and has 96 vs 141 GB. Our step is mostly generation (about 73% in run 5),
+  which is bandwidth-bound, so the hourly saving would likely be lost per step.
+- **Shape: 16 lenses x 6 tries x 3 rounds** = 96 tries per step, up to 288 LLM calls and 288 optimizer calls
+  (run 5: 8 x 6 x 3). Pilot first, per agy's research: 12 x 8, then check that 6 tries rank like 8. If not, use 16 x 8.
+- **Layout, stage A first: colocated on all 4 cards, TP=1 (data parallel 4).** Each card runs its own vLLM engine and
+  trainer copy, as in run 5. A 9B model in bf16 (about 18 GB) fits one H200 with room for the KV cache, so TP=4 would
+  only add per-layer all-reduce traffic and cut throughput. TP=2 is worth a test only if the long-try tail dominates
+  the step, since TP lowers the per-token latency of a single long try. For 27B, TP=2 becomes the default.
+- **Then stage C, if the pilot shows large straggler idle:** split + async (AsyncGRPOTrainer), 3 vLLM cards + 1 trainer
+  card, rollouts one step stale. A split without async (stage B) is worse than A and is skipped.
+- **CPU:** the gym optimizer runs on the CPU. Check the pod's vCPU count against run 5's per-call cost before booking.
+
 ### Run 6: things to try (after runs 4 and 5)
 
 Runs 4 and 5 stay identical except `--edge-limits`, so these wait for run 6.
