@@ -1,0 +1,93 @@
+# Build brief: the stop is always a floating plane (an iris); clear rims from every scored field
+
+Date: 2026-12-14. Owner rulings (verbatim):
+- "ah i know stop location is wrong it should be at the center!!!" (Nikon double-Gauss)
+- "yeah that scan is basd make sure stop is a flaoting surface by itself just like a real lense"
+- "objective is the same" (microscope objectives follow the same rule)
+- Iris clearance: "riris gets clearance becuase this is mechncial" (>= 0.1 mm, already the
+  centre-air minimum).
+
+Base: HEAD plus the UNCOMMITTED real-ray-aiming work in the tree
+(`2026-12-14-real-ray-aiming-brief.md`; `APERTURE_MARGIN` is currently 5e-3 from
+`2026-12-14-aperture-margin-brief.md`, which this brief reverts). Build on it; do not revert
+the ray-aiming work.
+
+## Evidence (measured, real aiming, v = 0.7)
+
+US4234242-ex1 (Nikon double-Gauss, f=100 normalised, f/2, half-field 23 deg; patent states
+no stop). The scan put the stop on lens surface 8 inside the rear cemented doublet
+(3.70 waves) and the camera MTF gate failed ("MTF frequency steps could not be calculated":
+the lower half of the 0.7-field pupil is clipped, so optiland's FFT MTF has no symmetric
+unclipped pair). A plane stop in the 15.70 mm central air gap: at 1/4 7.69 waves, at 1/2
+5.77, at 3/4 6.47, and the MTF gate PASSES at all three (axis MTF10 0.66, 0.7 field
+0.61/0.58 at the midpoint).
+
+Second cause, same row: `clear_apertures` sizes rims only from full-field rays; under real
+aiming the full-field lower rim ray (pupil -0.7) cannot be aimed at fields 0.8-1.0, so
+the rims come out too small (front 25.0 mm) for the 0.7-field beam, which needs up to
+30.1 mm. The 5e-3 margin does not help (the Nikon tests fail identically at 5e-3 and 1e-6).
+
+## 1. Stop = its own flat surface in air (optimize mode)
+
+- A stop surface is ALWAYS radius inf with air on both sides, `is_stop=True`. It is never a
+  lens surface. Add `insert_stop_plane(design, gap, distance)`: split internal air gap `gap`
+  (the air after lens surface `gap`) at `distance` from its front surface; the total track,
+  EFL and every other surface are unchanged. Clamp so both parts are >= CENTER_MIN_AIR_MM
+  (0.1); a gap too thin for that cannot hold the stop (fall through to the next source).
+- Where the stop goes, first source that gives a usable gap wins:
+  1. The table already has a flat air-air stop row: keep it.
+  2. The agy stop re-read (new input, see 3) agreed for this row:
+     `table_row` / `at_surface k` -> the plane goes into the air gap adjacent to surface k
+     (the gap after k if it is air, else the gap before k), at CENTER_MIN_AIR_MM from k;
+     a `table_row` that is already a flat air-air row is case 1;
+     `between a and b` (+ optional `distance_mm` from a named surface) -> the air gap
+     between a and b (if more than one air gap lies between them, the source is ambiguous:
+     skip it), at the printed distance (clamped) or at the gap's midpoint.
+  3. The patent text hint (`parse_stop_hint` / `stop_as_printed`), read the same way:
+     a printed distance or "between" gives a gap; a bare surface number k means "at
+     surface k" (if row k is itself a flat air-air row, it is case 1).
+  4. Class rule: `double-gauss` -> midpoint of the largest internal air gap.
+  5. Last resort: a scan over a plane at the midpoint of each internal air gap that can hold
+     it (>= 2 * CENTER_MIN_AIR_MM); best WFE at the stabilise vignetting. Flag
+     `stop: uncertain (plane scan)` and record `stop_source: "plane scan"`.
+  Never place the stop on an existing lens surface again in optimize mode.
+- Record `stabilised.stop_source` (table plane / stop reread / patent text / class rule /
+  plane scan), the gap (as patent labels) and the distance, so a reader can audit it.
+- The two air parts either side of the plane are ordinary air-gap variables in the polish
+  (with the 0.1 mm floor), so the iris may slide within its gap; that is intended.
+- Default (non-optimize) stabilise keeps its current stop logic (legacy path).
+
+## 2. Clear rims from every scored field
+
+`raydata.clear_apertures`: per surface, the max |y| over the on-axis marginal rays (pupil
++-1), and at EVERY field point the gym scores (FIELD_POINTS, e.g. 0.7 and 1.0) the rim rays
+at pupil +-vignetting and the chief ray; rays that cannot be aimed are skipped (as now).
+A printed semi_diameter still wins. Revert `APERTURE_MARGIN` to 1e-6 with its old comment.
+
+## 3. Stop re-read input
+
+`stabilise_row(..., stop_reread=None)` and CLI `--stop-reread PATH`: PATH is the JSON written
+by `~/optivibe-pipeline/gym-pipeline/agy-tx/stop_reread.py` (`{id: {"A": {...}, "B": {...},
+"agreed": bool, ...}}`, fields `stop_kind`, `surface`, `between`, `distance_mm`,
+`distance_from_surface`). Only `agreed: true` entries are used (take reading A). Surface
+numbers are patent labels (`label_in_patent`). Read it as JSON only; never open patent pages.
+
+## Tests (each guard mutation-proven; restore by sha256 snapshot)
+
+- `insert_stop_plane`: EFL and total track unchanged to 1e-9; both parts >= 0.1; a thin gap
+  is refused.
+- Each source in order (1-5) on small synthetic rows, including: re-read wins over the text
+  hint; ambiguous "between" falls through; bare number on a flat air row is case 1.
+- Property: in optimize mode, for every fixture row, the stop surface has radius inf and air
+  on both sides.
+- Double-Gauss class rule lands in the largest internal air gap.
+- Plane scan sets the flag and `stop_source`.
+- `clear_apertures` uses the 0.7-field rim rays (a synthetic lens where the full-field
+  lower rim ray cannot be aimed gets a rim from the 0.7-field ray, larger than before).
+- The two Nikon tests (`test_real_nikon_gauss_row_passes_the_camera_mtf_gate[0.5|0.7]`) pass
+  with the margin back at 1e-6; if they still fail, report why (they use default mode with
+  the legacy scan stop) and do not re-pin them.
+- Full gym suite green (headless, `nice -n 19`, `CUDA_VISIBLE_DEVICES=` empty, at most 8
+  workers; it takes about 7-10 minutes with real aiming). List any pinned number that moves
+  (old/new/why); never change a tolerance. Update `gym/docs/stabilise.md` with the owner
+  quotes.
