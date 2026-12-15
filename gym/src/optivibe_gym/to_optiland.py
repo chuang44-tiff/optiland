@@ -171,6 +171,11 @@ def to_optic(
                 kwargs["coefficients"] = _coefficients(s.asph)
         lens.surfaces.add(**kwargs)
         idx += 1
+    for glass, t in design.image_medium:
+        lens.surfaces.add(
+            index=idx, radius=math.inf, thickness=t, material=material(glass)
+        )
+        idx += 1
     if spec.image_at_infinity:
         if not spec.tube_lens_efl:
             raise ValueError("image_at_infinity needs tube_lens_efl")
@@ -258,6 +263,7 @@ def objective_efl(design: Design) -> float:
         spec=type(spec)(**{**spec.__dict__, "image_at_infinity": False}),
         surfaces=design.surfaces,
         object_medium=design.object_medium,
+        image_medium=design.image_medium,
     )
     return scalar(to_optic(bare).paraxial.f2())
 
@@ -284,4 +290,5 @@ def as_d_line(design: Design) -> Design:
 
     surfaces = [replace(s, glass=convert(s.glass)) for s in design.surfaces]
     media = [(convert(g), t) for g, t in design.object_medium]
-    return replace(design, surfaces=surfaces, object_medium=media)
+    tail = [(convert(g), t) for g, t in design.image_medium]
+    return replace(design, surfaces=surfaces, object_medium=media, image_medium=tail)

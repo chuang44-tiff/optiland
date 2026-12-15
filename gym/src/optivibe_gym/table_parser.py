@@ -197,6 +197,7 @@ def parse_table(
     object_medium: list[tuple[Glass | None, float]] | None = None,
     check_glass_map: bool = True,
     allowed_glasses: Iterable[tuple[float, float]] = (),
+    image_medium: list[tuple[Glass | None, float]] | None = None,
 ) -> Design:
     """Turn the model's text into a Design under the task's spec.
 
@@ -211,6 +212,9 @@ def parse_table(
             real glasses the map leaves out.
         allowed_glasses: ``(nd, vd)`` of the task's own glasses, accepted even
             when off the glass map.
+        image_medium: The task's fixed specimen-side media behind the last lens
+            (an objective traced from the infinity side), which the model does
+            not write.
 
     Returns:
         The parsed design.
@@ -243,6 +247,7 @@ def parse_table(
         spec=spec,
         surfaces=surfaces,  # type: ignore[arg-type]
         object_medium=list(object_medium or []),
+        image_medium=list(image_medium or []),
     )
 
 

@@ -245,10 +245,20 @@ class Env:
     def _spec_text(self, row: PatentRow, efl: float) -> str:
         """The task spec in the spec phrase."""
         spec = row.design.spec
-        media = ", ".join(
-            f"{t} mm " + (f"n={g.n:.4f} v={g.v:.1f}" if g else "air")
-            for g, t in row.design.object_medium[1:]
-        )
+
+        def describe(layers: list[tuple[Any, float]]) -> str:
+            return ", ".join(
+                f"{t} mm " + (f"n={g.n:.4f} v={g.v:.1f}" if g else "air")
+                for g, t in layers
+            )
+
+        media = describe(row.design.object_medium[1:])
+        if row.design.image_medium:
+            # An objective traced from the infinity side: the cover glass or
+            # immersion layers lie behind the last surface, before the specimen.
+            tail = describe(row.design.image_medium)
+            media = f"{media}; " if media else ""
+            media += f"specimen side, behind the last surface and held: {tail}"
         obj = spec.object_distance
         return self._say(
             "spec",
@@ -400,6 +410,7 @@ class Env:
                         ep.row.design.spec,
                         ep.row.design.object_medium,
                         allowed_glasses=_task_glasses(ep.row),
+                        image_medium=ep.row.design.image_medium,
                     )
                 else:
                     design, _ = apply_edits(
@@ -755,6 +766,7 @@ class Env:
             row.design.object_medium,
             check_glass_map=False,
             allowed_glasses=_task_glasses(row),
+            image_medium=row.design.image_medium,
         )
         return self._converged(row, efl, limits, broken, final)
 

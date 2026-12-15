@@ -44,7 +44,18 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from optivibe_gym.patent_loader import RowError, mark_object_row, num, row_to_design
+from optivibe_gym.patent_loader import (
+    INFINITY_FIRST,
+    NON_LENS_ROLES,
+    OBJECTIVE_CLASSES,
+    SPECIMEN_FIRST,
+    RowError,
+    flip_objective_row,
+    mark_object_row,
+    num,
+    objective_reversal_blocker,
+    row_to_design,
+)
 
 if TYPE_CHECKING:
     from optivibe_gym.design import Design
@@ -109,8 +120,13 @@ def scale_design(design: Design, factor: float) -> Design:
         for s in design.surfaces
     ]
     media = [(g, t * factor) for g, t in design.object_medium]
+    tail = [(g, t * factor) for g, t in design.image_medium]
     return replace(
-        design, surfaces=surfaces, object_medium=media, flags=list(design.flags)
+        design,
+        surfaces=surfaces,
+        object_medium=media,
+        image_medium=tail,
+        flags=list(design.flags),
     )
 
 
@@ -355,7 +371,9 @@ def refocus(
 
     Returns:
         A copy with the last surface's thickness refocused. Infinity-output
-        designs (with a tube lens) are returned unchanged.
+        designs (with a tube lens) are returned unchanged. With a specimen-side
+        stack (``Design.image_medium``) the last lens gap is the working
+        distance: it is refocused from its printed value and the stack is held.
     """
     if design.spec.image_at_infinity:
         return design
@@ -366,8 +384,14 @@ def refocus(
     last = max(len(design.object_medium), 1) + len(design.surfaces) - 1
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        optic.updater.image_solve()
-        paraxial = scalar(optic.surfaces.get_thickness(last))
+        if design.image_medium:
+            # A specimen-side stack (cover glass, immersion) is held as printed:
+            # image_solve would move the surface before the image, the stack's
+            # last flat. The working distance starts from its printed value.
+            paraxial = scalar(optic.surfaces.get_thickness(last))
+        else:
+            optic.updater.image_solve()
+            paraxial = scalar(optic.surfaces.get_thickness(last))
         best = max(paraxial, 0.0)
         try:
             problem = OptimizationProblem()
@@ -721,8 +745,19 @@ def _optimize_to_buildable(
     v: float,
     max_rounds: int,
     has_asph: bool,
+    held_gaps: tuple[int, ...] = (),
 ) -> tuple[list[dict[str, Any]], Any, list[str]]:
     """Chain polish rounds from ``start``; every round is a candidate.
+
+    Args:
+        start: The design to polish.
+        target: EFL to hold.
+        rings: Rays (rings) per wavefront evaluation.
+        v: Vignetting of the clear apertures.
+        max_rounds: Most rounds.
+        has_asph: Whether aspheric terms vary.
+        held_gaps: Indices (into ``start.surfaces``) of the surfaces whose
+            thickness the polish keeps at its start.
 
     Returns:
         The candidates (index 0 is ``start``), the limits that applied and the
@@ -748,6 +783,7 @@ def _optimize_to_buildable(
             for k, s in enumerate(start.surfaces)
             if s.conic != 0 and math.isfinite(s.radius)
         ),
+        held_gaps=tuple(held_gaps),
     )
     limits = scoring.limits_from(start, cfg)
     cands = [_candidate(start, target, cfg, limits.glass_t_min, rings, v)]
@@ -775,6 +811,26 @@ def _optimize_to_buildable(
         ):
             break
     return cands, limits, varied
+
+
+def _round_detail(cand: dict[str, Any], stop: int) -> dict[str, Any]:
+    """One polish round as a table row: WFE, EFL error, rims, buildable, stop gap.
+
+    The stop gap is the stop's distance to the first lens when the stop is the
+    first surface, else its distance from the surface before it.
+    """
+    e = cand["edges"]
+    surfaces = cand["design"].surfaces
+    gap = surfaces[stop].thickness if stop == 0 else surfaces[stop - 1].thickness
+    return {
+        "wfe": cand["wfe"] if math.isfinite(cand["wfe"]) else None,
+        "efl_rel": None if math.isnan(cand["efl_rel"]) else cand["efl_rel"],
+        "min_edge_glass": _jsonable(e)["min_edge_glass"],
+        "min_edge_air": _jsonable(e)["min_edge_air"],
+        "buildable": cand["buildable"],
+        "failed": cand.get("failed", []),
+        "stop_gap_mm": gap,
+    }
 
 
 def _pick_buildable(cands: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -867,6 +923,9 @@ SRC_TEXT = "patent text"
 SRC_CLASS = "class rule"
 SRC_SCAN = "plane scan"
 SRC_EXTERNAL = "class rule (external, behind last lens)"
+# The same rule once the objective is traced from the infinity side: the
+# external stop is the first surface.
+SRC_EXTERNAL_FIRST = "class rule (external, first surface)"
 SRC_FIRST = "first lens surface (no gap)"
 # Objectives with no stated stop get an external stop behind the last lens
 # (owner, 2026-12-14: "put a a stop at the back not on the glass. the diea is
@@ -1173,9 +1232,7 @@ def _row_with_plane(
 def _lens_row_labels(row: dict[str, Any]) -> tuple[list[int], list[str]]:
     """Row indices of the lens surfaces and their patent labels."""
     lens_rows = [
-        k
-        for k, s in enumerate(row["surfaces"])
-        if s.get("role") not in ("object", "object_space")
+        k for k, s in enumerate(row["surfaces"]) if s.get("role") not in NON_LENS_ROLES
     ]
     labels = [
         str(row["surfaces"][k].get("label_in_patent", n + 1))
@@ -1387,6 +1444,7 @@ def stabilise_row(
     optimize: bool = False,
     max_rounds: int = OPT_MAX_ROUNDS,
     stop_reread: dict[str, Any] | None = None,
+    hold_front_gap: bool = False,
 ) -> dict[str, Any]:
     """Stabilise one row.
 
@@ -1416,6 +1474,10 @@ def stabilise_row(
         stop_reread: The JSON of ``stop_reread.py`` (``{id: {"A": ..., "B":
             ..., "agreed": bool}}``); only an agreed entry is used (reading
             A). Optimize mode only.
+        hold_front_gap: Optimize mode, an objective traced from the infinity
+            side whose stop is its first surface: keep the stop's gap to the
+            first lens at its start instead of letting it float (a comparison
+            run; the shipped lens always floats the stop).
 
     Returns:
         A report with ``id``, ``kept``, ``reason``, the chosen stop and focus,
@@ -1441,7 +1503,7 @@ def stabilise_row(
     if any("not structured" in n and "asphere" in n for n in notes or []):
         return {"id": rid, "kept": False, "reason": "load: aspheres not structured"}
     try:
-        loaded = row_to_design(row)
+        loaded = row_to_design(row, reverse=False)
     except (RowError, KeyError, ValueError) as exc:
         return {"id": rid, "kept": False, "reason": f"load: {exc}"}
     base = loaded.design
@@ -1458,15 +1520,7 @@ def stabilise_row(
             "kept": False,
             "reason": f"load: glass off the glass line (surface: nd/vd) {odd}",
         }
-    lens_rows = [
-        k
-        for k, s in enumerate(row["surfaces"])
-        if s.get("role") not in ("object", "object_space")
-    ]
-    labels = [
-        str(row["surfaces"][k].get("label_in_patent", n + 1))
-        for n, k in enumerate(lens_rows)
-    ]
+    lens_rows, labels = _lens_row_labels(row)
     flags = [f for f in base.flags if not f.startswith("stop:")]
     flags += [f"contact pair merged: surfaces {m}" for m in merged]
     if scaled:
@@ -1499,6 +1553,50 @@ def stabilise_row(
     hint_text = _stop_hint_text(row)
     flags.append(f"stop: plane {labels[stop]} from {source}")
 
+    # Objectives are traced from the infinity side (specimen last). The stop was
+    # placed in the patent order, where the stated distances and labels mean
+    # what the patent says; the reversal carries it along.
+    reversed_row = False
+    if loaded.lens_class in OBJECTIVE_CLASSES and row.get("orientation") == (
+        SPECIMEN_FIRST
+    ):
+        why = objective_reversal_blocker(row)
+        if why is not None:
+            flags.append(why)
+        else:
+            row = copy.deepcopy(row)
+            for n, k in enumerate(lens_rows):
+                row["surfaces"][k]["is_stop"] = n == stop
+            row = flip_objective_row(row)
+            base = row_to_design(row).design
+            lens_rows, labels = _lens_row_labels(row)
+            stop = next(i for i, sf in enumerate(base.surfaces) if sf.is_stop)
+            before = stop - 1
+            stop_gap = [
+                labels[before] if before >= 0 else None,
+                labels[stop + 1] if stop + 1 < len(labels) else None,
+            ]
+            stop_distance = (
+                base.surfaces[stop].thickness
+                if before < 0
+                else base.surfaces[before].thickness
+            )
+            if source == SRC_EXTERNAL:
+                source = SRC_EXTERNAL_FIRST
+            reversed_row = True
+            flags.append(f"objective traced from the infinity side: {INFINITY_FIRST}")
+            from optivibe_gym.to_optiland import to_optic, unaimable_chief_field
+
+            bad_hy = unaimable_chief_field(to_optic(base))
+            if bad_hy is not None:
+                return {
+                    "id": rid,
+                    "kept": False,
+                    "reason": f"chief ray cannot be aimed at field {bad_hy:g}",
+                    "stop_label": labels[stop],
+                    "stop_source": source,
+                }
+
     final = refocus(with_stop(base, stop), rings, vignetting=vignetting)
     wfe = _wfe_total(final, rings, vignetting)
     opt_info: dict[str, Any] | None = None
@@ -1507,9 +1605,11 @@ def stabilise_row(
 
         target = abs(objective_efl(base))
         has_asph = any(sf.asph or sf.conic != 0 for sf in base.surfaces)
+        held = (stop,) if hold_front_gap and reversed_row and stop == 0 else ()
         cands, limits, varied = _optimize_to_buildable(
-            final, target, rings, vignetting, max_rounds, has_asph
+            final, target, rings, vignetting, max_rounds, has_asph, held
         )
+        by_round = [_round_detail(c, stop) for c in cands]
         picked = _pick_buildable(cands)
         if picked is None:
             close_c = min(cands, key=lambda c: (c["violation"], c["wfe"]))
@@ -1520,6 +1620,7 @@ def stabilise_row(
                 "stop_label": labels[stop],
                 "stop_source": source,
                 "rounds": len(cands) - 1,
+                "by_round": by_round,
                 "closest": {
                     "wfe_waves": close_c["wfe"]
                     if math.isfinite(close_c["wfe"])
@@ -1555,6 +1656,8 @@ def stabilise_row(
             "wfe_by_round": [
                 c["wfe"] if math.isfinite(c["wfe"]) else None for c in cands
             ],
+            "by_round": by_round,
+            "front_gap_held": bool(held),
             **_max_changes(base, final, varied),
         }
     last_before = base.surfaces[-1].thickness
@@ -1580,7 +1683,11 @@ def stabilise_row(
         ]
     # Eyepieces are traced from the eye like a camera lens but keep the wave gate
     # (owner, 2026-12-10): the full-frame scaling means nothing for them.
-    if is_camera(base) and loaded.lens_class != "eyepiece":
+    if (
+        is_camera(base)
+        and loaded.lens_class != "eyepiece"
+        and loaded.lens_class not in OBJECTIVE_CLASSES
+    ):
         # Optimize mode keeps the chosen lens at its own focus: the MTF gate
         # judges it as is, with no focus search (owner 2026-12-14: "yeah MTF
         # refocusing is not really need.").
@@ -1625,6 +1732,9 @@ def stabilise_row(
     }
     out["stabilised"]["stop_gap"] = stop_gap
     out["stabilised"]["stop_distance_mm"] = stop_distance
+    if reversed_row:
+        out["stabilised"]["orientation"] = INFINITY_FIRST
+        out["stabilised"]["field_rule"] = out["spec"]["field"]["rule"]
     if vignetting is not None:
         out["stabilised"]["vignetting"] = vignetting
         out["stabilised"]["clear_apertures"] = report["clear_apertures"]

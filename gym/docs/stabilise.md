@@ -1,6 +1,6 @@
 # Stabilise
 
-Canonical definition. Last updated 2026-12-14.
+Canonical definition. Last updated 2026-12-15.
 
 **Status:** the rules below were ruled by the owner on 2026-12-14. The implementation is in progress. The default mode of `gym/src/optivibe_gym/stabilise.py` is the old setup-only behaviour; the optimize mode is being built. Build brief: `briefs/2026-12-14-stabilise-optimize-build-brief.md`.
 
@@ -47,7 +47,7 @@ Every lens is traced with real (robust) ray aiming, never paraxial aiming (`to_o
 
    **Stated behind the last lens:** `between k and image plane` (re-read or text) puts the plane in the image-side space, at the printed distance (scaled, floored at 0.1 mm, no rear limit) or at 0.1 mm if none printed.
 
-   **External stop for objectives:** `microscope-dry` and `microscope-immersion` rows with no stated stop get an external stop plane behind the last lens, 0.1 mm from its vertex, never on the glass (owner: "put a a stop at the back not on the glass. the diea is that external stop (input hole of objective body). lEt it floow to be like stop s1 s2 etc...."). It is a surface of its own; the gap between the last lens and the plane is an ordinary air-gap variable of the polish (0.1 mm floor, edge operand). For an infinity-corrected objective the null last thickness moves to the plane row untouched, so the row still reloads with its tube lens. `stop_source` is `class rule (external, behind last lens)`; `stop_gap` is `[<last label>, "image"]`. This replaces the plane scan for objectives; it needs no internal air gap.
+   **External stop for objectives:** `microscope-dry` and `microscope-immersion` rows with no stated stop get an external stop plane behind the last lens, 0.1 mm from its vertex, never on the glass (owner: "put a a stop at the back not on the glass. the diea is that external stop (input hole of objective body). lEt it floow to be like stop s1 s2 etc...."). It is a surface of its own; the gap between the last lens and the plane is an ordinary air-gap variable of the polish (0.1 mm floor, edge operand). For an infinity-corrected objective the null last thickness moves to the plane row untouched, so the row still reloads with its tube lens. `stop_source` is `class rule (external, behind last lens)`; `stop_gap` is `[<last label>, "image"]`. This replaces the plane scan for objectives; it needs no internal air gap. Since the reversal (rule 11) this plane is the objective's FIRST surface, `stop_source` is `class rule (external, first surface)`, and the null last thickness no longer exists (the specimen is the image).
 
    The row, the report and `out["stabilised"]` record `stop_source` (`table plane`, `stop reread`, `patent text`, `class rule`, `plane scan`), `stop_gap` (the patent labels either side of the plane) and `stop_distance_mm` (from the front surface). The inserted row is labelled `stop` and the neighbouring air parts are ordinary air-gap variables in the polish (0.1 mm floor), so the iris may slide in its gap. A lens with no air gap that can hold the plane is dropped with `stop: no internal air gap can hold the stop plane`. Evidence (real aiming, v = 0.7): the scan put the Nikon stop inside the rear cemented doublet (3.70 waves) and the camera MTF gate failed; a plane in the 15.70 mm central gap gives 5.77 waves at the midpoint and passes the MTF gate. 
 
@@ -82,6 +82,121 @@ Every lens is traced with real (robust) ray aiming, never paraxial aiming (`to_o
 9. **Edge and centre minimums (optimize mode only).** Owner, 2026-12-14: "2: yes we can do that this is a good choice". At the clear rim, a glass edge must be >= 0.5 mm, an internal air edge >= 0.1 mm, and an internal air gap centre >= 0.1 mm (constants `EDGE_MIN_GLASS_MM`, `EDGE_MIN_AIR_MM`, `CENTER_MIN_AIR_MM` in `stabilise.py`; lens units). New `ScoreConfig` fields `edge_min_glass`, `edge_min_air`, `center_min_air` (default 0.0, appended last, left out of `measure_key` at 0.0) carry them. The polish uses them as the `min_val` of the edge operands and as the floor `min(center_min_air, start)` of each internal air thickness variable (a gap that starts below the minimum may stay but not shrink). The buildable check applies the same limits, each with the 1e-3 mm tolerance; the drop reason stays `not buildable after stabilise` and `closest` lists `failed_limits` and the `limits`. Centre glass keeps its `glass_t_min` rule. The last thickness (the image distance) is not an internal gap and is not limited. The default mode and the default `ScoreConfig` are unchanged.
 
 10. **No MTF refocus (optimize mode only).** Owner, 2026-12-14: "yeah MTF refocusing is not really need." The written lens is the chosen candidate at its own focus (its last gap from the WFE refocus). The camera MTF gate measures that lens at shift 0 (`camera_mtf(..., refocus=False)`); the report's `focus_shift` is 0.0 and no shift is added to the last thickness. Evidence for the change: the old shift made the written lens worse than the chosen one (retrofocus US8000035-ex3 6.54 -> 13.05 waves; double-Gauss US5139342-ex1 2.854 -> 3.131; telephoto US20020048092-ex1 1.381 -> 1.547). The default mode still searches and writes the shift.
+
+11. **Objectives are traced from the infinity side (specimen last).** Owner, 2026-12-14: "ahhhh making specimen last."; "yes run it. this so we can have angle for field and collindated light in". `microscope-dry` and `microscope-immersion` rows that are infinity-corrected and marked `orientation: "object side first"` are reversed at load (`patent_loader.flip_objective_row`, `row_to_design(..., reverse=True)`). A row with no `orientation`, a finite-conjugate row (flagged `objective not reversed: finite-conjugate row, left as printed`) and every other class are left as they are. Build brief: `briefs/2026-12-14-objective-reverse-brief.md` with its Amendment 1.
+
+    - **The reversal.** Surface order reversed; each radius and each aspheric coefficient negated (a printed string stays a string, so flipping twice is byte-exact; the conic is unchanged); the medium and thickness after each surface are those that were before it. The specimen-side rows (cover glass, immersion liquid, working distance) become the last gaps: the working distance is the last lens surface's own thickness, the flat interfaces behind it are `image_space` rows (`Design.image_medium`, fixed, never varied, outside the edge and rim checks), and the specimen plane is the image. No ideal tube surface. The row is written `orientation: "infinity side first"` with an `objective_reversal` record (the original spec, the specimen row and the patent's last gap), so flipping again restores the patent order exactly; the loader keys on `orientation`, so a reversed row loads as it is.
+    - **Spec.** `EPD = 2 * EFL * NA` (Abbe sine condition; the printed NA already includes the immersion index; EFL is the paraxial focal length 1/phi, identical in both directions, to 1e-9). Field: half-angle `atan((FN / 2) / f_tube)` (FN default 22, f_tube printed or 180) for a field printed as an image height or not printed; `atan(h / EFL)` for a field printed as a specimen (object) height. The rule used is written in `spec.field.rule` and `stabilised.field_rule`. Check (all 62 reversed rows, stop 0.1 mm in front): the paraxial marginal ray at the specimen has the printed NA to 1e-3 in all 62; the real marginal ray (pupil edge, field 0) has it to 1e-3 in 23, within 0.5 percent in 29 more, at 0.73 percent low in JP5993250-ex4, and 4 to 11 percent low in 7 rows (US11402619-ex1, JP2019191273-ex5, US11454796-ex1, US20060203354-ex1, JP7107525-ex1, -ex3, -ex4); 2 rows with NA 1.6 (US9323036-ex3, JP2013235246-ex3) do not trace at the pupil edge.
+    - **Polish.** The last lens gap (working distance) and every lens gap vary as before; the stack behind it is held. `f2_range` of the lens range scales with the index of the medium after the last lens, so its target is `EFL * n` (immersion). The camera MTF gate is not used for objectives (the wave gate stays), `refocus` sets the working distance (the last lens gap) from its printed value and holds the stack behind it.
+    - **The stop** (Amendment 1; owner, 2026-12-15: "for clear stop locations with objective we put them at the stop location base on patent"; "yes the stop gaps can float. always let the stop float agian only exception is singlet"). The stop is chosen in the patent order, where printed distances and labels mean what the patent says, and the reversal carries the plane along. A stated stop (table plane, agreed agy re-read, patent text) is placed at the patent's location (a stated distance keeps its distance) and then floats in its gap with the 0.1 mm floor. With no stated stop (all 82 microscope rows in the 12-14 re-read), the external stop is a floating plane as the FIRST surface, 0.1 mm from the first lens vertex, `stop_source: "class rule (external, first surface)"`. `stop_gap` is `[null, <first lens label>]` and `stop_distance_mm` the gap to the first lens vertex; for an inside stop the gap is the labels either side in written order and the distance is from the surface before it.
+    - **Free against held front gap.** `stabilise_row(..., hold_front_gap=True)` (a comparison run, via `PolishConfig.held_gaps`) keeps the front stop gap at its start. The shipped lens always floats. Every round's WFE, EFL error, least glass / air edge, buildable flag and stop gap are written to `optimize.by_round` (and to the drop report). Measured numbers are below.
+
+### Objectives: free against held front gap (measured 2026-12-15)
+
+Real aiming, vignetting 0.7, optimize mode, at most 8 rounds (a run stops earlier when a buildable lens improves by under 1 percent). Round 0 is the lens after the stop is placed and the working distance (the last lens gap, the specimen-side stack held) is refocused, before any polish. The rows were picked by measuring round 0 of all 64 loadable rows with `max_rounds=0`: 17 of 64 are buildable as printed (that count includes JP2010224477-ex2, a finite-conjugate row left unreversed; of the immersion rows only US7889433-ex5 and ex6 are buildable as printed, the others miss the 0.5 mm glass edge at the vignetted rim). Picked: the first dry row; a mid-NA immersion row that fails two limits (US5798869-ex1); a high-NA immersion row (US7486445-ex1, NA 1.4, glass edge -0.19 mm as printed); and the hand-flip reference US6128139-ex2 (EFL 19.9523 as hand-flipped, EPD 9.976, half-angle 3.148 deg here against 3.156 by hand: this build uses atan((FN/2)/f_tube) with the default FN 22 and f_tube 200, the hand flip used the object height 1.1 mm over the paraxial EFL; WFE round 0 0.093 against 0.096).
+
+Neither choice wins everywhere. The free gap fails the high-NA row US7486445-ex1 (the glass rim runs to -11 mm and the lens flares at the front; WFE 6.9 waves at round 8) while the held gap reaches one buildable round (7, WFE 1.51; the other rounds fail the glass edge, 8 is back at 0.49 mm). On US5798869-ex1 it is the other way round: the free gap is buildable from round 3 (stop gap opens to 1.1 mm, WFE 1.10) and the held gap is never buildable (air edge stays below 0, WFE 3.4). On the two dry rows both behave alike and the stop gap stays at its 0.1 mm floor. The shipped lens floats (owner rule), so US7486445-ex1 is dropped at 8 rounds; the held numbers are reported beside it for the owner's decision.
+
+Patent-order WFE (the drawing's first panel) is not comparable with round 0 of the reversed lens when the working distance is off: the patent order keeps the printed object distance and has no refocus. On US6128139-ex2 the printed distance 6.503 mm gives 0.883 waves; 6.553 mm gives 0.142; the reversed round 0 refocuses to 6.561 mm and gives 0.093 (printed distance held: 0.787 at 6.511 mm). A defocus of 0.05 mm at NA 0.25 is about 0.8 waves RMS.
+
+**US11067782-ex1** (dry, NA 0.4, EFL 18, buildable as printed)
+
+FREE front gap, row kept:
+
+| round | WFE (waves) | EFL error | min glass edge (mm) | min air edge (mm) | buildable | stop gap (mm) |
+|---|---|---|---|---|---|---|
+| 0 | 0.065 | +0.0e+00 | 1.61 | 1.12 | yes | 0.1000 |
+| 1 | 0.065 | +3.2e-09 | 1.61 | 1.12 | yes | 0.1000 |
+
+HELD front gap, row kept:
+
+| round | WFE (waves) | EFL error | min glass edge (mm) | min air edge (mm) | buildable | stop gap (mm) |
+|---|---|---|---|---|---|---|
+| 0 | 0.065 | +0.0e+00 | 1.61 | 1.12 | yes | 0.1000 |
+| 1 | 0.060 | +1.1e-09 | 1.62 | 1.12 | yes | 0.1000 |
+| 2 | 0.057 | +1.4e-09 | 1.62 | 1.12 | yes | 0.1000 |
+| 3 | 0.055 | +5.0e-10 | 1.63 | 1.12 | yes | 0.1000 |
+| 4 | 0.054 | +6.9e-10 | 1.63 | 1.12 | yes | 0.1000 |
+| 5 | 0.054 | +6.8e-10 | 1.63 | 1.12 | yes | 0.1000 |
+
+
+**US5798869-ex1** (immersion, NA 1.0, EFL 5.0, NOT buildable as printed (edge glass, edge air))
+
+FREE front gap, row kept:
+
+| round | WFE (waves) | EFL error | min glass edge (mm) | min air edge (mm) | buildable | stop gap (mm) |
+|---|---|---|---|---|---|---|
+| 0 | 0.195 | +0.0e+00 | 0.34 | -1.07 | no: edge_glass, edge_air | 0.1000 |
+| 1 | 1.188 | -2.4e-06 | 0.49 | 0.10 | no: edge_glass, edge_air | 1.1011 |
+| 2 | 1.114 | -4.1e-07 | 0.50 | 0.10 | no: edge_glass, edge_air | 1.1042 |
+| 3 | 1.102 | +3.1e-07 | 0.50 | 0.10 | yes | 1.1047 |
+| 4 | 1.102 | +7.4e-07 | 0.50 | 0.10 | yes | 1.1077 |
+
+HELD front gap, row DROPPED (not buildable after stabilise):
+
+| round | WFE (waves) | EFL error | min glass edge (mm) | min air edge (mm) | buildable | stop gap (mm) |
+|---|---|---|---|---|---|---|
+| 0 | 0.195 | +0.0e+00 | 0.34 | -1.07 | no: edge_glass, edge_air | 0.1000 |
+| 1 | 9.357 | -1.8e-04 | 0.51 | -0.72 | no: edge_air | 0.1000 |
+| 2 | 4.816 | +2.1e-05 | 0.51 | -0.50 | no: edge_air | 0.1000 |
+| 3 | 4.975 | +1.9e-04 | 0.49 | -0.43 | no: edge_glass, edge_air | 0.1000 |
+| 4 | 2.930 | -1.5e-05 | 0.47 | -0.29 | no: edge_glass, edge_air | 0.1000 |
+| 5 | 3.149 | -2.0e-05 | 0.48 | -0.26 | no: edge_glass, edge_air | 0.1000 |
+| 6 | 3.329 | +9.0e-06 | 0.49 | -0.23 | no: edge_glass, edge_air | 0.1000 |
+| 7 | 3.342 | +1.3e-05 | 0.49 | -0.22 | no: edge_glass, edge_air | 0.1000 |
+| 8 | 3.360 | +6.2e-06 | 0.50 | -0.21 | no: edge_glass, edge_air | 0.1000 |
+
+
+**US7486445-ex1** (immersion, NA 1.4, EFL 3.0, high NA, NOT buildable as printed (edge glass))
+
+FREE front gap, row DROPPED (not buildable after stabilise):
+
+| round | WFE (waves) | EFL error | min glass edge (mm) | min air edge (mm) | buildable | stop gap (mm) |
+|---|---|---|---|---|---|---|
+| 0 | 0.122 | +0.0e+00 | -0.19 | 0.55 | no: edge_glass | 0.1000 |
+| 1 | 0.609 | +2.3e-07 | 0.24 | 0.61 | no: edge_glass | 0.1000 |
+| 2 | 1.034 | +4.2e-07 | -0.05 | 0.65 | no: edge_glass | 0.1000 |
+| 3 | 1.605 | +1.1e-06 | 0.23 | 0.59 | no: edge_glass | 0.1000 |
+| 4 | 1.122 | +5.0e-07 | -5.89 | 0.50 | no: edge_glass | 0.1001 |
+| 5 | 4.214 | +6.8e-06 | -11.44 | 0.31 | no: edge_glass | 0.1001 |
+| 6 | 6.520 | -4.4e-05 | -2.22 | 0.32 | no: edge_glass | 0.1001 |
+| 7 | 5.391 | +8.1e-06 | -10.04 | 0.29 | no: edge_glass | 0.1001 |
+| 8 | 6.852 | +9.4e-07 | -11.06 | 0.29 | no: edge_glass | 0.1001 |
+
+HELD front gap, row kept:
+
+| round | WFE (waves) | EFL error | min glass edge (mm) | min air edge (mm) | buildable | stop gap (mm) |
+|---|---|---|---|---|---|---|
+| 0 | 0.122 | +0.0e+00 | -0.19 | 0.55 | no: edge_glass | 0.1000 |
+| 1 | 0.261 | +2.2e-06 | -0.20 | 0.63 | no: edge_glass | 0.1000 |
+| 2 | 0.392 | +5.5e-08 | -0.97 | 0.44 | no: edge_glass | 0.1000 |
+| 3 | 0.330 | +6.8e-08 | 0.11 | 0.47 | no: edge_glass | 0.1000 |
+| 4 | 0.590 | +1.3e-07 | -1.20 | 0.40 | no: edge_glass | 0.1000 |
+| 5 | 0.577 | +2.1e-07 | -2.14 | 0.40 | no: edge_glass | 0.1000 |
+| 6 | 1.780 | +1.2e-06 | 0.43 | 0.49 | no: edge_glass | 0.1000 |
+| 7 | 1.513 | +9.6e-07 | 0.55 | 0.46 | yes | 0.1000 |
+| 8 | 1.299 | +6.8e-07 | 0.49 | 0.42 | no: edge_glass | 0.1000 |
+
+
+**US6128139-ex2** (dry, NA 0.25, EFL 19.95, the hand-flip reference, buildable as printed)
+
+FREE front gap, row kept:
+
+| round | WFE (waves) | EFL error | min glass edge (mm) | min air edge (mm) | buildable | stop gap (mm) |
+|---|---|---|---|---|---|---|
+| 0 | 0.093 | +0.0e+00 | 1.93 | 0.63 | yes | 0.1000 |
+| 1 | 0.090 | +5.0e-07 | 1.92 | 0.63 | yes | 0.1000 |
+| 2 | 0.089 | +5.2e-08 | 1.92 | 0.63 | yes | 0.1000 |
+| 3 | 0.089 | -3.7e-08 | 1.93 | 0.63 | yes | 0.1000 |
+
+HELD front gap, row kept:
+
+| round | WFE (waves) | EFL error | min glass edge (mm) | min air edge (mm) | buildable | stop gap (mm) |
+|---|---|---|---|---|---|---|
+| 0 | 0.093 | +0.0e+00 | 1.93 | 0.63 | yes | 0.1000 |
+| 1 | 0.090 | +4.2e-09 | 1.92 | 0.63 | yes | 0.1000 |
+| 2 | 0.089 | +1.7e-09 | 1.92 | 0.63 | yes | 0.1000 |
+| 3 | 0.089 | +1.8e-08 | 1.92 | 0.63 | yes | 0.1000 |
 
 ## Worked example: US11500175-ex1
 

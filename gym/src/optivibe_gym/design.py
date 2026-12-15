@@ -99,12 +99,20 @@ class Design:
             as ``(glass, thickness)`` pairs; ``glass`` None means air. The
             first pair starts at the object.
         flags: Placeholder or assumption notes collected while building.
+        image_medium: Fixed flat media between the last lens surface's gap and
+            the image, as ``(glass, thickness)`` pairs: each pair is one flat
+            surface followed by that medium for that thickness. Used by an
+            objective traced from the infinity side, whose specimen side
+            (cover glass, immersion layers) lies behind the last lens; the
+            last lens surface's own thickness is then the working distance.
+            Never varied, never part of the edge or rim checks.
     """
 
     spec: SystemSpec
     surfaces: list[Surface]
     object_medium: list[tuple[Glass | None, float]] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)
+    image_medium: list[tuple[Glass | None, float]] = field(default_factory=list)
 
     @property
     def stop_index(self) -> int | None:

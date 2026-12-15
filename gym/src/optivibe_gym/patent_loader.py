@@ -7,6 +7,7 @@ on an assumption can be told apart on the dashboard.
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 from dataclasses import dataclass, field
@@ -28,6 +29,17 @@ CLASS_DEFAULTS: dict[str, dict[str, Any]] = {
     "microscope-immersion": {"tube_lens_efl": 180.0, "field_number": 22.0},
     "tube-lens": {"field_number": 22.0},
 }
+
+
+# Objectives are stored specimen first (the patent's own order) and loaded
+# from the infinity side (owner, 2026-12-14: "making specimen last"). The row's
+# ``orientation`` says which order its surfaces are in.
+SPECIMEN_FIRST = "object side first"
+INFINITY_FIRST = "infinity side first"
+OBJECTIVE_CLASSES = ("microscope-dry", "microscope-immersion")
+# Rows that are not lens surfaces: the specimen side as printed, and the same
+# flat specimen-side media written behind the last lens.
+NON_LENS_ROLES = ("object", "object_space", "image_space")
 
 
 class RowError(ValueError):
@@ -153,7 +165,230 @@ def mark_object_row(row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
-def row_to_design(row: dict[str, Any], stop_index: int | None = None) -> PatentRow:
+def _negated(value: Any) -> Any:
+    """A printed radius or coefficient with its sign flipped; inf stays as is.
+
+    A printed string stays a string (``"12.5"`` and ``"-12.5"`` swap), so that
+    flipping twice returns the row byte for byte.
+    """
+    v = num(value)
+    if v is None or math.isinf(v):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if text[0] in "-\u2212":
+            return text[1:]
+        return "-" + text.lstrip("+")
+    return -v
+
+
+def _object_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """The marked rows of a specimen-first row (see ``mark_object_row``)."""
+    return mark_object_row(row)["surfaces"]
+
+
+def _infinity_corrected(row: dict[str, Any]) -> bool:
+    """Whether a specimen-first objective row ends at the tube lens."""
+    rows = _object_rows(row)
+    last_t = num(rows[-1].get("thickness")) if rows else None
+    if (row.get("spec") or {}).get("last_thickness_is") == "image_at_infinity":
+        return True
+    return last_t is None or last_t < 0
+
+
+def objective_reversal_blocker(row: dict[str, Any]) -> str | None:
+    """Why a specimen-first objective row cannot be reversed, or None.
+
+    Args:
+        row: The parsed JSON row.
+
+    Returns:
+        A short reason, or None when ``flip_objective_row`` applies.
+    """
+    rows = _object_rows(row)
+    spec = row.get("spec") or {}
+    roles = [r.get("role") in ("object", "object_space") for r in rows]
+    if not rows or not roles[0] or roles != sorted(roles, reverse=True):
+        return "objective not reversed: specimen-side rows are not first"
+    if sum(roles) == len(rows):
+        return "objective not reversed: no lens surfaces"
+    if not _infinity_corrected(row):
+        return "objective not reversed: finite-conjugate row, left as printed"
+    ap = spec.get("aperture") or {}
+    if ap.get("type") != "object_NA" or num(ap.get("value")) is None:
+        return "objective not reversed: aperture is not an object-side NA"
+    fld = spec.get("field") or {}
+    if fld.get("max") is not None and (
+        fld.get("type") not in ("image_height", "object_height")
+        or num(fld.get("max")) is None
+    ):
+        return "objective not reversed: field type not supported"
+    return None
+
+
+def reversed_spec(row: dict[str, Any], efl: float) -> tuple[dict[str, Any], str]:
+    """The spec block of an objective traced from the infinity side.
+
+    Aperture: ``EPD = 2 * EFL * NA`` (Abbe sine condition; the NA as printed
+    already includes the immersion index). Field: the half-angle on the
+    infinity side, ``atan((FN / 2) / f_tube)`` for a field printed as an image
+    height or not printed (FN default 22, f_tube printed or 180), or
+    ``atan(h / EFL)`` for a field printed as a specimen (object) height ``h``.
+
+    Args:
+        row: The specimen-first JSON row.
+        efl: Paraxial focal length of the lens, in the row's units.
+
+    Returns:
+        The new ``spec`` block and the field rule used (``"FN/2 over f_tube"``
+        or ``"object height over EFL"``).
+    """
+    spec = copy.deepcopy(row.get("spec") or {})
+    defaults = CLASS_DEFAULTS.get(row.get("lens_class", ""), {})
+    na = num((spec.get("aperture") or {}).get("value"))
+    fld = spec.get("field") or {}
+    tube = num(spec.get("tube_lens_efl")) or defaults.get("tube_lens_efl")
+    fmax = num(fld.get("max"))
+    if fld.get("type") == "object_height" and fmax is not None:
+        angle, rule = math.atan(fmax / efl), "object height over EFL"
+    else:
+        half_fn = fmax if fmax is not None else defaults.get("field_number", 22.0) / 2
+        angle, rule = math.atan(half_fn / tube), "FN/2 over f_tube"
+    spec["aperture"] = {
+        "type": "EPD",
+        "value": 2.0 * efl * na,
+        "rule": "2 * EFL * NA (sine condition)",
+        "object_NA": na,
+    }
+    spec["field"] = {
+        "type": "half_angle_deg",
+        "max": math.degrees(angle),
+        "rule": rule,
+    }
+    spec["conjugate"] = "infinity"
+    spec["last_thickness_is"] = "working_distance"
+    return spec, rule
+
+
+def flip_objective_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Reverse an objective row between specimen first and infinity side first.
+
+    Specimen first to infinity side first: the surface order is reversed, each
+    radius and each aspheric coefficient is negated (the sag changes sign; the
+    conic does not), the medium after each surface becomes the medium that was
+    before it and the thicknesses are re-paired with it. The specimen-side rows
+    (``object`` / ``object_space``) become flat ``image_space`` rows behind the
+    last lens, and the specimen plane is the image. The spec becomes an
+    entrance-pupil diameter and a half-angle (``reversed_spec``); the original
+    spec, the specimen row and the patent's last gap are kept in
+    ``objective_reversal`` so the flip undoes itself exactly.
+
+    Applied to an infinity-side-first row it restores the patent order.
+
+    Args:
+        row: The parsed JSON row; not modified.
+
+    Returns:
+        The flipped row.
+
+    Raises:
+        RowError: If the row cannot be reversed (``objective_reversal_blocker``)
+            or the reversal record is missing.
+    """
+    if row.get("orientation") == INFINITY_FIRST:
+        return _unflip(row)
+    why = objective_reversal_blocker(row)
+    if why:
+        raise RowError(why)
+    rows = _object_rows(row)
+    n = len(rows) - 1
+    first_lens = next(
+        i for i, r in enumerate(rows) if r.get("role") not in ("object", "object_space")
+    )
+    flat = row_to_design(row, reverse=False).design
+    from optivibe_gym.to_optiland import objective_efl
+
+    spec, _ = reversed_spec(row, abs(objective_efl(flat)))
+    out = copy.deepcopy({k: v for k, v in row.items() if k != "surfaces"})
+    flipped = []
+    for p in range(n, 0, -1):
+        s, prev = copy.deepcopy(rows[p]), rows[p - 1]
+        s["radius"] = _negated(s.get("radius"))
+        if s.get("asphere"):
+            block = s["asphere"]
+            block["coeffs"] = {
+                k: _negated(v) for k, v in (block.get("coeffs") or {}).items()
+            }
+        s["thickness"] = copy.deepcopy(prev.get("thickness"))
+        s["material"] = copy.deepcopy(prev["material"])
+        if "cemented_to_next" in s:
+            s["cemented_to_next"] = bool(prev.get("cemented_to_next"))
+        if p < first_lens:
+            s["role"] = "image_space"
+        else:
+            s.pop("role", None)
+        flipped.append(s)
+    out["surfaces"] = flipped
+    out["orientation"] = INFINITY_FIRST
+    out["spec"] = spec
+    out["objective_reversal"] = {
+        "orientation": row.get("orientation"),
+        "spec": copy.deepcopy(row.get("spec")),
+        "object_row": copy.deepcopy(rows[0]),
+        "last_row": {
+            "thickness": copy.deepcopy(rows[n].get("thickness")),
+            "material": copy.deepcopy(rows[n]["material"]),
+            "cemented_to_next": rows[n].get("cemented_to_next"),
+        },
+    }
+    return out
+
+
+def _unflip(row: dict[str, Any]) -> dict[str, Any]:
+    """The patent-order row of a reversed objective row (see ``flip_objective_row``)."""
+    rec = row.get("objective_reversal")
+    if not rec:
+        raise RowError("reversed objective row has no reversal record")
+    rows = row["surfaces"]
+    n = len(rows)
+    back = []
+    for p in range(n, 0, -1):
+        s = copy.deepcopy(rows[n - p])
+        s["radius"] = _negated(s.get("radius"))
+        if s.get("asphere"):
+            block = s["asphere"]
+            block["coeffs"] = {
+                k: _negated(v) for k, v in (block.get("coeffs") or {}).items()
+            }
+        # The gap after patent surface p sits on the next written row.
+        src = rows[n - p - 1] if p < n else rec["last_row"]
+        s["thickness"] = copy.deepcopy(src.get("thickness"))
+        s["material"] = copy.deepcopy(src["material"])
+        if "cemented_to_next" in s:
+            s["cemented_to_next"] = (
+                bool(rows[n - p - 1].get("cemented_to_next"))
+                if p < n
+                else rec["last_row"].get("cemented_to_next")
+            )
+        if s.get("role") == "image_space":
+            s["role"] = "object_space"
+        back.append(s)
+    # The loop built P_n first; the patent order starts at P_1.
+    back.reverse()
+    obj = copy.deepcopy(rec["object_row"])
+    obj["thickness"] = copy.deepcopy(rows[n - 1].get("thickness"))
+    obj["material"] = copy.deepcopy(rows[n - 1]["material"])
+    out = copy.deepcopy({k: v for k, v in row.items() if k != "surfaces"})
+    out["surfaces"] = [obj, *back]
+    out["orientation"] = rec["orientation"]
+    out["spec"] = copy.deepcopy(rec["spec"])
+    del out["objective_reversal"]
+    return out
+
+
+def row_to_design(
+    row: dict[str, Any], stop_index: int | None = None, reverse: bool = True
+) -> PatentRow:
     """Convert one JSONL row to a PatentRow.
 
     Args:
@@ -162,6 +397,13 @@ def row_to_design(row: dict[str, Any], stop_index: int | None = None) -> PatentR
             surface). Overrides the row; required when the patent states none
             unless a placeholder is acceptable, in which case pass None and
             the first lens surface is used and flagged.
+        reverse: Load an infinity-corrected objective row (class
+            ``microscope-dry`` / ``microscope-immersion`` whose ``orientation``
+            is ``"object side first"``) from the infinity side: collimated
+            light in, specimen last, no ideal focusing surface
+            (``flip_objective_row``). A row already ``"infinity side first"``
+            loads as it is. False loads the patent order (the stabilise
+            pass places the stop there before reversing).
 
     Returns:
         The loaded row.
@@ -170,18 +412,36 @@ def row_to_design(row: dict[str, Any], stop_index: int | None = None) -> PatentR
         RowError: If the row cannot describe a lens.
     """
     flags: list[str] = []
+    original = row
     line = row.get("index_line") or "d"
     if line not in ("d", "e"):
         raise RowError(f"unsupported index line {line!r}")
     lens_class = row.get("lens_class", "")
     defaults = CLASS_DEFAULTS.get(lens_class, {})
+    if (
+        reverse
+        and lens_class in OBJECTIVE_CLASSES
+        and row.get("orientation") == SPECIMEN_FIRST
+    ):
+        why = objective_reversal_blocker(row)
+        if why is None:
+            row = flip_objective_row(row)
+        else:
+            flags.append(why)
+    from_infinity = row.get("orientation") == INFINITY_FIRST
     rows = mark_object_row(row)["surfaces"]
 
     object_medium: list[tuple[Glass | None, float]] = []
+    image_medium: list[tuple[Glass | None, float]] = []
     lens_rows = []
     for i, s in enumerate(rows):
         role = s.get("role")
-        if role in ("object", "object_space"):
+        if role == "image_space":
+            t = num(s.get("thickness"))
+            if t is None or not math.isfinite(t):
+                raise RowError(f"surface {i}: specimen-side thickness missing")
+            image_medium.append((_glass(s["material"], line, flags, f"s{i}"), t))
+        elif role in ("object", "object_space"):
             t = num(s.get("thickness"))
             if t is None or not math.isfinite(t):
                 if role == "object":
@@ -229,13 +489,21 @@ def row_to_design(row: dict[str, Any], stop_index: int | None = None) -> PatentR
 
     spec_row = row.get("spec") or {}
     last_t = num(rows[-1].get("thickness")) if rows else None
+    if from_infinity:
+        # The last lens gap (or the flat specimen rows behind it) ends at the
+        # specimen: a stated distance, never "to the tube lens".
+        last_t = num(lens_rows[-1][1].get("thickness"))
     # A missing or negative last thickness means "to the tube lens" only for
     # classes that have one (microscope objectives). Elsewhere it is unknown
     # and the stabilise pass refocuses it.
-    infinity_out = (last_t is None or last_t < 0) and "tube_lens_efl" in defaults
+    infinity_out = (
+        (last_t is None or last_t < 0)
+        and "tube_lens_efl" in defaults
+        and not from_infinity
+    )
     if (last_t is None or last_t < 0) and not infinity_out:
         flags.append("last thickness: not stated, refocus needed")
-    if spec_row.get("last_thickness_is") == "image_at_infinity":
+    if spec_row.get("last_thickness_is") == "image_at_infinity" and not from_infinity:
         infinity_out = True
     obj_dist = object_medium[0][1] if object_medium else INF
     if lens_class == "tube-lens":
@@ -295,7 +563,11 @@ def row_to_design(row: dict[str, Any], stop_index: int | None = None) -> PatentR
         tube_lens_efl=tube if infinity_out else None,
     )
     design = Design(
-        spec=spec, surfaces=surfaces, object_medium=object_medium, flags=flags
+        spec=spec,
+        surfaces=surfaces,
+        object_medium=object_medium,
+        flags=flags,
+        image_medium=image_medium,
     )
     return PatentRow(
         id=row["id"],
@@ -304,7 +576,7 @@ def row_to_design(row: dict[str, Any], stop_index: int | None = None) -> PatentR
         design=design,
         printed=row.get("printed") or {},
         stop_stated=stated,
-        raw=row,
+        raw=original,
     )
 
 

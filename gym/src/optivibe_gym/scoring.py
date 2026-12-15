@@ -236,6 +236,7 @@ def measure_key(cfg: ScoreConfig) -> str:
             and not (f.name == "edge_min_air" and cfg.edge_min_air == 0.0)
             and not (f.name == "center_min_air" and cfg.center_min_air == 0.0)
             and not (f.name == "conic_surfaces" and cfg.conic_surfaces is None)
+            and not (f.name == "held_gaps" and not cfg.held_gaps)
         )
     )
 
@@ -626,9 +627,13 @@ class PolishConfig(ScoreConfig):
             conic != 0). Stabilise passes the printed lens's set for every
             round, so a conic that reached 0 is still varied. In the cache key
             only when set.
+        held_gaps: Indices (into ``design.surfaces``) of the surfaces whose
+            thickness is not varied (held at its start). In the cache key
+            only when set.
     """
 
     conic_surfaces: tuple[int, ...] | None = None
+    held_gaps: tuple[int, ...] = ()
 
 
 def _conic_set(design: Design, cfg: ScoreConfig) -> frozenset[int]:
@@ -700,6 +705,8 @@ def _build_problem(
         if math.isfinite(s.radius):
             problem.add_variable(optic, "radius", surface_number=idx)
         is_glass = s.glass is not None
+        if k in getattr(cfg, "held_gaps", ()):
+            continue
         if is_glass and not cfg.vary_glass_thickness:
             continue
         if is_glass:
@@ -744,9 +751,13 @@ def _build_problem(
                     coeff_number=_asph_index(s.asph, power),
                     scaler=LinearScaler(factor=h**power),
                 )
+    # f2_range scales with the index of the medium after the last lens (an
+    # objective traced from the infinity side ends in its immersion liquid):
+    # the lens's focal length 1/phi is that range value divided by the index.
+    n_after = scalar(optic.surfaces[last].material_post.n(optic.primary_wavelength))
     problem.add_operand(
         "f2_range",
-        target=target_efl,
+        target=target_efl * n_after,
         weight=cfg.efl_weight * 1000.0 / abs(target_efl),
         input_data={"optic": optic, "start": first, "end": last},
     )
@@ -1320,7 +1331,7 @@ def _refocused_wfe(design: Design, rings: int) -> float:
     """
     optic = to_optic(design)
     wavefront = lambda: _rms(_wfe(optic, rings))  # noqa: E731
-    if design.spec.image_at_infinity:
+    if design.spec.image_at_infinity or design.image_medium:
         return wavefront()
     last = _lens_range(design)[1]
     with warnings.catch_warnings():
