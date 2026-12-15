@@ -61,3 +61,16 @@ a sha256 byte snapshot).
 - Deliver: `git diff upstream/master...HEAD` (complete), test output both backends, the
   mutation list, and a draft PR description filled from `.github/PULL_REQUEST_TEMPLATE.md`
   (honest AI-assistance disclosure; link #1339; state what was run).
+
+## Amendment 1 (owner, 2026-12-15): build both branches now
+
+Owner: "yeah we open a fork form current for these 2 PRS". Both PR branches are cut from the
+current upstream master, in the same worktree:
+- PR 1: `fix/working-fno-nonfinite-edge-rays` (above).
+- PR 2: `fix/fft-mtf-frequency-steps-clipped-edge-rays`, the `optiland/mtf/fft.py` hunk of
+  9a01e3da (symmetric retrace at reduced pupil fractions 0.95/0.9/0.8/0.7/0.5, divide by the
+  fraction, raise if none works, never borrow the other axis) plus its MTF tests, both
+  backends. If it reuses PR 1's helper, branch it from PR 1's branch and say so (stacked);
+  otherwise from upstream master. Same definition of done; its own draft PR description,
+  linking #1339 and PR 1.
+- Neither is pushed or opened. PR 2 opens only after PR 1 is reviewed.
