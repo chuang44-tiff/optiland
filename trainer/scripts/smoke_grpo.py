@@ -18,6 +18,8 @@ import re
 import threading
 import time
 
+from optivibe_trainer.schedule import load_aliases, patent_id  # noqa: F401 (re-exported; test_task_sampling uses them)
+
 T0 = time.time()
 TARGET_LEAVES = ("q_proj", "k_proj", "v_proj", "o_proj", "in_proj_qkv", "in_proj_z", "out_proj",
                  "gate_proj", "up_proj", "down_proj")
@@ -82,23 +84,6 @@ def tiny_model(model_path):
     return AutoModelForImageTextToText.from_config(cfg, dtype=torch.float32)
 
 
-def load_aliases(data_dir):
-    """<data_dir>/patent_aliases.json: {patent id: canonical id} for one lens published under two numbers. {} if absent."""
-    path = os.path.join(data_dir, "patent_aliases.json")
-    if not os.path.isfile(path):
-        return {}
-    with open(path) as f:
-        return json.load(f)
-
-
-def patent_id(row_id, aliases=None):
-    """Patent a row came from: the id before "-exN" ("US8422143-ex1" -> "US8422143"); an id without "-ex" is its own
-    patent. `aliases` maps a patent id to its canonical id, so one lens under two numbers counts once. Shared by
-    task sampling and any later held-out split."""
-    pid = re.sub(r"-ex\d+$", "", row_id)
-    return (aliases or {}).get(pid, pid)
-
-
 def task_keys(data_dir, n_steps, tasks_per_step, group, seed, modes=("fix",)):
     """Prompt keys "task|mode|seed", one per task slot; TRL repeats each `group` times. Modes cycle through
     `modes` (default fix only: the owner's optimization route first, no blind end-to-end design yet).
@@ -152,6 +137,10 @@ def main():
                          "items scored as failed (0 = no deadline)")
     ap.add_argument("--edge-limits", action="store_true",
                     help="gym scoring with the edge-thickness limits ON (ScoreConfig.edge_limits=True); default off")
+    ap.add_argument("--task-cache", default=None,
+                    help="dir from build_task_cache.py: the prompt keys come from its plan.json and the env starts "
+                         "fix episodes from its precomputed starts (needs --env gym, --modes fix, the same "
+                         "--edge-limits as the build)")
     ap.add_argument("--lr", type=float, default=1e-5)
     ap.add_argument("--rank", type=int, default=16)
     ap.add_argument("--swap", choices=["merged", "lora"], default="merged",
@@ -206,6 +195,15 @@ def main():
         missing = missing_files(args.resume)
         if missing:
             ap.error(f"--resume: {args.resume} is incomplete (a save cut short?), missing {', '.join(missing)}")
+    args.cache_keys = args.task_starts = None
+    if args.task_cache:
+        if args.env != "gym" or args.modes != "fix":
+            ap.error("--task-cache needs --env gym and --modes fix")
+        from optivibe_trainer.task_cache import CacheError, load_cache
+        try:
+            args.cache_keys, args.task_starts = load_cache(args.task_cache, args.steps * args.tasks, args.edge_limits)
+        except CacheError as exc:
+            ap.error(f"--task-cache: {exc}")
     if args.memtest and args.dry and args.memtest < 40:
         ap.error("--memtest with --dry needs N >= 40")
     if args.memtest and not args.dry and args.memtest < 8000:
@@ -274,7 +272,7 @@ def run(args, job):
     else:
         factory = functools.partial(make_gym_env, args.data, smoke=True, max_edit_rounds=args.max_edit_rounds,
                                     max_edit_cost=3, cache_dir=os.path.join(args.out, "gym-cache"),
-                                    edge_limits=args.edge_limits)
+                                    edge_limits=args.edge_limits, task_starts=args.task_starts)
         from optivibe_trainer.gym_factory import score_config
         sc = score_config(True, args.edge_limits)
         print(f"score: edge_limits={sc.edge_limits} track_frac={sc.track_frac}", flush=True)
@@ -332,6 +330,9 @@ def run(args, job):
 
     if args.env == "toy":
         keys = [f"toy{i}|design|{i}" for i in range(args.steps * args.tasks)]
+    elif args.cache_keys is not None:
+        keys = list(args.cache_keys)
+        print(f"task cache: {len(keys)} keys from {args.task_cache}, {len(args.task_starts)} precomputed starts", flush=True)
     else:
         keys = task_keys(args.data, args.steps, args.tasks, G, args.seed, tuple(args.modes.split(",")))
     if args.reentrant_ckpt:

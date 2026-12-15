@@ -20,7 +20,7 @@ def score_config(smoke=True, edge_limits=False):
 
 
 def make_gym_env(data_dir, smoke=True, max_edit_rounds=5, max_edit_cost=3, cache_dir=None, task_ids=None,
-                 edge_limits=False):
+                 edge_limits=False, task_starts=None):
     try:
         from optivibe_gym.env import Env, EnvConfig
     except ImportError as exc:
@@ -36,4 +36,5 @@ def make_gym_env(data_dir, smoke=True, max_edit_rounds=5, max_edit_cost=3, cache
             rows = [r for r in rows if r.id in keep]
         _TASKS[key] = rows
     return Env(tasks=_TASKS[key], score_config=score_config(smoke, edge_limits),
-               config=EnvConfig(max_edit_rounds=max_edit_rounds, max_edit_cost=max_edit_cost), cache_dir=cache_dir)
+               config=EnvConfig(max_edit_rounds=max_edit_rounds, max_edit_cost=max_edit_cost), cache_dir=cache_dir,
+               task_starts=task_starts)
