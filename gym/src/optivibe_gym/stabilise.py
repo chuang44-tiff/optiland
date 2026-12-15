@@ -1094,6 +1094,15 @@ def parse_stop_reading(text: str | None, labels: list[str]) -> dict[str, Any] | 
         k = lookup[near[3]]
         if near[2] in ("in front of", "ahead of", "before"):
             return gap(k - 1, k, float(near[1]), labels[k])
+        if k == len(labels) - 1:
+            # "X mm behind the last surface": the external space after the last
+            # lens, read like "between <last> and image" with the distance.
+            return {
+                "kind": "between",
+                "between": [labels[k], "image"],
+                "distance": float(near[1]),
+                "from": labels[k],
+            }
         return gap(k, k + 1, float(near[1]), labels[k])
     if m := re.search(r"after\s*(?:surface\s*)?(\d+)", t):
         return gap(lookup[m[1]], lookup[m[1]] + 1) if m[1] in lookup else None
@@ -1250,11 +1259,104 @@ def _lens_row_labels(row: dict[str, Any]) -> tuple[list[int], list[str]]:
     return lens_rows, labels
 
 
+def _surface_starts(design: Design) -> list[float]:
+    """Axial position of each lens surface vertex, the first at 0."""
+    start = [0.0]
+    for s in design.surfaces[:-1]:
+        start.append(start[-1] + s.thickness)
+    return start
+
+
+def _vertex_curvature(s: Any) -> float | None:
+    """Paraxial vertex curvature of a surface, or None with no paraxial power.
+
+    ``1/R + 2*A2``: the r^2 aspheric term adds ``A2 * h^2`` to the sag, as
+    ``_sag`` and the even asphere of ``to_optiland`` have it (the conic does not
+    change it). An r^1 term is a cone: no paraxial power, so None.
+    """
+    if s.asph.get(1, 0.0) != 0.0:
+        return None
+    c = 0.0 if not math.isfinite(s.radius) else 1.0 / s.radius
+    return c + 2.0 * s.asph.get(2, 0.0)
+
+
+def _object_index(design: Design) -> float:
+    """Index of the medium the first lens surface is in contact with."""
+    if design.object_medium and design.object_medium[-1][0] is not None:
+        return design.object_medium[-1][0].n
+    return 1.0
+
+
+def _back_focal(
+    design: Design,
+) -> tuple[tuple[str, int, float] | None, float | None, bool]:
+    """The back focal point trace behind ``back_focal_placement``.
+
+    Returns:
+        ``(placement, z, afocal)``: the placement as ``back_focal_placement``
+        returns it, ``z`` the focal point's axial position from the first
+        vertex (None when the ray never crosses), and ``afocal`` True when the
+        ray leaves the last surface so nearly parallel that the point lies more
+        than 10 lens lengths behind it (or nowhere).
+    """
+    surfaces = design.surfaces
+    n_obj = _object_index(design)
+    y, u, z = 1.0, 0.0, 0.0
+    start = _surface_starts(design)
+    length = start[-1]  # first to last lens vertex
+    cross: tuple[int, float] | None = None  # (surface after which, z)
+    last = len(surfaces) - 1
+    for i, s in enumerate(surfaces):
+        n2 = s.glass.n if s.glass is not None else 1.0
+        c = _vertex_curvature(s)
+        if c is None:
+            return None, None, False
+        u = (n_obj * u - y * (n2 - n_obj) * c) / n2
+        n_obj = n2
+        # |u| * L < 0.1 * |y|: the crossing lies over 10 lens lengths away, a
+        # round-off residual or a lens that is nearly afocal: it never crosses.
+        far = length > 0.0 and abs(u) * length < 0.1 * abs(y)
+        if i == last and (u == 0.0 or far):
+            return None, None, True
+        if u != 0.0 and not far:
+            dz = -y / u
+            if i == last and dz >= 0.0:
+                if s.glass is None:
+                    return ("behind", last, dz), z + dz, False
+                return None, None, False
+            if i < last and 0.0 <= dz <= surfaces[i].thickness:
+                cross = (i, z + dz)
+                break
+        if i < last:
+            y += u * surfaces[i].thickness
+            z += surfaces[i].thickness
+    if cross is None:
+        return None, None, False
+    g, zc = cross
+    usable = [
+        k
+        for k in air_gaps(design)
+        if design.surfaces[k].thickness >= 2.0 * CENTER_MIN_AIR_MM
+    ]
+    if g in usable:
+        return ("gap", g, zc - start[g]), zc, False
+
+    def apart(k: int) -> float:
+        lo, hi = start[k], start[k] + surfaces[k].thickness
+        return max(lo - zc, zc - hi, 0.0)
+
+    if not usable:
+        return None, zc, False
+    k = min(usable, key=apart)  # ties: the front-most gap
+    return ("gap", k, min(max(zc - start[k], 0.0), surfaces[k].thickness)), zc, False
+
+
 def back_focal_placement(design: Design) -> tuple[str, int, float] | None:
     """Where the tube-side focal point of an objective falls, as a placement.
 
     The point is where a chief ray that is parallel to the axis at the specimen
     first crosses the axis (paraxial y-nu trace, patent order: specimen first).
+    Surface power is ``1/R + 2*A2`` (the quadratic aspheric term counts).
 
     Args:
         design: The objective in patent order, no plane inserted yet.
@@ -1265,53 +1367,121 @@ def back_focal_placement(design: Design) -> tuple[str, int, float] | None:
         air gap that holds a plane, by axial distance) and the distance ``d``
         of the point from surface ``g``, clamped into the gap; ``("behind", n -
         1, d)`` when the point is behind the last lens; None when the ray never
-        crosses the axis (so the caller keeps the old external stop) or no air
-        gap holds a plane.
+        crosses the axis (so the caller keeps the old external stop), when it
+        crosses more than 10 lens lengths behind the last vertex (afocal), when
+        a surface has an r^1 term, or when no air gap holds a plane.
     """
-    surfaces = design.surfaces
-    n_obj = 1.0
-    if design.object_medium and design.object_medium[-1][0] is not None:
-        n_obj = design.object_medium[-1][0].n
-    y, u, z = 1.0, 0.0, 0.0
-    start = [0.0]
-    for s in surfaces[:-1]:
-        start.append(start[-1] + s.thickness)
-    cross: tuple[int, float] | None = None  # (surface after which, z)
+    return _back_focal(design)[0]
+
+
+def chief_angle_deg(design: Design, z_plane: float) -> float | None:
+    """Paraxial chief-ray angle at the specimen for a stop plane at ``z_plane``.
+
+    Two paraxial rays from the first vertex (one on the axis with slope 1, one
+    at height 1 with slope 0) are traced to the plane and to the output. The
+    chief ray starts at the specimen, behind the flat object media (their
+    reduced thickness is added), and crosses the axis at the plane, for the
+    field the spec gives: ``object_height`` (mm at the specimen), or
+    ``half_angle_deg`` of an infinity-output objective in air. The angle is the
+    slope in the medium that touches the first lens surface, as ``atan``.
+
+    Args:
+        design: The objective in patent order, no plane inserted yet.
+        z_plane: Axial position of the plane from the first vertex.
+
+    Returns:
+        The angle in degrees (slope in the object medium, as ``atan``), 0 for a
+        plane at the focal point; None when the field is of another kind or the
+        trace is degenerate.
+    """
+    spec, surfaces = design.spec, design.surfaces
+    start = _surface_starts(design)
     last = len(surfaces) - 1
+    rays = [[0.0, 1.0], [1.0, 0.0]]  # [height, slope]: A (on axis), B (parallel)
+    n1 = _object_index(design)
+    at_plane: list[float] | None = None
     for i, s in enumerate(surfaces):
         n2 = s.glass.n if s.glass is not None else 1.0
-        c = 0.0 if not math.isfinite(s.radius) else 1.0 / s.radius
-        u = (n_obj * u - y * (n2 - n_obj) * c) / n2
-        n_obj = n2
-        if u != 0.0:
-            dz = -y / u
-            if i == last and dz >= 0.0:
-                return ("behind", last, dz) if s.glass is None else None
-            if i < last and 0.0 <= dz <= surfaces[i].thickness:
-                cross = (i, z + dz)
-                break
+        c = _vertex_curvature(s)
+        if c is None:
+            return None
+        for r in rays:
+            r[1] = (n1 * r[1] - r[0] * (n2 - n1) * c) / n2
+        n1 = n2
+        end = math.inf if i == last else start[i] + s.thickness
+        if at_plane is None and z_plane <= end:
+            at_plane = [r[0] + r[1] * (z_plane - start[i]) for r in rays]
         if i < last:
-            y += u * surfaces[i].thickness
-            z += surfaces[i].thickness
-    if cross is None:
+            for r in rays:
+                r[0] += r[1] * s.thickness
+    if at_plane is None or abs(at_plane[0]) < 1e-12:
         return None
-    g, zc = cross
-    usable = [
-        k
-        for k in air_gaps(design)
-        if design.surfaces[k].thickness >= 2.0 * CENTER_MIN_AIR_MM
-    ]
-    if g in usable:
-        return "gap", g, zc - start[g]
-
-    def apart(k: int) -> float:
-        lo, hi = start[k], start[k] + surfaces[k].thickness
-        return max(lo - zc, zc - hi, 0.0)
-
-    if not usable:
+    ay, by = at_plane
+    # The rays above start at the first vertex; the specimen lies behind the
+    # object media. Flat layers conserve n * u, so a ray from the specimen
+    # (height h, slope u0 in the medium touching the first lens) reaches the
+    # vertex at height h + u0 * reduced, reduced = sum(t_i * n_last / n_i).
+    n_last = _object_index(design)
+    reduced = sum(
+        t * n_last / (g.n if g is not None else 1.0) for g, t in design.object_medium
+    )
+    ratio = by / ay
+    denom = 1.0 + reduced * ratio
+    if abs(denom) < 1e-12:
         return None
-    k = min(usable, key=apart)  # ties: the front-most gap
-    return "gap", k, min(max(zc - start[k], 0.0), surfaces[k].thickness)
+    k_slope = -ratio / denom  # u0 = k_slope * h for the ray through the plane centre
+    if spec.field_type == "object_height":
+        h = spec.field_max
+    elif (
+        spec.field_type == "half_angle_deg"
+        and spec.image_at_infinity
+        and surfaces[last].glass is None
+    ):
+        # output slope per unit h: height h + u0 * reduced at the vertex
+        a_slope, b_slope = rays[0][1], rays[1][1]
+        slope_out = b_slope + k_slope * (reduced * b_slope + a_slope)
+        if abs(slope_out) < 1e-12:
+            return None
+        h = math.tan(math.radians(spec.field_max)) / slope_out
+    else:
+        return None
+    return math.degrees(math.atan(abs(h * k_slope)))
+
+
+BFP_TELECENTRIC_FLAG_DEG = 2.0
+
+
+def _bfp_record(
+    design: Design, kind: str, k: int, distance: float, flags: list[str]
+) -> dict[str, Any]:
+    """Report-only numbers for a plane placed from the back focal point.
+
+    Args:
+        design: The design, no plane inserted yet (patent order).
+        kind: ``"gap"`` or ``"behind"``.
+        k: The surface the plane's distance is measured from.
+        distance: The plane's final distance from surface ``k``.
+        flags: The row's flags; one is added over 2 degrees off telecentric.
+
+    Returns:
+        ``stop_bfp_offset_mm`` (axial distance from the plane to the paraxial
+        focal point) and ``stop_telecentric_deg`` (paraxial chief-ray angle at
+        the specimen with the plane where it is; None when the field kind
+        has no rule); empty when no focal point exists.
+    """
+    zc = _back_focal(design)[1]
+    if zc is None:
+        return {}
+    zp = _surface_starts(design)[k] + distance
+    angle = chief_angle_deg(design, zp)
+    if angle is not None and angle > BFP_TELECENTRIC_FLAG_DEG:
+        flags.append(
+            f"stop: back focal point not reachable ({angle:.1f} deg off telecentric)"
+        )
+    return {
+        "stop_bfp_offset_mm": round(abs(zp - zc), 6),
+        "stop_telecentric_deg": None if angle is None else round(angle, 4),
+    }
 
 
 def choose_stop(
@@ -1326,6 +1496,7 @@ def choose_stop(
     drawn: dict[str, Any] | None = None,
     chief: dict[str, Any] | None = None,
     bfp: bool = False,
+    flags: list[str] | None = None,
 ) -> tuple[str, tuple[str, int, float]] | None:
     """The stop's source and place from the patent, first usable source wins.
 
@@ -1374,9 +1545,11 @@ def choose_stop(
             if total >= 2.0 * CENTER_MIN_AIR_MM:
                 return SRC_CLASS, ("gap", g, total / 2.0)
     if lens_class in EXTERNAL_STOP_CLASSES and bfp:
-        at = back_focal_placement(design)
+        at, _, afocal = _back_focal(design)
         if at is not None:
             return SRC_BFP, at
+        if afocal and flags is not None:
+            flags.append("stop: back focal point at infinity (afocal)")
     if lens_class in EXTERNAL_STOP_CLASSES and design.surfaces[-1].glass is None:
         return SRC_EXTERNAL, ("behind", len(design.surfaces) - 1, CENTER_MIN_AIR_MM)
     return None
@@ -1390,9 +1563,15 @@ def _sag(s: Any, h: float) -> float:
     c = 0.0 if not math.isfinite(s.radius) else 1.0 / s.radius
     root = 1.0 - (1.0 + s.conic) * c * c * h * h
     if root < 0.0:
-        return math.nan
+        if root < -1e-12:
+            return math.nan
+        root = 0.0  # round-off at a full hemisphere (R = h)
     z = c * h * h / (1.0 + math.sqrt(root))
     return z + sum(a * h**p for p, a in s.asph.items())
+
+
+RIM_EXTRA_PASSES = 2  # re-checks of a traced rim after the plane moved
+RIM_SETTLE_MM = 1e-3  # a move under this is settled
 
 
 def clear_of_rims(
@@ -1421,40 +1600,68 @@ def clear_of_rims(
     Returns:
         ``(distance, ok)``: the distance, moved only as far as needed; ``ok``
         False when the gap cannot clear both rims (or a rim is unknown): the
-        distance is then the vertex rule's and the caller flags the row.
+        distance is then the vertex rule's and the caller flags the row. Rims
+        that are traced (no printed semi-diameter) are traced again with the
+        plane at its new place, at most 2 more times, until a move is under
+        1e-3 mm; not settled then: ``(last position, False)``.
     """
     assert gap is not None
     cma = CENTER_MIN_AIR_MM
     front = design.surfaces[gap]
     total = front.thickness
-    if behind:
-        vertex = max(distance, cma)
-        trial = insert_external_stop(design, vertex)
-    else:
-        vertex = min(max(distance, cma), total - cma)
-        trial = insert_stop_plane(design, gap, vertex)
-    sds = [front.semi_diameter]
+    printed = [front.semi_diameter]
     if not behind:
-        sds.append(design.surfaces[gap + 1].semi_diameter)
-    if any(sd is None or sd <= 0 for sd in sds):
-        derived = _apertures(trial, vignetting or OPT_VIGNETTING) or []
-        ap = [derived[gap] if len(derived) > gap else None]
+        printed.append(design.surfaces[gap + 1].semi_diameter)
+    traced = any(sd is None or sd <= 0 for sd in printed)
+
+    def limits(vertex: float) -> tuple[float, float] | None:
+        """The ``(lo, hi)`` the plane at ``vertex`` must stay in, None: rim unknown."""
+        if behind:
+            trial = insert_external_stop(design, vertex)
+        else:
+            trial = insert_stop_plane(design, gap, vertex)
+        sds = list(printed)
+        if traced:
+            derived = _apertures(trial, vignetting or OPT_VIGNETTING) or []
+            ap = [derived[gap] if len(derived) > gap else None]
+            if not behind:
+                ap.append(derived[gap + 2] if len(derived) > gap + 2 else None)
+            sds = [
+                sd if sd is not None and sd > 0 else a
+                for sd, a in zip(sds, ap, strict=True)
+            ]
+        rims = [None if sds[0] is None else _sag(front, sds[0])]
         if not behind:
-            ap.append(derived[gap + 2] if len(derived) > gap + 2 else None)
-        sds = [
-            sd if sd is not None and sd > 0 else a
-            for sd, a in zip(sds, ap, strict=True)
-        ]
-    rims = [None if sds[0] is None else _sag(front, sds[0])]
-    if not behind:
-        rims.append(None if sds[1] is None else _sag(design.surfaces[gap + 1], sds[1]))
-    if any(r is None or math.isnan(r) for r in rims):
+            rims.append(
+                None if sds[1] is None else _sag(design.surfaces[gap + 1], sds[1])
+            )
+        if any(r is None or math.isnan(r) for r in rims):
+            return None
+        lo = max(cma, rims[0] + cma)
+        hi = math.inf if behind else min(total - cma, total + rims[1] - cma)
+        return lo, hi
+
+    vertex = max(distance, cma) if behind else min(max(distance, cma), total - cma)
+    found = limits(vertex)
+    if found is None or found[0] > found[1]:
         return vertex, False
-    lo = max(cma, rims[0] + cma)
-    hi = math.inf if behind else min(total - cma, total + rims[1] - cma)
-    if lo > hi:
-        return vertex, False
-    return min(max(vertex, lo), hi), True
+    pos = min(max(vertex, found[0]), found[1])
+    if not traced:
+        return pos, True
+    # Derived rims were traced with the plane at ``vertex``; they move with it.
+    # Re-derive at the new place, at most twice more, until a move is under
+    # 1e-3 mm. Not settled: keep the last position and say so.
+    for n_pass in range(RIM_EXTRA_PASSES + 1):
+        if abs(pos - vertex) < RIM_SETTLE_MM:
+            return pos, True
+        if n_pass == RIM_EXTRA_PASSES:
+            return pos, False
+        vertex = pos
+        found = limits(vertex)
+        if found is None or found[0] > found[1]:
+            return pos, False
+        pos = min(max(vertex, found[0]), found[1])
+    return pos, False
 
 
 def _plane_scan(
@@ -1518,6 +1725,9 @@ def _place_stop_plane(
     planes = [k for k in table_stop if is_plane_stop_row(base, k)]
     hint_text = _stop_hint_text(row)
     seen = reread_reading(stop_vision, rid)
+    if seen is not None and seen.get("kind") == "between":
+        # A patent drawing is not to scale: it names the gap, never a distance.
+        seen = {**seen, "distance": None, "from": None}
     vision = VISION_SOURCES.get(((stop_vision or {}).get(rid) or {}).get("source"))
     picked = choose_stop(
         base,
@@ -1530,6 +1740,7 @@ def _place_stop_plane(
         drawn=seen if vision == SRC_DRAWN else None,
         chief=seen if vision == SRC_CHIEF else None,
         bfp=row.get("orientation") == SPECIMEN_FIRST,
+        flags=flags,
     )
     scan: dict[int, float] = {}
     if picked is None:
@@ -1552,6 +1763,7 @@ def _place_stop_plane(
         if picked is None:
             return {"drop": {"id": rid, "kept": False, "reason": why}}
     source, (kind, k, distance) = picked
+    extra: dict[str, Any] = {}  # report-only numbers about the placement
     scan_out = {
         labels[g]: (round(v, 4) if math.isfinite(v) else None) for g, v in scan.items()
     }
@@ -1559,9 +1771,26 @@ def _place_stop_plane(
         gap: list[str | None] | None = None
         stop, dist = 0, None
     elif kind in ("gap", "behind"):
+        start_distance = distance
         distance, clear = clear_of_rims(base, k, distance, vignetting, kind == "behind")
         if not clear:
             flags.append("stop: plane cannot clear the lens rims")
+        # A stated distance that the rim clearance moved: keep the printed one.
+        stated = (
+            reread_reading(stop_reread, rid)
+            if source == SRC_REREAD
+            else parse_stop_reading(hint_text, labels)
+            if source == SRC_TEXT
+            else None
+        )
+        if (
+            stated is not None
+            and stated.get("distance") is not None
+            and abs(distance - start_distance) > 1e-9
+        ):
+            extra["stop_distance_printed_mm"] = start_distance
+        if source == SRC_BFP:
+            extra.update(_bfp_record(base, kind, k, distance, flags))
         if kind == "gap":
             total = base.surfaces[k].thickness
             front = insert_stop_plane(base, k, distance).surfaces[k].thickness
@@ -1607,6 +1836,7 @@ def _place_stop_plane(
         "scan": scan_out,
         "gap": gap,
         "distance": dist,
+        "extra": extra,
     }
 
 
@@ -1859,6 +2089,7 @@ def stabilise_row(
     }
     report["stop_gap"] = stop_gap
     report["stop_distance_mm"] = stop_distance
+    report.update(placed["extra"])
     if vignetting is not None:
         report["vignetting"] = vignetting
         report["clear_apertures"] = [
@@ -1915,6 +2146,7 @@ def stabilise_row(
     }
     out["stabilised"]["stop_gap"] = stop_gap
     out["stabilised"]["stop_distance_mm"] = stop_distance
+    out["stabilised"].update(placed["extra"])
     if reversed_row:
         out["stabilised"]["orientation"] = INFINITY_FIRST
         out["stabilised"]["field_rule"] = out["spec"]["field"]["rule"]

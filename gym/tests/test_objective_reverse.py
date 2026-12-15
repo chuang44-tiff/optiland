@@ -318,19 +318,26 @@ def test_no_stated_stop_makes_the_stop_the_first_surface_and_it_floats(
     # 2026-12-15: no stated stop -> the back focal point; here it lies behind
     # the last lens, so the external stop sits at the focal point's distance
     # (it was 0.1 mm), and is the first surface after the flip.
+    # Hand y-nu trace of the fixture (R -4 / 2.5 mm n 1.5168 / R -5 / 0.5 air /
+    # R 15 / 3.0 / R -15): final height 1.139653, slope -0.077291, so the point is
+    # 14.74491070 mm behind the last vertex (the optics review, by hand).
     focal = stabilise.back_focal_placement(patent_order(objective()))
     assert focal[:2] == ("behind", 3)
-    assert focal[2] > 10.0
+    assert focal[2] == pytest.approx(14.74491070, abs=1e-6)
     assert rep["stop_source"] == stabilise.SRC_BFP
     assert rep["stop_gap"] == [None, "5"]
-    assert rep["stop_distance_mm"] == pytest.approx(focal[2])
+    assert rep["stop_distance_mm"] == pytest.approx(14.74491070, abs=1e-6)
+    # the plane is AT the focal point: no offset, and a telecentric chief ray
+    assert rep["stop_bfp_offset_mm"] == pytest.approx(0.0, abs=1e-6)
+    assert rep["stop_telecentric_deg"] == pytest.approx(0.0, abs=1e-4)
+    assert not any("not reachable" in f for f in rep["flags"])
     out = rep["row"]
     assert out["orientation"] == INFINITY_FIRST
     d = row_to_design(out).design
     assert d.stop_index == 0
     plane = d.surfaces[0]
     assert math.isinf(plane.radius) and plane.glass is None
-    assert plane.thickness == pytest.approx(focal[2])
+    assert plane.thickness == pytest.approx(14.74491070, abs=1e-6)
     assert out["surfaces"][0]["label_in_patent"] == "stop"
     # the stop gap is an ordinary polish variable with the 0.1 mm floor
     seen = []

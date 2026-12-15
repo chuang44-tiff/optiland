@@ -224,15 +224,21 @@ def test_bfp_point_in_glass_uses_the_nearest_gap_not_the_first():
 
 
 def test_bfp_point_behind_the_last_lens_is_the_external_stop_at_that_distance():
-    """No crossing inside the lens: external stop, distance = the focal point's."""
+    """No crossing inside the lens: external stop, distance = the focal point's.
+
+    A flat 10 mm air lead-in (a flat face in air does not bend the parallel ray)
+    makes the lens 11 mm long, so the point 19.33 mm behind is 1.76 lens lengths
+    away, inside the 10-length afocal limit.
+    """
     d = obj(
         [
+            Surface(radius=math.inf, thickness=10.0),
             Surface(radius=10.0, thickness=1.0, glass=N),
             Surface(radius=math.inf, thickness=12.0),
         ]
     )
-    got = choose_stop(d, ["1", "2"], "microscope-dry", [], None, None, bfp=True)
-    assert got[0] == SRC_BFP and got[1][:2] == ("behind", 1)
+    got = choose_stop(d, ["0", "1", "2"], "microscope-dry", [], None, None, bfp=True)
+    assert got[0] == SRC_BFP and got[1][:2] == ("behind", 2)
     assert got[1][2] == pytest.approx(CROSS, abs=1e-9)
 
 
