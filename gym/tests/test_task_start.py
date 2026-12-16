@@ -182,6 +182,8 @@ def test_nothing_traces_raises_with_every_attempts_reason(monkeypatch, triplet_r
     )
 
 
+# Measured 167s (full run, 6 workers); limit about 3x. Method: see conftest.py.
+@pytest.mark.timeout(500, method="thread")
 def test_a_lens_whose_chief_ray_cannot_be_aimed_is_redrawn(monkeypatch, triplet_ref):
     """The acceptance gate: a polished lens with an unaimable chief ray is never
     returned; attempt 0 fails naming the chief ray and attempt 1 is kept."""

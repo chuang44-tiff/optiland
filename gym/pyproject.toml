@@ -12,7 +12,7 @@ requires-python = ">=3.11"
 dependencies = ["optiland"]
 
 [project.optional-dependencies]
-test = ["pytest"]
+test = ["pytest", "pytest-timeout"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/optivibe_gym"]

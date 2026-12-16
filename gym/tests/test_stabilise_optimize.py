@@ -180,6 +180,8 @@ def test_stated_floating_stop_stays_on_the_plane_surface():
     assert math.isinf(plane.radius) and plane.is_stop
 
 
+# Measured 168s (full run, 6 workers); limit about 3x. Method: see conftest.py.
+@pytest.mark.timeout(500, method="thread")
 def test_stop_marked_by_an_earlier_stabilise_run_is_not_the_patents():
     """A stale scan-chosen is_stop in the row does not beat the printed text."""
     row = floating_stop_row()

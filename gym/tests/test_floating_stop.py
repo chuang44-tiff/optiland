@@ -453,6 +453,8 @@ def test_default_mode_places_the_stop_the_same_way(fast):
     assert rep["stop_source"] == "first lens surface (no gap)"
 
 
+# Measured 224s (full run, 6 workers); limit about 3x. Method: see conftest.py.
+@pytest.mark.timeout(700, method="thread")
 def test_stop_is_never_a_lens_surface_in_any_optimize_fixture(fast):
     """The property: for every fixture row, radius inf and air both sides."""
     stale = tri_row()
