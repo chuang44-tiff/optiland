@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from optivibe_gym import scoring
-from optivibe_gym.perturb import NotApplicable, perturb, rng_for
+from optivibe_gym.perturb import STRUCTURAL, NotApplicable, perturb, rng_for
 from optivibe_gym.stabilise import (
     CENTER_MIN_AIR_MM,
     EDGE_MIN_AIR_MM,
@@ -499,7 +499,8 @@ def build_task_start(
         task_id: The task id.
         seed: The rollout-group seed.
         first_kind: The structural kind to force first (one of
-            ``perturb.STRUCTURAL``), or None for the random draw.
+            ``perturb.STRUCTURAL``), or None: the kind is then drawn once on
+            attempt 0 and reused for every redraw (the entry keeps None).
         max_redraws: Redraws allowed after the first attempt.
         score_config: The env's ``ScoreConfig``; the start's total is measured
             and scored with it, so it matches ``Env.reset``.
@@ -556,9 +557,12 @@ def build_task_start(
     def reject(attempt: int, reason: str, log: list[dict[str, Any]]) -> None:
         attempts.append({"attempt": attempt, "reason": reason, "perturbation": log})
 
+    kind = first_kind  # first_kind=None: attempt 0's drawn kind, reused below
     for attempt in range(max_redraws + 1):
         rng = _redraw_rng(task_id, seed, attempt)
-        broken, log = perturb(reference, rng, n_changes, first_kind=first_kind)
+        broken, log = perturb(reference, rng, n_changes, first_kind=kind)
+        if kind is None and log and log[0]["kind"] in STRUCTURAL:
+            kind = log[0]["kind"]
         # NotApplicable propagates: no redraw can make a kind apply.
         try:
             polish = polish_held_stop(
@@ -591,6 +595,9 @@ def build_task_start(
         if chosen is None:
             reject(attempt, "total not finite", log)
             continue
+        if totals[chosen] <= FLOOR_TOTAL:
+            reject(attempt, f"total {totals[chosen]:g} at the floor", log)
+            continue
         first = totals[0]
         if first is not None and math.isfinite(first) and totals[chosen] < first:
             reject(attempt, "polish lowered the total", log)
@@ -598,7 +605,14 @@ def build_task_start(
         kept = cands[chosen]["design"]
         # The start is what the model reads: the polished design as its own
         # table, so the entry's sha and the env's rebuild agree exactly.
-        design = design_from_table(design_to_table(as_d_line(kept)), reference)
+        try:
+            design = design_from_table(design_to_table(as_d_line(kept)), reference)
+            unpolished = design_from_table(
+                design_to_table(as_d_line(broken)), reference
+            )
+        except Exception as exc:  # noqa: BLE001 - a table that cannot rebuild is redrawn
+            reject(attempt, f"table rebuild failed: {type(exc).__name__}", log)
+            continue
         try:
             bad_hy = unaimable_chief_field(to_optic(design))
             why = None if bad_hy is None else f"chief ray cannot be aimed at {bad_hy:g}"
@@ -618,13 +632,15 @@ def build_task_start(
         if total <= FLOOR_TOTAL:
             reject(attempt, f"total {total:g} at the floor", log)
             continue
+        if first is not None and math.isfinite(first) and total < first:
+            reject(attempt, "polish lowered the total", log)
+            continue
         raw = broken.stop_index or 0
         by_round = []
         for c, t in zip(cands, totals, strict=True):
             row = _round_detail(c, raw)
             row["total"] = _finite(t)
             by_round.append(row)
-        unpolished = design_from_table(design_to_table(as_d_line(broken)), reference)
         return TaskStart(
             design=design,
             perturbation=log,

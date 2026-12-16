@@ -159,7 +159,8 @@ def test_total_at_the_floor_or_not_finite_is_redrawn(monkeypatch, ref):
         w.build(max_redraws=1)
     assert all("floor" in r for r in reasons(err))
     # Just above the floor is accepted.
-    w = World(monkeypatch, ref, [good_polish(ref)], [-0.99])
+    p = good_polish(ref, totals=(-0.995, -0.99))  # rule B: not below round 0
+    w = World(monkeypatch, ref, [p], [-0.99])
     assert w.build().redraws == 0
 
 
@@ -613,3 +614,87 @@ def test_a_legacy_cached_timeout_is_ignored_and_remeasured(tmp_path, monkeypatch
     monkeypatch.setattr(env_mod, "measure", counting)
     assert env.warm_reference(TASK).ok
     assert calls == [1]
+
+
+# ----- amendment 3 (Codex audit) -----
+
+
+def test_the_kept_rounds_raw_total_at_the_floor_is_redrawn(monkeypatch, ref):
+    """Raw totals [-1, -1] (no lowering) with a rebuilt -0.9999: the kept
+    round itself is at the floor, so the attempt is redrawn."""
+    w = World(
+        monkeypatch,
+        ref,
+        [good_polish(ref, totals=(-1.0, -1.0)), good_polish(ref)],
+        [0.6],
+    )
+    assert w.build().redraws == 1
+    w = World(monkeypatch, ref, [good_polish(ref, totals=(-1.0, -1.0))], [-0.9999] * 3)
+    with pytest.raises(TaskStartFailed) as err:
+        w.build(max_redraws=1)
+    assert all("floor" in r for r in reasons(err))
+
+
+def test_the_rebuilt_lens_lowering_the_total_is_redrawn(monkeypatch, ref):
+    """Round 0 0.5, kept round 0.5001, rebuilt lens 0.4999: rule B on the
+    delivered lens."""
+    w = World(
+        monkeypatch,
+        ref,
+        [good_polish(ref, totals=(0.5, 0.5001)), good_polish(ref)],
+        [0.4999, 0.6],
+    )
+    assert w.build().redraws == 1
+    w = World(monkeypatch, ref, [good_polish(ref, totals=(0.5, 0.5001))], [0.4999] * 3)
+    with pytest.raises(TaskStartFailed) as err:
+        w.build(max_redraws=1)
+    assert reasons(err) == ["polish lowered the total"] * 2
+
+
+def test_a_table_rebuild_exception_is_redrawn(monkeypatch, ref):
+    """design_from_table raising (kept design, then broken_unpolished) rejects
+    with 'table rebuild failed: <type>' and never escapes."""
+    from optivibe_gym.table_parser import TableError
+
+    real = ts_mod.design_from_table
+    for fail_on in (1, 2):  # 1st call: kept design; 2nd: broken_unpolished
+        n = []
+
+        def flaky(*a, _n=n, _f=fail_on, **k):
+            _n.append(1)
+            if len(_n) == _f:
+                raise TableError([])
+            return real(*a, **k)
+
+        monkeypatch.setattr(ts_mod, "design_from_table", flaky)
+        w = World(monkeypatch, ref, [good_polish(ref)], [0.6])
+        assert w.build().redraws == 1
+    monkeypatch.setattr(
+        ts_mod, "design_from_table", lambda *a, **k: (_ for _ in ()).throw(KeyError())
+    )
+    w = World(monkeypatch, ref, [good_polish(ref)], [0.6] * 3)
+    with pytest.raises(TaskStartFailed) as err:
+        w.build(max_redraws=1)
+    assert reasons(err) == ["table rebuild failed: KeyError"] * 2
+
+
+def test_first_kind_none_is_drawn_once_and_reused(monkeypatch, ref):
+    """With first_kind=None every redraw forces the kind attempt 0 drew."""
+    World(monkeypatch, ref, [good_polish(ref, converged=False)], [])
+    seen = []
+
+    def spy(design, rng, n=2, first_kind=None):
+        seen.append(first_kind)
+        broken, log = perturb(design, rng, n, first_kind=first_kind)
+        seen.append(log[0]["kind"])
+        return broken, log
+
+    monkeypatch.setattr(ts_mod, "perturb", spy)
+    with pytest.raises(TaskStartFailed):
+        build_task_start(
+            ref, TASK, 1, None, reference_measurement=OK_REF, max_redraws=3
+        )
+    drawn = seen[1]
+    assert seen[0] is None
+    assert seen[2::2] == [drawn] * 3  # first_kind passed to the redraws
+    assert seen[3::2] == [drawn] * 3  # and honoured in each log
