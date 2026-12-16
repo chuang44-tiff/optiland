@@ -222,6 +222,8 @@ def test_printed_conic_is_varied_with_a4_held_and_no_new_order(spy_variables):
     assert design.surfaces[0].conic != -0.5
 
 
+# Measured 145s (second full run, 6 workers); limit about 3x. Method: see conftest.py.
+@pytest.mark.timeout(450, method="thread")
 def test_zero_printed_conic_is_never_varied(spy_variables):
     """k == 0: the conic stays 0 and A4 is free."""
     # 5 rounds: with the 0.5 mm glass-edge minimum the EFL needs more than 3.
