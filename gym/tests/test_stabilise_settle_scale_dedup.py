@@ -992,8 +992,10 @@ def test_the_stop_plane_of_a_reversed_objective_is_checked_in_patent_order(
     seen = []
     real = stabilise._aims
     monkeypatch.setattr(stabilise, "_aims", lambda d: seen.append(d) or real(d))
-    stabilise_row(objective(), optimize=True, rings=4, gate=1e9, max_rounds=1)
+    row = objective(stated="between 3 and 4")  # the air gap after surface 3
+    stabilise_row(row, optimize=True, rings=4, gate=1e9, max_rounds=1)
     first = seen[0]  # the placement check, before the flip
+    assert first.stop_index == 2  # patent index 2, inserted in the 0.5 mm gap
     assert first.object_medium  # patent order: the specimen side first
     assert is_plane_stop_row(first, first.stop_index)
 
