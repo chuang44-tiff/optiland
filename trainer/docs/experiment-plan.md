@@ -168,6 +168,19 @@ machinery built for it carries over (polish fixes, task-start cache, baseline fl
   may do: add one element, as a singlet, or cemented to make a doublet or a triplet.
 - **Reward:** unchanged rules: gap to the patent closed vs the no-edit baseline (broken objective polished), with
   the baseline floor and the 1% threshold. Log the reward by the removed element's position and type.
+- **Tiered reward (owner 2026-12-15).** Scored on the final design; each tier includes the ones below it:
+  - none: no gain over the baseline -> the gap-closed score as now (0 or negative);
+  - **Low:** performed better (gap closed > 1%) -> the gap-closed score;
+  - **Mid:** Low AND the EXACT location of the removed element (a singlet in the same air gap; or cemented to the
+    same neighbour element on the same side) -> gap-closed + 0.25;
+  - **High:** Mid AND the right glass -> gap-closed + 0.5.
+  The gap-closed score stays inside every tier, so tries within a tier still differ (GRPO signal), and a bonus
+  needs a real improvement first. The trainer clip rises from 1.2 to 1.5. Log every try's tier.
+  **Glass match:** the owner's key is the dispersion region of the glass map (crown vs flint, gated much closer).
+  Proposed bins on Abbe number vd, match = same bin: anomalous/ED >= 75; low-dispersion crown 60-75; crown 50-60;
+  flint 35-50; dense flint < 35. The owner sets the final gate.
+- **Order (owner):** the gym session finishes its current work first (polish fixes, camera re-stabilise, the
+  50-cycle stabilise rule), then pivots; the objective work is a small subset of it. Training waits.
 - **Schedule:** balanced by patent (every patent once per round), lenses cycled within a patent, the removed
   element drawn at random. Steps: decided from the patent count once the set is frozen.
 - Still behind the standing PNG gate: GT sheets of the 85 objectives and seed sheets with the removed element marked.
