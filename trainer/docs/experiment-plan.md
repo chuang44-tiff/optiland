@@ -149,7 +149,30 @@ monotonic stabilise (never worse than printed; gym session plan, 12-12).
 - More lenses per step (agy research, `research/group-size-research-agy.md`: 16 x 6 suggested for the H200 run).
 - 2 rounds instead of 3, if run 5 keeps showing round 3 adding nothing (see the rounds decision below).
 
-### Run 6 data and schedule (owner 2026-12-15)
+### Run 6 = microscope objectives, "add one element" (owner 2026-12-15, SUPERSEDES the camera plan below)
+
+The owner narrowed run 6 to prove one point before a bigger task: one design decision, likely fewer steps than
+learning every kind of breakage. The camera set and its multi-kind schedule move to the later, bigger run; the
+machinery built for it carries over (polish fixes, task-start cache, baseline floor, 1% gain threshold, hang drop).
+
+- **Data:** the 85 microscope objectives (35 patents; 60 immersion, 25 dry; mostly 16-19 elements), held out by
+  patent. Re-stabilised on the new gym code (objective flip, external stop), and their reference times measured.
+- **Breakage:** remove ONE element, chosen at random; any element is fair (owner). A singlet is removed; one
+  element of a cemented doublet leaves a singlet; one of a cemented triplet leaves a doublet. One breakage only.
+- **The model's move:** add ONE element: a singlet in an air gap, or cemented onto a singlet (making a doublet) or
+  onto a doublet (making a triplet). It chooses where and the glass (nd/vd) and a starting shape; the optimizer
+  then polishes. Any other edit is rejected. **3 rounds** per try, report after each; aim for round 1.
+- **What the model sees each round:** the brief (NA, EFL, field number, immersion/dry, tube lens); a per-surface
+  third-order (Seidel) table; real-ray angle of incidence of the marginal and chief ray on every surface, at three
+  fields (axis, 0.7, 1.0). The system prompt and all task text are drafted by agy, and say exactly what the model
+  may do: add one element, as a singlet, or cemented to make a doublet or a triplet.
+- **Reward:** unchanged rules: gap to the patent closed vs the no-edit baseline (broken objective polished), with
+  the baseline floor and the 1% threshold. Log the reward by the removed element's position and type.
+- **Schedule:** balanced by patent (every patent once per round), lenses cycled within a patent, the removed
+  element drawn at random. Steps: decided from the patent count once the set is frozen.
+- Still behind the standing PNG gate: GT sheets of the 85 objectives and seed sheets with the removed element marked.
+
+### Run 6 data and schedule (owner 2026-12-15) -- camera plan, superseded; kept for the later bigger run
 
 - **Camera only** (owner): the rl45 set, 94 train + 18 held-out, same split by patent, every row re-stabilised on the
   new gym code (floating stop, real ray aiming, stop source order). The 19 rows with no stated or drawn stop may be
