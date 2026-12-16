@@ -177,8 +177,12 @@ machinery built for it carries over (polish fixes, task-start cache, baseline fl
   The gap-closed score stays inside every tier, so tries within a tier still differ (GRPO signal), and a bonus
   needs a real improvement first. The trainer clip rises from 1.2 to 1.5. Log every try's tier.
   **Glass match:** the owner's key is the dispersion region of the glass map (crown vs flint, gated much closer).
-  Proposed bins on Abbe number vd, match = same bin: anomalous/ED >= 75; low-dispersion crown 60-75; crown 50-60;
-  flint 35-50; dense flint < 35. The owner sets the final gate.
+  **Decided (owner 2026-12-15): the SCHOTT Abbe-diagram areas.** Match = the inserted glass lands in the same area
+  of SCHOTT's nd-vd diagram as the removed glass (19 areas, traced from SCHOTT's June 2025 PDF:
+  `artifacts/schott_abbe_areas.json`, map `artifacts/glass-map-schott-areas-traced.png`). A glass outside every
+  drawn area takes the nearest area. **Generous on lines (owner: "ball park right"):** a glass within 0.5 vd or
+  0.005 nd of a boundary belongs to every area it touches, and it matches if any of them matches. The SCHOTT data
+  only scores the reward; it is never shown to the model.
 - **Order (owner):** the gym session finishes its current work first (polish fixes, camera re-stabilise, the
   50-cycle stabilise rule), then pivots; the objective work is a small subset of it. Training waits.
 - **Schedule:** balanced by patent (every patent once per round), lenses cycled within a patent, the removed
