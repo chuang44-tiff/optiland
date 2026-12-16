@@ -58,17 +58,17 @@ def test_aliases_merge_patents(pool):
 
 
 def test_kinds_walk_the_applicable_ones_and_skip_the_rest():
-    rows = [mkrow("A-ex1", {"remove_element", "merge_doublet", "insert_element"}), mkrow("B-ex1", ALL)]
+    rows = [mkrow("A-ex1", {"remove_element", "merge_doublet", "split_cemented"}), mkrow("B-ex1", ALL)]
     plan = balanced_plan(rows, {}, 10, seed=5)
     a = [p["first_kind"] for p in plan if p["patent"] == "A"]
     b = [p["first_kind"] for p in plan if p["patent"] == "B"]
-    assert set(a) <= {"remove_element", "merge_doublet", "insert_element"}  # inapplicable kinds skipped
-    assert sorted(b) == sorted(perturb.STRUCTURAL)  # all applicable: 5 rounds go through all 5 kinds once
+    assert set(a) <= {"remove_element", "merge_doublet", "split_cemented"}  # inapplicable kinds skipped
+    assert sorted(b[:len(ALL)]) == sorted(ALL)  # all applicable: the first len(ALL) rounds take each kind once
 
 
 def test_kind_cycles_from_position_r():
     """One patent, one lens, only 2 kinds applicable: round r takes the first applicable kind at or after position r."""
-    ok = {"move_stop", "insert_element"}
+    ok = {"move_stop", "split_cemented"}
     plan = balanced_plan([mkrow("A-ex1", ok)], {}, 5, seed=2)
     kinds = [p["first_kind"] for p in plan]
     assert set(kinds) == ok or len(set(kinds)) == 1

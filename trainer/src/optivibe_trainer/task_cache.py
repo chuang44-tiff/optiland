@@ -187,13 +187,15 @@ def _build_one(row_id, seed, kind, ref_measurement=None):
     """One try. Returns plain data (exceptions with custom __init__ do not survive pickling).
     ref_measurement: the task's warmed reference measurement (Env.warm_reference), so no worker re-measures it."""
     from optivibe_gym import task_start
+    from optivibe_gym.env import row_limit_scale
     from optivibe_gym.perturb import NotApplicable
     from optivibe_gym.scoring import MeasureHang
     row, t0 = _W["rows"][row_id], time.time()
     try:
         start = task_start.build_task_start(row.design, row.id, seed, kind, converge_tol=_W["tol"],
                                             score_config=_W["sc"], reference_id=row.id,
-                                            reference_measurement=ref_measurement, **_W["kw"])
+                                            reference_measurement=ref_measurement,
+                                            limit_scale=row_limit_scale(row), **_W["kw"])
         return {"ok": True, "entry": start.to_entry(gym_git_sha=_W["sha"]), "secs": time.time() - t0}
     except task_start.ReferenceMeasureFailed as exc:  # final for the task: another seed measures the same reference
         return {"ok": False, "error": "ReferenceMeasureFailed", "issue": exc.issue, "secs": time.time() - t0,

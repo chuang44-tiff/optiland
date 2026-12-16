@@ -23,7 +23,7 @@ BUILDER = os.path.join(HERE, "..", "scripts", "build_task_cache.py")
 
 
 def mkrow(rid):
-    return types.SimpleNamespace(id=rid, design=frozenset(perturb.STRUCTURAL), lens_class="triplet")
+    return types.SimpleNamespace(id=rid, design=frozenset(perturb.STRUCTURAL), lens_class="triplet", raw={})
 
 
 ROWS = [mkrow(f"P{p}-ex{e}") for p in range(1, 4) for e in (1, 2)]
@@ -581,6 +581,17 @@ def test_builder_defaults_to_one_breakage_per_lens_and_a_caller_can_override(wor
     shutil.rmtree(world.out)
     world.build(steps=1, tasks=2, builder_kw={"n_changes": 2, "rings": 3})
     assert all(kw["n_changes"] == 2 and kw["rings"] == 3 for _, _, _, kw in world.calls)
+
+
+def test_builder_forwards_each_rows_limit_scale(world, monkeypatch):
+    """A camera table printed small relaxes its edge/air limits (stabilised.limit_scale); its task starts must use
+    the same limits the env scores with. A row without the field builds at scale 1."""
+    scaled = ROWS[0].id
+    monkeypatch.setattr(ROWS[0], "raw", {"stabilised": {"limit_scale": 4.0}})
+    world.build(steps=2, tasks=3)
+    seen = {(tid, kw["limit_scale"]) for tid, _, _, kw in world.calls}
+    assert (scaled, 4.0) in seen  # the scaled row is in this plan
+    assert all(ls == (4.0 if tid == scaled else 1.0) for tid, ls in seen)
 
 
 def test_references_warm_on_the_worker_pool_and_every_one_is_warmed_before_any_build(world):
