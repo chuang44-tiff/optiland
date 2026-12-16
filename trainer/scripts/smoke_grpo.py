@@ -132,9 +132,10 @@ def main():
     ap.add_argument("--max-new", type=int, default=3072, help="token cap per model turn (thinking + answer)")
     ap.add_argument("--max-total", type=int, default=14000, help="token cap per episode (prompt + all turns)")
     ap.add_argument("--workers", type=int, default=12)
-    ap.add_argument("--env-item-timeout", type=float, default=300,
-                    help="seconds per item in an env worker's share before the worker is killed, respawned and its "
-                         "items scored as failed (0 = no deadline)")
+    ap.add_argument("--env-item-timeout", type=float, default=1200,
+                    help="seconds per item in an env worker's share before the worker is killed and respawned; "
+                         "its items are DROPPED (no score, no gradient), never scored -1. Keep it above the gym's "
+                         "opt_timeout_s (900) so a slow but live measurement is not killed first (0 = no deadline)")
     ap.add_argument("--edge-limits", action="store_true",
                     help="gym scoring with the edge-thickness limits ON (ScoreConfig.edge_limits=True); default off")
     ap.add_argument("--task-cache", default=None,
@@ -208,7 +209,7 @@ def main():
         from optivibe_trainer.task_cache import CacheError, load_cache
         try:
             args.cache_keys, args.task_starts = load_cache(args.task_cache, args.steps * args.tasks, args.edge_limits)
-            task_cache.check_gym_sha(args.task_cache, task_cache.git_sha(os.path.dirname(task_cache.__file__)),
+            task_cache.check_gym_sha(args.task_cache, task_cache.gym_tree_sha(os.path.dirname(task_cache.__file__)),
                                      args.allow_gym_sha)
         except CacheError as exc:
             ap.error(f"--task-cache: {exc}")

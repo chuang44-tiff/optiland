@@ -9,18 +9,26 @@ The env factory must be picklable (a module-level function or functools.partial 
 """
 import multiprocessing as mp
 import os
+import sys
 import time
 import traceback
 from multiprocessing.connection import wait as mp_wait
 
-try:  # the real gym's exceptions; without it (FakeEnv-only use) nothing the worker sees can be one
-    from optivibe_gym.env import MeasureHang, ReferenceMeasureFailed
-except ImportError:  # pragma: no cover
-    class MeasureHang(RuntimeError):
-        pass
+def _gym_is(exc, name):
+    """isinstance(exc, optivibe_gym.env.<name>) WITHOUT importing the gym: a gym exception can only exist if the gym's
+    env module is already loaded, so a worker running a fake env never pays the (slow) optiland import."""
+    mod = sys.modules.get("optivibe_gym.env")
+    cls = getattr(mod, name, None) if mod else None
+    return cls is not None and isinstance(exc, cls)
 
-    class ReferenceMeasureFailed(RuntimeError):
-        pass
+
+def is_hang(exc):
+    return _gym_is(exc, "MeasureHang")
+
+
+def is_ref_failed(exc):
+    return _gym_is(exc, "ReferenceMeasureFailed")
+
 
 DROP_HANG = "hang"
 
@@ -55,11 +63,14 @@ def _worker(conn, factory):
                     env = envs[hid] = factory()
                     try:
                         text = env.reset(task_id, mode, seed)
-                    except MeasureHang:  # a hang says nothing about the design: drop this try, never score it
-                        envs.pop(hid, None)
-                        out.append(drop_marker("reset"))
-                        continue
-                    except ReferenceMeasureFailed as exc:  # the cache is wrong: the parent re-raises it, typed
+                    except Exception as exc:
+                        if is_hang(exc):  # a hang says nothing about the design: drop this try, never score it
+                            envs.pop(hid, None)
+                            out.append(drop_marker("reset"))
+                            continue
+                        if not is_ref_failed(exc):
+                            raise
+                        # the cache is wrong: the parent re-raises it, typed
                         try:
                             conn.send(("exc", exc))
                         except Exception:  # an exception that will not pickle: fall back to its text
@@ -76,9 +87,10 @@ def _worker(conn, factory):
                         res = envs[hid].step(text)
                         res["table"] = _table(envs[hid])  # this round's polished lens, for re-grading offline
                         out.append(res)
-                    except MeasureHang:  # before the generic except: a hang is dropped, not scored as a failed round
-                        out.append(drop_marker("step"))
                     except Exception as exc:  # one bad lens must not kill the batch: score it as a failed round
+                        if is_hang(exc):  # but a hang is dropped, never scored as a failed round
+                            out.append(drop_marker("step"))
+                            continue
                         out.append({"report_text": f"error={type(exc).__name__}", "done": True,
                                     "score_breakdown": {"error": repr(exc)[:300]}})
             elif cmd == "final":
@@ -86,9 +98,11 @@ def _worker(conn, factory):
                 for hid in payload:
                     try:
                         out.append(float(envs[hid].final_reward()))
-                    except MeasureHang:  # final_reward can re-measure (_fix_baseline, _baseline_total)
-                        out.append(drop_marker("final"))
-                    except Exception as exc:  # still the -1 floor, but never silent: the type travels to the log
+                    except Exception as exc:
+                        if is_hang(exc):  # final_reward can re-measure (_fix_baseline, _baseline_total)
+                            out.append(drop_marker("final"))
+                            continue
+                        # still the -1 floor, but never silent: the type travels to the log
                         out.append({"final_error": f"{type(exc).__name__}: {exc}"[:300]})
             elif cmd == "table":
                 out = []
@@ -130,8 +144,12 @@ _FAIL_VALUE = {"step": None, "final": -1.0, "table": None, "lenses": None,
                "render": "render failed: worker timeout"}
 
 
-def _failed_share(cmd, n):
-    """The per-item failure values for a share whose worker was lost (the shapes the worker uses for an item error)."""
+def _failed_share(cmd, n, timed_out=False):
+    """The per-item values for a share whose worker was lost. A TIMEOUT is a hang, so its items are dropped (no score,
+    no gradient: the same marker as MeasureHang, where="worker_timeout"), never a -1; a worker that DIED keeps the
+    failure shapes the worker uses for an item error."""
+    if timed_out and cmd in ("reset", "step", "final"):
+        return [drop_marker("worker_timeout") for _ in range(n)]
     if cmd == "step":
         return [dict(_FAIL_STEP, score_breakdown=dict(_FAIL_STEP["score_breakdown"])) for _ in range(n)]
     if cmd == "close":
@@ -149,6 +167,8 @@ class EnvPool:
         self.item_timeout_s = item_timeout_s
         self.ctx = mp.get_context("spawn")
         self.conns, self.procs = [], []
+        self.live = [set() for _ in range(self.n)]  # hids whose env each worker holds
+        self.lost = set()                            # hids whose env died with a worker killed for a timeout
         for _ in range(self.n):
             conn, proc = self._spawn()
             self.conns.append(conn)
@@ -177,8 +197,12 @@ class EnvPool:
     def _scatter(self, cmd, items, key):
         """Send each worker its share (by hid % n), then gather results back in the original order."""
         shares = [[] for _ in range(self.n)]
-        where = []
+        where, pre = [], {}
         for i, it in enumerate(items):
+            if cmd in ("step", "final") and key(it) in self.lost:  # its env died with a worker killed for a timeout
+                pre[i] = drop_marker("worker_timeout")
+                where.append(None)
+                continue
             w = key(it) % self.n
             where.append((w, len(shares[w])))
             shares[w].append(it)
@@ -186,6 +210,10 @@ class EnvPool:
         for w, share in enumerate(shares):
             if share:
                 self.conns[w].send((cmd, share))
+        if cmd == "reset":
+            for w, share in enumerate(shares):
+                self.live[w].update(it[0] for it in share)
+                self.lost.difference_update(it[0] for it in share)
         # read EVERY worker's reply before raising, so no stale message is left in a pipe for the next batch
         results, errors, typed = [None] * self.n, [], []
         if self.item_timeout_s is None:
@@ -197,18 +225,23 @@ class EnvPool:
         else:
             lost = self._gather(cmd, shares, start, results, errors, typed)
             for w, why in lost:
+                timed_out = why.startswith("timed out")
                 self._respawn(w)
-                print(f"env worker {w} {why} on '{cmd}' ({len(shares[w])} items): respawned, items scored as failed",
+                if timed_out:
+                    self.lost |= self.live[w]  # every env this worker held is gone: later step/final drop them
+                self.live[w] = set()
+                print(f"env worker {w} {why} on '{cmd}' ({len(shares[w])} items): respawned, items "
+                      f"{'dropped (no gradient)' if timed_out and cmd in ('reset', 'step', 'final') else 'scored as failed'}",
                       flush=True)
-                if cmd == "reset":
+                if cmd == "reset" and not timed_out:
                     errors.append(f"env worker {w} lost during reset ({why})")
                 else:
-                    results[w] = _failed_share(cmd, len(shares[w]))
+                    results[w] = _failed_share(cmd, len(shares[w]), timed_out)
         if typed:  # every reply is drained above; a reference that does not measure stops the run, as itself
             raise typed[0]
         if errors:
             raise RuntimeError("\n".join(errors))
-        return [results[w][j] for w, j in where]
+        return [pre[i] if loc is None else results[loc[0]][loc[1]] for i, loc in enumerate(where)]
 
     @staticmethod
     def _note(w, status, out, errors, typed):
@@ -269,7 +302,11 @@ class EnvPool:
         return self._scatter("render", items, key=lambda it: it[0])
 
     def close_batch(self, hids):
+        hids = list(hids)
         self._scatter("close", list(hids), key=lambda h: h)
+        for h in hids:
+            self.live[h % self.n].discard(h)
+            self.lost.discard(h)
 
     def shutdown(self):
         for c in self.conns:

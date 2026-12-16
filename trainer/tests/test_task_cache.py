@@ -45,8 +45,8 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(pl, "load_dataset", lambda d: ROWS)
     monkeypatch.setattr(perturb, "applicable_structural_kinds", lambda d: [k for k in perturb.STRUCTURAL if k in d])
     w = types.SimpleNamespace(calls=[], fail={}, data=str(tmp_path / "data"), out=str(tmp_path / "cache"),
-                              events=[], warm_fail={}, build_exc={})
-    monkeypatch.setattr(tc, "git_sha", lambda path: "sha-A")
+                              events=[], warm_fail={}, build_exc={}, expect_warmed=())
+    monkeypatch.setattr(tc, "gym_tree_sha", lambda path: "sha-A")
     os.makedirs(w.data)
     with open(os.path.join(w.data, "SHA256SUMS"), "w") as f:
         f.write("abc  ./x\n")
@@ -61,7 +61,7 @@ def world(monkeypatch, tmp_path):
             if task_id in w.warm_fail:
                 raise w.warm_fail[task_id]
             with open(os.path.join(self.cache_dir, f"m-{task_id}.pkl"), "wb") as f:
-                f.write(b"meas " + task_id.encode())
+                f.write(f"meas {task_id} pid{os.getpid()}".encode())
             return f"meas-{task_id}"
     w.warm_envs = []
     monkeypatch.setattr(tc, "_warm_env", lambda data, edge_limits, cache_dir:
@@ -70,6 +70,9 @@ def world(monkeypatch, tmp_path):
     def fake(reference, task_id, seed, first_kind, **kw):
         w.calls.append((task_id, seed, first_kind, kw))
         w.events.append(("build", task_id))
+        if w.expect_warmed:  # the guarantee, checked in whichever process builds: every reference is already warmed
+            have = set(os.listdir(os.path.join(w.out, "gym-cache")))
+            assert have >= {f"m-{t}.pkl" for t in w.expect_warmed}, f"build before all warmed: {sorted(have)}"
         if (task_id, seed) in w.build_exc:
             raise w.build_exc[(task_id, seed)]
         if w.fail.get((task_id, seed), 0) > 0:
@@ -77,7 +80,7 @@ def world(monkeypatch, tmp_path):
             raise task_start.TaskStartFailed([{"attempt": 0, "reason": "no trace", "perturbation": []}])
         return FakeStart(task_id, seed, first_kind)
     monkeypatch.setattr(task_start, "build_task_start", fake)
-    w.build = lambda steps=2, tasks=3, **kw: tc.build_cache(w.data, w.out, steps, tasks, kw.pop("seed", 5), workers=0,
+    w.build = lambda steps=2, tasks=3, **kw: tc.build_cache(w.data, w.out, steps, tasks, kw.pop("seed", 5), workers=kw.pop("workers", 0),
                                                             log=lambda *_: None, **kw)
     return w
 
@@ -414,6 +417,29 @@ def test_real_gym_builds_two_tasks_and_the_env_starts_from_them(tmp_path, monkey
     assert env.info["task_start"]["first_kind"] == starts[f"{tid}:{seed}"]["first_kind"]
     assert env.info["perturbation"] == starts[f"{tid}:{seed}"]["perturbation"]  # episodes.jsonl logs info as is
     assert env.info["start_total"] == pytest.approx(starts[f"{tid}:{seed}"]["start_total"])
+    # a copied gym-cache stops the env re-measuring the REFERENCE (what smoke_grpo does before the pool starts).
+    # (The polished start is not warmed: reset still measures it once per cache_dir, which is fine.)
+    import optivibe_gym.env as genv
+    from optivibe_gym.patent_loader import load_dataset
+    ref = repr(load_dataset(str(data))[0].design)
+    real_measure = genv.measure
+    measured = []
+
+    def spy(design, *a, **k):
+        measured.append(repr(design))
+        return real_measure(design, *a, **k)
+    monkeypatch.setattr(genv, "measure", spy)
+    copied = tmp_path / "copied-gym-cache"
+    shutil.copytree(os.path.join(out, "gym-cache"), copied)
+    env2 = gym_factory.make_gym_env(str(data), task_starts=starts, cache_dir=str(copied))
+    env2.reset(tid, "fix", int(seed))
+    assert ref not in measured
+    # the control: without the copy the same reset does measure the reference
+    measured.clear()
+    monkeypatch.setattr(gym_factory, "_TASKS", {})
+    env3 = gym_factory.make_gym_env(str(data), task_starts=starts, cache_dir=str(tmp_path / "empty"))
+    env3.reset(tid, "fix", int(seed))
+    assert ref in measured
 
 
 # ---- hang drop and warmed references (2026-12-15) ---------------------------------------------------------------------
@@ -502,10 +528,10 @@ def test_a_measure_hang_escaping_a_build_is_a_failed_try_and_gets_a_replacement_
 
 @pytest.mark.parametrize("stored,now", [("sha-A", "sha-B"), (None, "sha-A"), ("sha-A", None), (None, None)])
 def test_resume_refuses_a_gym_sha_that_differs_or_is_unknown(world, monkeypatch, stored, now):
-    monkeypatch.setattr(tc, "git_sha", lambda path: stored)
+    monkeypatch.setattr(tc, "gym_tree_sha", lambda path: stored)
     world.build(steps=1, tasks=3)
-    monkeypatch.setattr(tc, "git_sha", lambda path: now)
-    with pytest.raises(tc.CacheError, match="cannot resume: the gym sha differs or is unknown"):
+    monkeypatch.setattr(tc, "gym_tree_sha", lambda path: now)
+    with pytest.raises(tc.CacheError, match="cannot resume: the gym tree sha differs or is unknown"):
         world.build(steps=2, tasks=3)
 
 
@@ -531,15 +557,77 @@ def test_smoke_grpo_copies_the_warmed_references_into_its_out_dir(sg, world, mon
 def test_smoke_grpo_refuses_a_gym_sha_mismatch_and_a_missing_sha_without_the_flag(sg, world, monkeypatch, tmp_path,
                                                                                 capsys):
     world.build()
-    monkeypatch.setattr(tc, "git_sha", lambda path: "sha-B")
+    monkeypatch.setattr(tc, "gym_tree_sha", lambda path: "sha-B")
     with pytest.raises(SystemExit) as e:
         run_main(sg, monkeypatch, tmp_path, ["--task-cache", world.out, "--steps", "2", "--tasks", "2"])
     assert e.value.code == 2 and "gym sha mismatch" in capsys.readouterr().err
     assert not (tmp_path / "run" / "gym-cache").exists()  # refused before anything was copied
-    monkeypatch.setattr(tc, "git_sha", lambda path: None)
+    monkeypatch.setattr(tc, "gym_tree_sha", lambda path: None)
     with pytest.raises(SystemExit):
         run_main(sg, monkeypatch, tmp_path, ["--task-cache", world.out, "--steps", "2", "--tasks", "2"])
     assert "--allow-gym-sha sha-A" in capsys.readouterr().err
     args = run_main(sg, monkeypatch, tmp_path, ["--task-cache", world.out, "--steps", "2", "--tasks", "2",
                                                 "--allow-gym-sha", "sha-A"])
     assert args.allow_gym_sha == "sha-A" and (tmp_path / "run" / "gym-cache").is_dir()
+
+
+# ---- follow-up round (2026-12-15) -------------------------------------------------------------------------------------
+
+def test_builder_defaults_to_one_breakage_per_lens_and_a_caller_can_override(world):
+    world.build(steps=1, tasks=2)
+    assert all(kw["n_changes"] == 1 for _, _, _, kw in world.calls)
+    assert plan_of(world)["args"]["builder_kw"] == {"n_changes": 1}
+    world.calls.clear()
+    shutil.rmtree(world.out)
+    world.build(steps=1, tasks=2, builder_kw={"n_changes": 2, "rings": 3})
+    assert all(kw["n_changes"] == 2 and kw["rings"] == 3 for _, _, _, kw in world.calls)
+
+
+def test_references_warm_on_the_worker_pool_and_every_one_is_warmed_before_any_build(world):
+    world.expect_warmed = sorted({it["task_id"] for it in balanced_plan(ROWS, {}, 6, 5)})
+    world.build(workers=2)  # forked workers: the fake build asserts the full gym-cache in ITS process
+    files = sorted(os.listdir(os.path.join(world.out, "gym-cache")))
+    assert files == [f"m-{t}.pkl" for t in world.expect_warmed]
+    pids = {int(open(os.path.join(world.out, "gym-cache", f)).read().rsplit("pid", 1)[1]) for f in files}
+    assert os.getpid() not in pids and pids  # measured by pool workers, not by the builder process
+    assert world.warm_envs == []  # (the parent never built a warming Env)
+
+
+def test_a_failed_warm_in_a_pool_worker_fails_its_slots(world):
+    task = balanced_plan(ROWS, {}, 6, 5)[0]["task_id"]
+    world.warm_fail[task] = task_start.ReferenceMeasureFailed(task, "no_trace")
+    world.build(workers=2)
+    fails = json.load(open(os.path.join(world.out, "failures.json")))
+    assert fails and {f["issue"] for f in fails} == {"no_trace"} and {f["task_id"] for f in fails} == {task}
+
+
+def test_warm_workers_are_niced_with_one_blas_thread(monkeypatch):
+    niced = []
+    monkeypatch.setattr(tc.os, "nice", lambda n: niced.append(n))
+    monkeypatch.setattr(tc, "_warm_env", lambda *a: "env")
+    for v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+        monkeypatch.delenv(v, raising=False)
+    tc._init_warm("d", False, "c", True)
+    assert niced == [19] and all(os.environ[v] == "1" for v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS",
+                                                                "OPENBLAS_NUM_THREADS"))
+    tc._init_warm("d", False, "c", False)
+    assert niced == [19]  # in-process warming is not niced
+
+
+def test_gym_tree_sha_is_the_gym_subtree_not_the_repo_head(tmp_path):
+    import subprocess
+    here = os.path.dirname(os.path.abspath(tc.__file__))
+    top = subprocess.run(["git", "-C", here, "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
+    want = subprocess.run(["git", "-C", top, "rev-parse", "HEAD:gym"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+    got = tc.gym_tree_sha(here)
+    assert got == want and len(got) == 40
+    assert got != subprocess.run(["git", "-C", top, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    assert tc.gym_tree_sha(str(tmp_path)) is None  # not a git checkout
+
+
+def test_smoke_grpo_item_timeout_default_is_above_the_gyms_hang_guard(sg, world, monkeypatch, tmp_path):
+    from optivibe_gym.scoring import ScoreConfig
+    world.build()
+    args = run_main(sg, monkeypatch, tmp_path, ["--task-cache", world.out, "--steps", "2", "--tasks", "2"])
+    assert args.env_item_timeout == 1200 and args.env_item_timeout > ScoreConfig().opt_timeout_s

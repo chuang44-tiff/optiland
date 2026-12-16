@@ -2,7 +2,7 @@
 
 Layout of a cache dir: plan.json, task_starts.json, failures.json, gym-cache/ (the warmed reference measurements,
 m-<key>.pkl), SHA256SUMS (over those three and every file under gym-cache/).
-- plan.json: {"schema", "args", "gym_git_sha", "data_sha256sums_sha256", "complete", "plan": [item, ...]}; an item is a
+- plan.json: {"schema", "args", "gym_git_sha" (the TREE hash of gym/: git rev-parse HEAD:gym), "data_sha256sums_sha256", "complete", "plan": [item, ...]}; an item is a
   schedule.balanced_plan item with the FINAL seed, plus "orig_seed" when a failed slot got a replacement seed, and
   "failed": true when no seed built.
 - task_starts.json: {"task_id:seed": TaskStart.to_entry(...)}, the mapping `Env(task_starts=...)` takes.
@@ -231,30 +231,62 @@ def _warm_env(data, edge_limits, cache_dir):
     return gym_factory.make_gym_env(data, smoke=True, cache_dir=cache_dir, edge_limits=edge_limits)
 
 
-def warm_references(env, task_ids, log=print):
-    """Env.warm_reference for each task, in order. Returns ({task_id: Measurement}, {task_id: issue}).
-    A reference that does not measure, or hangs (the gym itself reports a reference hang as issue 'hang'), fails
-    for good: its slots are failed, never retried."""
-    from optivibe_gym.env import MeasureHang, ReferenceMeasureFailed
-    ok, bad = {}, {}
-    for t in task_ids:
-        try:
-            ok[t] = env.warm_reference(t)
-        except ReferenceMeasureFailed as exc:
-            bad[t] = exc.issue
-        except MeasureHang:
-            bad[t] = "hang"
-        log(f"  warm {t}: {'ok' if t in ok else 'FAILED ' + str(bad[t])}")
-    return ok, bad
-
-
-def git_sha(path):
+def gym_tree_sha(path):
+    """The git TREE hash of gym/ at HEAD (`git rev-parse HEAD:gym`), or None when git cannot say. Keyed on the tree,
+    not the repo HEAD, so a trainer or docs commit does not invalidate a cache; only a committed change to gym/ does.
+    (Uncommitted edits to gym/ are not in it.)"""
     try:
-        out = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10,
-                             check=True)
+        out = subprocess.run(["git", "-C", path, "rev-parse", "HEAD:gym"], capture_output=True, text=True,
+                             timeout=10, check=True)
         return out.stdout.strip() or None
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+def _init_warm(data, edge_limits, cache_dir, renice):
+    for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+        os.environ.setdefault(var, "1")
+    if renice:
+        os.nice(19)
+    _W["warm_env"] = _warm_env(data, edge_limits, cache_dir)
+
+
+def _warm_one(task_id):
+    """Plain data (a failed measurement must cross the process boundary as data)."""
+    from optivibe_gym.env import MeasureHang, ReferenceMeasureFailed
+    try:
+        return {"ok": True, "m": _W["warm_env"].warm_reference(task_id)}
+    except ReferenceMeasureFailed as exc:
+        return {"ok": False, "issue": exc.issue}
+    except MeasureHang:  # the gym itself reports a reference hang as ReferenceMeasureFailed(issue="hang")
+        return {"ok": False, "issue": "hang"}
+
+
+def warm_references(task_ids, data, edge_limits, cache_dir, workers=0, log=print):
+    """Env.warm_reference for every task, on `workers` processes (nice 19, BLAS threads 1, like the build workers; 0 =
+    in this process). Returns ({task_id: Measurement}, {task_id: issue}) only once ALL are done, so no build starts
+    before every reference is warmed. A reference that does not measure, or hangs, fails for good: its slots are
+    failed, never retried."""
+    ok, bad = {}, {}
+    initargs = (data, edge_limits, cache_dir, workers > 0)
+    if workers > 0:
+        ex = cf.ProcessPoolExecutor(max_workers=min(workers, max(1, len(task_ids))), initializer=_init_warm,
+                                    initargs=initargs)
+    else:
+        _init_warm(*initargs[:3], False)
+        ex = _Inline(lambda: None, ())
+    try:
+        futs = {ex.submit(_warm_one, t): t for t in task_ids}
+        for f in cf.as_completed(futs) if workers > 0 else futs:
+            t, r = futs[f], f.result()
+            if r["ok"]:
+                ok[t] = r["m"]
+            else:
+                bad[t] = r["issue"]
+            log(f"  warm {t}: {'ok' if t in ok else 'FAILED ' + str(bad[t])}")
+    finally:
+        ex.shutdown(wait=True)
+    return {t: ok[t] for t in task_ids if t in ok}, {t: bad[t] for t in task_ids if t in bad}
 
 
 def build_cache(data, out, steps, tasks, seed, edge_limits=False, converge_tol=1e-3, workers=4, builder_kw=None,
@@ -266,11 +298,12 @@ def build_cache(data, out, steps, tasks, seed, edge_limits=False, converge_tol=1
     os.makedirs(out, exist_ok=True)
     rows = load_dataset(data)
     n = steps * tasks
+    builder_kw = {"n_changes": 1, **(builder_kw or {})}  # run 6 and the camera plan both use one breakage per lens
     fresh = balanced_plan(rows, load_aliases(data), n, seed)
-    sha = git_sha(repo or os.path.dirname(os.path.abspath(__file__)))
+    sha = gym_tree_sha(repo or os.path.dirname(os.path.abspath(__file__)))
     dhash = data_hash(data)
     args = {"data": os.path.abspath(data), "steps": steps, "tasks": tasks, "seed": seed, "edge_limits": bool(edge_limits),
-            "converge_tol": converge_tol, "builder_kw": dict(builder_kw or {})}
+            "converge_tol": converge_tol, "builder_kw": builder_kw}
     plan_p, starts_p, fail_p = (os.path.join(out, f) for f in SUM_FILES)
 
     items, starts, failures = [dict(it) for it in fresh], {}, []
@@ -282,7 +315,7 @@ def build_cache(data, out, steps, tasks, seed, edge_limits=False, converge_tol=1
         if old.get("data_sha256sums_sha256") != dhash:
             raise CacheError("cannot resume: the data dir's SHA256SUMS changed")
         if old.get("gym_git_sha") is None or sha is None or old["gym_git_sha"] != sha:
-            raise CacheError(f"cannot resume: the gym sha differs or is unknown (stored {old.get('gym_git_sha')!r}, "
+            raise CacheError(f"cannot resume: the gym tree sha differs or is unknown (stored {old.get('gym_git_sha')!r}, "
                              f"now {sha!r}); start a new cache dir")
         for i, o in enumerate(old["plan"][:n]):
             f = fresh[i]
@@ -313,8 +346,8 @@ def build_cache(data, out, steps, tasks, seed, edge_limits=False, converge_tol=1
     save(False)
     # every plan reference is measured ONCE, here, before any start is built; the results land in <out>/gym-cache
     # (shipped with the cache, so training never re-measures) and go to each build as reference_measurement
-    refs, bad_refs = warm_references(_warm_env(data, edge_limits, os.path.join(out, GYM_CACHE)),
-                                     list(dict.fromkeys(it["task_id"] for it in items)), log)
+    refs, bad_refs = warm_references(list(dict.fromkeys(it["task_id"] for it in items)), data, edge_limits,
+                                     os.path.join(out, GYM_CACHE), workers, log)
     for i, it in enumerate(items):
         if it["task_id"] in bad_refs and not done[i]:
             it["failed"] = done[i] = True

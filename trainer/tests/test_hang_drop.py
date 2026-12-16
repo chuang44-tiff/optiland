@@ -240,3 +240,59 @@ def test_pool_episode_end_to_end_with_a_hang(pool):
     assert [e.dropped for e in eps] == [None, "hang", None, None]
     assign_dropped_rewards(eps, 4)
     assert eps[1].reward == pytest.approx(sum(e.reward for e in eps if not e.dropped) / 3)
+
+
+# ---- follow-up round (2026-12-15) -------------------------------------------------------------------------------------
+
+def test_a_dropped_try_has_an_all_zero_mask_so_none_of_its_tokens_is_in_the_loss():
+    eps = group([None, None, "step", "final"])
+    run_episodes(eps, Tok(), say(lambda k, j: "DONE"), max_rounds=3)
+    for e in eps[2:]:
+        assert e.dropped and len(e.env_mask) == len(e.completion_ids) > 1 and sum(e.env_mask) == 0
+    assert all(sum(e.env_mask) > 0 for e in eps[:2])  # the live tries keep their model tokens
+
+
+def test_a_pool_worker_timeout_is_a_drop_with_the_group_mean_never_a_minus_one():
+    from optivibe_trainer.fake_env import HangingFakeEnv
+    pool = EnvPool(HangingFakeEnv, n_workers=2, item_timeout_s=1.5)
+    try:
+        eps = [Episode("t1", "fix", 3, hid=20 + i) for i in range(4)]
+        run_episodes(eps, Tok(), say(lambda k, j: ("HANG" if j == 0 else "50") if k == 0 else "DONE"), max_rounds=3,
+                     envs=pool)
+        pool.close_batch([e.hid for e in eps])
+    finally:
+        for p in pool.procs:
+            p.kill()
+        pool.shutdown()
+    # hid 20 hung; hid 22 shares its worker, so its env died too: both dropped, with where="worker_timeout"
+    assert [e.dropped_where for e in eps] == ["worker_timeout", None, "worker_timeout", None]
+    assert assign_dropped_rewards(eps, 4) == (2, 1)
+    live = [e.reward for e in eps if not e.dropped]
+    assert eps[0].reward == eps[2].reward == pytest.approx(sum(live) / 2) and eps[0].reward != -1.0
+
+
+def eval_stock_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "eval_stock_t", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "eval_stock.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def rec(task, reward, dropped=None, where=None, final_error=None):
+    return {"task": task, "mode": "fix", "seed": 0, "raw_reward": reward, "turns": [], "breakdowns": [],
+            "dropped": dropped, "dropped_where": where, "final_error": final_error}
+
+
+def test_eval_stock_means_leave_out_dropped_tries_and_report_them():
+    m = eval_stock_module()
+    recs = [rec("A", 0.5), rec("A", 0.7), rec("A", 0.0, "hang", "step"), rec("B", 0.0, "hang", "reset"),
+            rec("B", 0.0, "hang", "worker_timeout"), rec("C", -1.0, final_error="KeyError: x")]
+    s = m.summarize(recs, [0.3])
+    assert s["per_task"]["A|fix"]["reward_mean"] == pytest.approx(0.6) and s["per_task"]["A|fix"]["episodes"] == 2
+    assert "B|fix" not in s["per_task"]  # all dropped: nothing to average, and no crash
+    assert s["overall"]["dropped"] == 3 and s["overall"]["final_errors"] == 1
+    assert s["overall"]["dropped_by_where"] == {"reset": 1, "step": 1, "worker_timeout": 1}
+    assert s["dropped_per_task"] == {"A|fix": 1, "B|fix": 2}
+    assert s["overall"]["episodes"] == 3

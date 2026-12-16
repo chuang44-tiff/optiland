@@ -14,6 +14,7 @@ import functools
 import json
 import os
 import statistics
+from collections import Counter
 import time
 
 T0 = time.time()
@@ -106,12 +107,14 @@ def main():
             for e, table, lens in zip(eps, tables, lenses, strict=True):
                 rec = {"task": e.task_id, "mode": e.mode, "seed": e.seed, "rounds": e.rounds,
                        "raw_reward": e.raw_reward, "reward": e.reward, "truncated_turns": e.truncated_turns,
-                       "breakdowns": e.breakdowns, "turns": e.turns, "info": e.info, "final_table": table, "lenses": lens}
+                       "breakdowns": e.breakdowns, "turns": e.turns, "info": e.info, "final_table": table, "lenses": lens,
+                       "dropped": e.dropped, "dropped_where": e.dropped_where, "final_error": e.final_error}
                 log.write(json.dumps(rec, default=str) + "\n")
                 done.append(rec)
             log.flush()
-            r = [e.raw_reward for e in eps]
-            print(f"[{time.time()-T0:.0f}s] batch {i // args.batch + 1}: {len(eps)} episodes in {time.time()-t0:.0f}s, "
+            r = [e.raw_reward for e in eps if not e.dropped] or [0.0]  # a hang is not a score: dropped tries leave the means
+            print(f"[{time.time()-T0:.0f}s] batch {i // args.batch + 1}: {len(eps)} episodes in {time.time()-t0:.0f}s "
+                  f"({sum(bool(e.dropped) for e in eps)} dropped on a hang), "
                   f"reward mean {statistics.mean(r):.3f} max {max(r):.3f}; {gen.stats['gen_tokens']} tokens so far",
                   flush=True)
     finally:
@@ -134,6 +137,10 @@ def is_malformed(b):
 
 
 def summarize(recs, thresholds):
+    """Means, pass rates and spread over the tries that were SCORED. A try dropped on a hang (rec["dropped"]) carries
+    no reward: it is counted in overall["dropped"] / ["dropped_by_where"] and in "dropped_per_task", never averaged."""
+    dropped = [r for r in recs if r.get("dropped")]
+    recs = [r for r in recs if not r.get("dropped")]
     def stats(rs):
         rew = [r["raw_reward"] for r in rs]
         turns = [t for r in rs for t in (r["turns"] or [])]
@@ -155,6 +162,10 @@ def summarize(recs, thresholds):
         groups.setdefault(f"{r['task']}|{r['mode']}", []).append(r)
     per = {k: stats(v) for k, v in sorted(groups.items())}
     overall = stats(recs) if recs else {}
+    overall["dropped"] = len(dropped)
+    overall["dropped_by_where"] = dict(sorted(Counter(r.get("dropped_where") for r in dropped).items(), key=str))
+    overall["final_errors"] = sum(bool(r.get("final_error")) for r in recs)
+    dropped_per_task = dict(sorted(Counter(f"{r['task']}|{r['mode']}" for r in dropped).items()))
     for th in thresholds:
         overall[f"groups_with_a_pass@{th}"] = sum(v[f"pass@{th}"] > 0 for v in per.values())
     overall["groups"] = len(per)
@@ -162,7 +173,7 @@ def summarize(recs, thresholds):
     by_mode = {}
     for m in sorted({r["mode"] for r in recs}):
         by_mode[m] = stats([r for r in recs if r["mode"] == m])
-    return {"overall": overall, "by_mode": by_mode, "per_task": per}
+    return {"overall": overall, "by_mode": by_mode, "per_task": per, "dropped_per_task": dropped_per_task}
 
 
 if __name__ == "__main__":

@@ -48,15 +48,14 @@ def reset_all(pool, hids=(0, 1, 2, 3), task="t"):
     return pool.reset_batch([(h, task, "design", h) for h in hids])
 
 
-def test_hung_step_scored_failed_other_worker_normal_and_respawn_serves(pool, capsys):
+def test_hung_step_dropped_other_worker_normal_and_respawn_serves(pool, capsys):
     reset_all(pool)
     t0 = time.monotonic()
     # hids 0,2 live on worker 0 (hid 0 hangs); hids 1,3 on worker 1 (normal)
     out = guarded(lambda: pool.step_batch([(0, "HANG"), (1, "50"), (2, "50"), (3, "50")]))
     assert time.monotonic() - t0 < DEADLINE * 2 + 6  # worker 0 share has 2 items: budget 2 x DEADLINE
-    for i in (0, 2):
-        assert out[i]["report_text"] == "error=WorkerTimeout" and out[i]["done"] is True
-        assert out[i]["score_breakdown"] == {"error": "worker timeout"} and out[i]["table"] is None
+    for i in (0, 2):  # a timeout is a hang: DROPPED (no score, no gradient), never a failed round
+        assert out[i] == {"dropped": "hang", "where": "worker_timeout"}
     for i in (1, 3):
         assert out[i]["report_text"].startswith("score=")
     # the respawned worker serves a fresh reset + step
@@ -66,22 +65,31 @@ def test_hung_step_scored_failed_other_worker_normal_and_respawn_serves(pool, ca
     assert guarded(lambda: pool.final_batch([0]))[0] > -1.0
 
 
+def test_hids_on_a_worker_killed_for_a_timeout_are_dropped_in_later_rounds_too(pool):
+    reset_all(pool)  # hids 0,2 on worker 0
+    guarded(lambda: pool.step_batch([(0, "HANG")]))  # worker 0 killed: hid 2's env died with it
+    later = guarded(lambda: pool.step_batch([(2, "50"), (1, "50")]))
+    assert later[0] == {"dropped": "hang", "where": "worker_timeout"} and later[1]["report_text"].startswith("score=")
+    assert guarded(lambda: pool.final_batch([2, 1])) [0] == {"dropped": "hang", "where": "worker_timeout"}
+    pool.close_batch([0, 2])
+    reset_all(pool, hids=(2,), task="again")  # a hid reused after close is served again
+    assert guarded(lambda: pool.step_batch([(2, "50")]))[0]["report_text"].startswith("score=")
+
+
 def test_final_table_lenses_on_killed_workers_hid_use_existing_except_path(pool):
     reset_all(pool)
     guarded(lambda: pool.step_batch([(0, "HANG")]))  # worker 0 killed and respawned
-    # the respawned worker has no env for these hids: still the -1 floor in the episode, but the error and its type
-    # now travel with it (2026-12-15: a final_reward exception is logged and counted, never silent)
-    out = guarded(lambda: pool.final_batch([0, 2]))
-    assert [o["final_error"] for o in out] == ["KeyError: 0", "KeyError: 2"]
+    # the respawned worker has no env for these hids: they are dropped (a timeout is a hang), never a -1
+    assert guarded(lambda: pool.final_batch([0, 2])) == [{"dropped": "hang", "where": "worker_timeout"}] * 2
     assert guarded(lambda: pool.table_batch([0, 2])) == [None, None]
     assert guarded(lambda: pool.lenses_batch([0])) == [None]
     assert guarded(lambda: pool.close_batch([0])) is None
     assert guarded(lambda: pool.render_batch([(1, "/nonexistent/x.png")]))[0].startswith("render failed")
 
 
-def test_hung_reset_raises_and_pool_still_usable(pool, capsys):
-    with pytest.raises(RuntimeError):
-        guarded(lambda: pool.reset_batch([(0, "hang", "design", 0), (1, "t", "design", 1)]))
+def test_hung_reset_is_dropped_and_pool_still_usable(pool, capsys):
+    out = guarded(lambda: pool.reset_batch([(0, "hang", "design", 0), (1, "t", "design", 1)]))
+    assert out[0] == {"dropped": "hang", "where": "worker_timeout"} and isinstance(out[1][0], str)
     reset_all(pool, hids=(0, 1))
     res = guarded(lambda: pool.step_batch([(0, "50"), (1, "50")]))
     assert all(r["report_text"].startswith("score=") for r in res)
@@ -112,8 +120,8 @@ def test_timeout_line_printed_exactly_once_per_timed_out_worker(pool, capsys):
     guarded(lambda: pool.step_batch([(0, "HANG"), (1, "HANG"), (2, "50")]))
     lines = [l for l in capsys.readouterr().out.splitlines() if l.startswith("env worker")]
     assert sorted(lines) == [
-        "env worker 0 timed out after 3 s on 'step' (2 items): respawned, items scored as failed",
-        "env worker 1 timed out after 2 s on 'step' (1 items): respawned, items scored as failed",
+        "env worker 0 timed out after 3 s on 'step' (2 items): respawned, items dropped (no gradient)",
+        "env worker 1 timed out after 2 s on 'step' (1 items): respawned, items dropped (no gradient)",
     ]
 
 

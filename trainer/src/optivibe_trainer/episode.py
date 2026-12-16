@@ -13,7 +13,7 @@ The generator and the environment are injected, so the same code runs with vLLM 
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
-from optivibe_trainer.env_pool import MeasureHang, drop_marker, is_drop
+from optivibe_trainer.env_pool import drop_marker, is_drop, is_hang
 
 REPORT_PREFIX = "\n<|im_start|>user\n"
 REPORT_SUFFIX = "<|im_end|>\n<|im_start|>assistant\n<think>\n"
@@ -69,7 +69,9 @@ class LocalEnvs:
         for h, t, m, s in items:
             try:
                 out.append((self.envs[h].reset(t, m, s), dict(getattr(self.envs[h], "info", {}) or {})))
-            except MeasureHang:
+            except Exception as exc:
+                if not is_hang(exc):
+                    raise
                 out.append(drop_marker("reset"))
         return out
 
@@ -78,7 +80,9 @@ class LocalEnvs:
         for h, x in items:
             try:
                 out.append(self.envs[h].step(x))
-            except MeasureHang:
+            except Exception as exc:
+                if not is_hang(exc):
+                    raise
                 out.append(drop_marker("step"))
         return out
 
@@ -87,10 +91,9 @@ class LocalEnvs:
         for h in hids:
             try:
                 out.append(float(self.envs[h].final_reward()))
-            except MeasureHang:
-                out.append(drop_marker("final"))
-            except Exception as exc:  # noqa: BLE001 - same as the pool worker: the -1 floor, logged with its type
-                out.append({"final_error": f"{type(exc).__name__}: {exc}"[:300]})
+            except Exception as exc:  # same as the pool worker: a hang drops, anything else is the -1 floor, logged
+                out.append(drop_marker("final") if is_hang(exc) else
+                           {"final_error": f"{type(exc).__name__}: {exc}"[:300]})
         return out
 
 
@@ -99,9 +102,15 @@ def _drop(ep, reason, where):
 
 
 def assign_dropped_rewards(episodes, group_size):
-    """A hang carries no gradient: a dropped try gets the mean reward of the non-dropped tries of its group (so its
-    advantage is 0 and the others' advantages are unchanged); a group with no live try gets 0 for every try.
-    Groups are consecutive runs of group_size episodes (TRL's grouping). Never removes an item.
+    """A hang carries no gradient. What holds, exactly:
+    - a dropped try's reward is the mean reward of the non-dropped tries of its group; an all-dropped group gets 0
+      for every try. Never removes an item (TRL needs group_size items per group).
+    - so under mean-centred advantages (r - group mean) a dropped try's advantage is exactly 0 and the live tries'
+      advantages are unchanged. If the trainer also divides by the group std, the dropped tries add zero deviation
+      to it, so the live tries' advantages are scaled up by about sqrt(group_size / live tries).
+    - run_episodes zeroes a dropped try's env_mask, so none of its tokens is in the loss or in a token-count
+      denominator (whether a given TRL loss_type normalises by mask tokens is not verified here).
+    Groups are consecutive runs of group_size episodes (TRL's grouping).
     Returns (dropped tries, groups with a drop)."""
     n_tries = n_groups = 0
     for i in range(0, len(episodes), group_size):
@@ -157,7 +166,7 @@ def run_episodes(episodes, tokenizer, generate: Generator, max_rounds=6, max_tot
     text_of = {}  # (task, mode, seed) -> a first message from a try that reset fine (identical across the group)
     for ep, first in zip(episodes, firsts):
         if is_drop(first):
-            _drop(ep, first["dropped"], "reset")
+            _drop(ep, first["dropped"], first.get("where", "reset"))
         else:
             text_of.setdefault((ep.task_id, ep.mode, ep.seed), first[0])
     hung = {(ep.task_id, ep.mode, ep.seed) for ep in episodes if ep.dropped}
@@ -172,7 +181,7 @@ def run_episodes(episodes, tokenizer, generate: Generator, max_rounds=6, max_tot
         text = tokenizer.apply_chat_template([{"role": "user", "content": msg}], tokenize=False,
                                              add_generation_prompt=True)
         ep.prompt_ids = list(tokenizer(text, add_special_tokens=False)["input_ids"])
-        if ep.dropped_where in ("reset", "reset(group)") and not ep.completion_ids:
+        if ep.dropped and ep.rounds == 0 and not ep.completion_ids:
             _append(ep, [im_end], [ENV_LOGP], 0)  # one fully masked token, so TRL never sees an empty completion
     for _ in range(max_rounds):
         open_eps = [ep for ep in episodes if not ep.done]
@@ -221,4 +230,6 @@ def run_episodes(episodes, tokenizer, generate: Generator, max_rounds=6, max_tot
         ep.reward = max(lo, min(hi, ep.raw_reward))
     for ep in episodes:
         ep.done = True
+        if ep.dropped:  # no token of a dropped try reaches the loss or its denominator
+            ep.env_mask = [0] * len(ep.env_mask)
     return episodes
