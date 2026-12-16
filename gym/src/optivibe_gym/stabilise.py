@@ -220,6 +220,60 @@ def sensor_half_diagonal(lens_class: str | None, own_height: float) -> float:
     return own_height if own_height >= lo else default
 
 
+def camera_scale(design: Design, lens_class: str | None) -> tuple[float, float, float]:
+    """The size factor that takes a camera lens to its sensor.
+
+    Args:
+        design: The design (its own image height is read from it).
+        lens_class: The row's lens class (picks the sensor size).
+
+    Returns:
+        ``(own, sensor, factor)``: the lens's own full-field image height, the
+        sensor half-diagonal it is judged at, and ``sensor / own`` (the MTF
+        gate's ``scale``).
+    """
+    own = image_height(design)
+    sensor = sensor_half_diagonal(lens_class, own)
+    return own, sensor, sensor / own
+
+
+def limit_scale_of(
+    design: Design, lens_class: str | None, flags: list[str] | None = None
+) -> float:
+    """``limit_scale = max(1, s)``: how far the mm limits are relaxed.
+
+    Owner 2026-12-16, "Only relax, never stricter". Camera classes (the MTF
+    gate's: a camera, not an eyepiece, not an objective) use the MTF gate's
+    scale ``s`` (``camera_scale``, with ``own`` the image height of
+    ``design``); a table printed below real size has ``s > 1``. Objectives and
+    every other class use 1.
+
+    Args:
+        design: The design being stabilised.
+        lens_class: The row's lens class.
+        flags: When given, a note is appended if ``own`` cannot be computed
+            (the scale is then 1).
+
+    Returns:
+        ``max(1.0, s)``.
+    """
+    if (
+        not is_camera(design)
+        or lens_class == "eyepiece"
+        or lens_class in OBJECTIVE_CLASSES
+    ):
+        return 1.0
+    try:
+        factor = camera_scale(design, lens_class)[2]
+    except Exception:  # noqa: BLE001 - an unmeasurable lens keeps today's limits
+        factor = math.nan
+    if not math.isfinite(factor) or factor <= 0:
+        if flags is not None:
+            flags.append("limit_scale: image height unknown, limits not scaled")
+        return 1.0
+    return max(1.0, factor)
+
+
 def _apertures(design: Design, vignetting: float | None) -> list[float | None] | None:
     """Clear apertures of a design at ``vignetting``; None when that is off."""
     if vignetting is None:
@@ -264,9 +318,7 @@ def camera_mtf(
     from optivibe_gym.to_optiland import objective_efl, to_optic
 
     efl = objective_efl(design)
-    own = image_height(design)
-    sensor = sensor_half_diagonal(lens_class, own)
-    factor = sensor / own
+    own, sensor, factor = camera_scale(design, lens_class)
     k = FULL_FRAME_HALF_DIAGONAL_MM / sensor
     f10, f30 = 10.0 * k, 30.0 * k
     big = scale_design(design, factor)
@@ -610,10 +662,21 @@ def merge_contact_pairs(row: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
 
 
 OPT_VIGNETTING = 0.7
+# Deprecated: the old 8 rounds x 20 iterations, now STAB_MAX_CYCLES = 160.
 OPT_MAX_ROUNDS = 8
-# A round that improves the RMS wavefront error by less than this fraction ends
-# the optimize loop.
-OPT_MIN_IMPROVEMENT = 0.01
+# Polish loop (owner 2026-12-16, "Settle rule, keep 160 cap"): rounds of
+# ``STAB_ROUND_CYCLES`` optimizer cycles, at most ``STAB_MAX_CYCLES`` in all
+# (today's 8 rounds x 20 iterations). Settled once a buildable candidate exists
+# and two consecutive rounds' wavefront errors differ by under
+# ``STAB_SETTLE_TOL``, relative to ``max(prev, STAB_REL_FLOOR)`` (waves). Each
+# round runs under a ``STAB_HANG_S`` second hang guard (15 minutes).
+STAB_ROUND_CYCLES = 10
+STAB_MAX_CYCLES = 160
+STAB_SETTLE_TOL = 1e-3
+STAB_REL_FLOOR = 0.05
+STAB_HANG_S = 900.0
+# Cycles a round of the old ``max_rounds`` setting stood for.
+OLD_ROUND_CYCLES = 20
 EFL_TOLERANCE = 1e-3
 EDGE_TOLERANCE_MM = 1e-3
 # Optimize-mode minimums (mm, lens units) at the clear rim; owner 2026-12-14:
@@ -623,12 +686,40 @@ EDGE_MIN_AIR_MM = 0.1
 CENTER_MIN_AIR_MM = 0.1
 
 
+def table_limits(limit_scale: float = 1.0) -> dict[str, float]:
+    """The buildable limits in table units for a given ``limit_scale``.
+
+    Owner 2026-12-16, "Only relax, never stricter": a table printed smaller than
+    real size (camera scale > 1) has its mm limits divided by that scale; a
+    table at or above real size keeps them (scale 1).
+
+    Args:
+        limit_scale: ``max(1, camera scale)``; 1.0 keeps today's limits.
+
+    Returns:
+        ``edge_min_glass``, ``edge_min_air``, ``center_min_air`` and
+        ``edge_tol``, each the mm constant divided by ``limit_scale``.
+
+    Raises:
+        ValueError: If ``limit_scale`` is below 1 or not finite.
+    """
+    if not math.isfinite(limit_scale) or limit_scale < 1.0:
+        raise ValueError(f"limit_scale must be >= 1 and finite, got {limit_scale!r}")
+    return {
+        "edge_min_glass": EDGE_MIN_GLASS_MM / limit_scale,
+        "edge_min_air": EDGE_MIN_AIR_MM / limit_scale,
+        "center_min_air": CENTER_MIN_AIR_MM / limit_scale,
+        "edge_tol": EDGE_TOLERANCE_MM / limit_scale,
+    }
+
+
 def _violation(
     cand: dict[str, Any],
     t_min: float,
     edge_min_glass: float = 0.0,
     edge_min_air: float = 0.0,
     center_min_air: float = 0.0,
+    tol: float = EDGE_TOLERANCE_MM,
 ) -> float:
     """How far a candidate is from buildable (0 = buildable, inf = unknown).
 
@@ -638,6 +729,8 @@ def _violation(
         edge_min_glass: Least glass rim thickness.
         edge_min_air: Least internal air rim thickness.
         center_min_air: Least internal air centre thickness.
+        tol: Slack on the rim and air-centre limits (``EDGE_TOLERANCE_MM`` over
+            the limit scale).
     """
     if not math.isfinite(cand["wfe"]) or not math.isfinite(cand["efl_rel"]):
         return math.inf
@@ -650,13 +743,13 @@ def _violation(
         if not math.isfinite(edge):  # nan or +-inf: the rim is unknown
             return math.inf
         floor = edge_min_glass if kind == "glass" else edge_min_air
-        total += max(0.0, floor - EDGE_TOLERANCE_MM - edge)
+        total += max(0.0, floor - tol - edge)
     centre = edges["min_center_glass"]
     if not math.isnan(centre):
         total += max(0.0, t_min - centre)
     air = edges["min_center_air"]
     if not math.isnan(air):
-        total += max(0.0, center_min_air - EDGE_TOLERANCE_MM - air)
+        total += max(0.0, center_min_air - tol - air)
     return total
 
 
@@ -666,6 +759,7 @@ def failed_limits(
     edge_min_glass: float = 0.0,
     edge_min_air: float = 0.0,
     center_min_air: float = 0.0,
+    tol: float = EDGE_TOLERANCE_MM,
 ) -> list[str]:
     """Names of the buildable limits a candidate misses.
 
@@ -675,6 +769,7 @@ def failed_limits(
         edge_min_glass: Least glass rim thickness.
         edge_min_air: Least internal air rim thickness.
         center_min_air: Least internal air centre thickness.
+        tol: Slack on the rim and air-centre limits.
 
     Returns:
         A subset of ``efl``, ``edge_glass``, ``edge_air``, ``center_glass``,
@@ -699,16 +794,25 @@ def failed_limits(
         ("center_glass", e["min_center_glass"], t_min),
         ("center_air", e["min_center_air"], center_min_air),
     ):
-        tol = 0.0 if name == "center_glass" else EDGE_TOLERANCE_MM
-        if math.isfinite(value) and value < floor - tol:
+        slack = 0.0 if name == "center_glass" else tol
+        if math.isfinite(value) and value < floor - slack:
             out.append(name)
     return out
 
 
 def _candidate(
-    design: Design, target: float, cfg: Any, t_min: float, rings: int, v: float
+    design: Design,
+    target: float,
+    cfg: Any,
+    t_min: float,
+    rings: int,
+    v: float,
+    tol: float = EDGE_TOLERANCE_MM,
 ) -> dict[str, Any]:
-    """A design with the numbers the buildable test needs."""
+    """A design with the numbers the buildable test needs.
+
+    ``tol`` is the slack on the rim and air-centre limits (see ``_violation``).
+    """
     from optivibe_gym.scoring import edge_thicknesses
     from optivibe_gym.to_optiland import objective_efl
 
@@ -732,10 +836,21 @@ def _candidate(
         getattr(cfg, "edge_min_air", 0.0),
         getattr(cfg, "center_min_air", 0.0),
     )
-    cand["violation"] = _violation(cand, t_min, *mins)
-    cand["failed"] = failed_limits(cand, t_min, *mins)
+    cand["violation"] = _violation(cand, t_min, *mins, tol=tol)
+    cand["failed"] = failed_limits(cand, t_min, *mins, tol=tol)
     cand["buildable"] = cand["violation"] == 0.0
     return cand
+
+
+def _settled(prev: float, new: float) -> bool:
+    """Whether two consecutive rounds' wavefront errors have settled.
+
+    ``abs(new - prev) / max(prev, STAB_REL_FLOOR) < STAB_SETTLE_TOL``; a round
+    that is not finite never settles. A worse round is not settled by itself.
+    """
+    if not (math.isfinite(prev) and math.isfinite(new)):
+        return False
+    return abs(new - prev) / max(prev, STAB_REL_FLOOR) < STAB_SETTLE_TOL
 
 
 def _optimize_to_buildable(
@@ -743,30 +858,44 @@ def _optimize_to_buildable(
     target: float,
     rings: int,
     v: float,
-    max_rounds: int,
+    max_cycles: int,
     has_asph: bool,
     held_gaps: tuple[int, ...] = (),
-) -> tuple[list[dict[str, Any]], Any, list[str]]:
+    limit_scale: float = 1.0,
+) -> tuple[list[dict[str, Any]], Any, list[str], dict[str, Any]]:
     """Chain polish rounds from ``start``; every round is a candidate.
+
+    One round is one ``scoring.optimize`` call of ``STAB_ROUND_CYCLES`` cycles
+    (a last round is shortened to fit ``max_cycles``). The loop ends when it
+    has settled (a buildable candidate exists and two consecutive rounds'
+    wavefront errors differ by under ``STAB_SETTLE_TOL``, see ``_settled``),
+    at ``max_cycles``, or when a round hangs. While nothing is buildable it
+    keeps going until the cap. A worse round does not end it.
 
     Args:
         start: The design to polish.
         target: EFL to hold.
         rings: Rays (rings) per wavefront evaluation.
         v: Vignetting of the clear apertures.
-        max_rounds: Most rounds.
+        max_cycles: Most optimizer cycles in all.
         has_asph: Whether aspheric terms vary.
         held_gaps: Indices (into ``start.surfaces``) of the surfaces whose
             thickness the polish keeps at its start.
+        limit_scale: The buildable limits are divided by this (``table_limits``).
 
     Returns:
-        The candidates (index 0 is ``start``), the limits that applied and the
-        variable kinds the polish problem installed (empty when no round ran).
-        Which surfaces vary their conic is decided once, by the conic of
-        ``start`` (the printed lens), and holds for every round.
+        The candidates (index 0 is ``start``), the limits that applied, the
+        variable kinds the polish problem installed (empty when no round ran),
+        and ``{"settled": bool, "cycles": int, "hang": int | None}``: cycles
+        counted as requested, ``hang`` the index the hung round would have had.
+        A hang (``scoring.MeasureHang`` or the time limit's own timeout, each
+        round under ``scoring.time_limit(STAB_HANG_S)``) only ends the loop; it
+        is never scored. Which surfaces vary their conic is decided once, by
+        the conic of ``start`` (the printed lens), and holds for every round.
     """
     from optivibe_gym import scoring
 
+    lim = table_limits(limit_scale)
     cfg = scoring.PolishConfig(
         edge_limits=True,
         clear_apertures=True,
@@ -774,9 +903,9 @@ def _optimize_to_buildable(
         vary_glass_thickness=True,
         vary_asphere=has_asph,
         edge_own_rim=True,
-        edge_min_glass=EDGE_MIN_GLASS_MM,
-        edge_min_air=EDGE_MIN_AIR_MM,
-        center_min_air=CENTER_MIN_AIR_MM,
+        edge_min_glass=lim["edge_min_glass"],
+        edge_min_air=lim["edge_min_air"],
+        center_min_air=lim["center_min_air"],
         opt_rings=rings,
         conic_surfaces=tuple(
             k
@@ -786,31 +915,67 @@ def _optimize_to_buildable(
         held_gaps=tuple(held_gaps),
     )
     limits = scoring.limits_from(start, cfg)
-    cands = [_candidate(start, target, cfg, limits.glass_t_min, rings, v)]
+    # The slack is passed only when it differs from the default, so a scale of 1
+    # calls ``_candidate`` exactly as before.
+    tol_kw = {} if limit_scale == 1.0 else {"tol": lim["edge_tol"]}
+    cands = [_candidate(start, target, cfg, limits.glass_t_min, rings, v, **tol_kw)]
     cur = start
     varied: list[str] = []
-    for _ in range(max_rounds):
+    cycles = 0
+    settled = False
+    hang: int | None = None
+    while cycles < max_cycles:
+        n = min(STAB_ROUND_CYCLES, max_cycles - cycles)
         try:
-            cur = scoring.optimize(cur, target, cfg, limits)
+            with scoring.time_limit(STAB_HANG_S):
+                cur = scoring.optimize(cur, target, replace(cfg, opt_iters=n), limits)
+        except (scoring.MeasureHang, scoring._Timeout):
+            hang = len(cands)
+            break
         except Exception:  # noqa: BLE001 - keep what the earlier rounds found
             break
+        cycles += n
         if not varied:
             try:
                 varied = scoring.variable_kinds(start, target, cfg, limits)
             except Exception:  # noqa: BLE001 - the report is not worth the row
                 varied = []
-        cands.append(_candidate(cur, target, cfg, limits.glass_t_min, rings, v))
-        prev, new = cands[-2]["wfe"], cands[-1]["wfe"]
-        # Until one candidate is buildable, a round that scores worse than the
-        # (unbuildable) start is not convergence: the rim is still being fixed.
-        if (
-            _pick_buildable(cands) is not None
-            and math.isfinite(prev)
-            and prev > 0
-            and (prev - new) < OPT_MIN_IMPROVEMENT * prev
+        cands.append(
+            _candidate(cur, target, cfg, limits.glass_t_min, rings, v, **tol_kw)
+        )
+        # Until one candidate is buildable, a round is not convergence: the rim
+        # is still being fixed.
+        if _pick_buildable(cands) is not None and _settled(
+            cands[-2]["wfe"], cands[-1]["wfe"]
         ):
+            settled = True
             break
-    return cands, limits, varied
+    return cands, limits, varied, {"settled": settled, "cycles": cycles, "hang": hang}
+
+
+def stop_fraction(design: Design, stop: int) -> float | None:
+    """The floating stop plane's place in its air gap, as a fraction.
+
+    Args:
+        design: The design as shipped (traced order).
+        stop: Index of the stop surface.
+
+    Returns:
+        The plane's distance from the surface before it over the gap total
+        (0 at the front surface, 1 at the rear), or None when the stop is not a
+        flat plane between two air gaps (first surface, external, a lens
+        surface).
+    """
+    surfaces = design.surfaces
+    if not 0 < stop < len(surfaces) - 1:
+        return None
+    plane = surfaces[stop]
+    if not (math.isinf(plane.radius) and plane.glass is None):
+        return None
+    if surfaces[stop - 1].glass is not None:
+        return None
+    total = surfaces[stop - 1].thickness + plane.thickness
+    return surfaces[stop - 1].thickness / total if total > 0 else None
 
 
 def _round_detail(cand: dict[str, Any], stop: int) -> dict[str, Any]:
@@ -818,6 +983,8 @@ def _round_detail(cand: dict[str, Any], stop: int) -> dict[str, Any]:
 
     The stop gap is the stop's distance to the first lens when the stop is the
     first surface, else its distance from the surface before it.
+    ``stop_fraction_final`` is the stop's place in its gap (``stop_fraction``),
+    None when the stop is not a floating plane between two air gaps.
     """
     e = cand["edges"]
     surfaces = cand["design"].surfaces
@@ -830,6 +997,7 @@ def _round_detail(cand: dict[str, Any], stop: int) -> dict[str, Any]:
         "buildable": cand["buildable"],
         "failed": cand.get("failed", []),
         "stop_gap_mm": gap,
+        "stop_fraction_final": stop_fraction(cand["design"], stop),
     }
 
 
@@ -936,13 +1104,21 @@ SRC_FIRST = "first lens surface (no gap)"
 SRC_BFP = "class rule (back focal point)"
 # The ``source`` strings of a stop-vision entry and the label each one gets.
 VISION_SOURCES = {"drawn stop": SRC_DRAWN, "chief ray": SRC_CHIEF}
+# The placements that have no printed distance: a plane in a gap from one of
+# these starts at the gap midpoint, and the in-gap scan may move it (owner
+# 2026-12-16). Table-plane, stated-distance and external stops are not here.
+SCAN_SOURCES = (SRC_DRAWN, SRC_CHIEF, SRC_CLASS, SRC_SCAN)
+STOP_SCAN_FRACTIONS = (0.1, 0.3, 0.5, 0.7, 0.9)
+STOP_SCAN_MIN_GAIN = 0.01
 # Objectives with no stated stop get an external stop behind the last lens
 # (owner, 2026-12-14: "put a a stop at the back not on the glass. the diea is
 # that external stop (input hole of objective body)").
 EXTERNAL_STOP_CLASSES = ("microscope-dry", "microscope-immersion")
 
 
-def insert_stop_plane(design: Design, gap: int, distance: float) -> Design:
+def insert_stop_plane(
+    design: Design, gap: int, distance: float, min_air: float = CENTER_MIN_AIR_MM
+) -> Design:
     """Split an internal air gap with a flat stop surface.
 
     The total track, the EFL and every other surface are unchanged: the plane
@@ -953,7 +1129,9 @@ def insert_stop_plane(design: Design, gap: int, distance: float) -> Design:
         gap: The air after lens surface ``gap`` (0-based). The last surface's
             thickness is the image distance, not an internal gap.
         distance: Distance of the plane from lens surface ``gap``, clamped so
-            both parts are at least ``CENTER_MIN_AIR_MM``.
+            both parts are at least ``min_air``.
+        min_air: The least air centre thickness, in table units
+            (``CENTER_MIN_AIR_MM`` over the limit scale).
 
     Returns:
         A copy with the stop plane as lens surface ``gap + 1`` (the only
@@ -961,7 +1139,7 @@ def insert_stop_plane(design: Design, gap: int, distance: float) -> Design:
 
     Raises:
         ValueError: If ``gap`` is not an internal air gap, or is thinner than
-            twice ``CENTER_MIN_AIR_MM`` and cannot hold the stop.
+            twice ``min_air`` and cannot hold the stop.
     """
     from optivibe_gym.design import Surface
 
@@ -969,9 +1147,9 @@ def insert_stop_plane(design: Design, gap: int, distance: float) -> Design:
     if not 0 <= gap < len(surfaces) - 1 or surfaces[gap].glass is not None:
         raise ValueError(f"surface {gap} is not followed by an internal air gap")
     total = surfaces[gap].thickness
-    if total < 2.0 * CENTER_MIN_AIR_MM:
+    if total < 2.0 * min_air:
         raise ValueError(f"air gap {total:g} mm is too thin to hold the stop")
-    front = min(max(distance, CENTER_MIN_AIR_MM), total - CENTER_MIN_AIR_MM)
+    front = min(max(distance, min_air), total - min_air)
     out = [replace(s, is_stop=False) for s in surfaces]
     out[gap] = replace(out[gap], thickness=front)
     plane = Surface(radius=math.inf, thickness=total - front, glass=None, is_stop=True)
@@ -979,14 +1157,19 @@ def insert_stop_plane(design: Design, gap: int, distance: float) -> Design:
     return replace(design, surfaces=out, flags=list(design.flags))
 
 
-def insert_external_stop(design: Design, distance: float = CENTER_MIN_AIR_MM) -> Design:
+def insert_external_stop(
+    design: Design,
+    distance: float = CENTER_MIN_AIR_MM,
+    min_air: float = CENTER_MIN_AIR_MM,
+) -> Design:
     """Put a flat stop plane in the image-side space, behind the last lens.
 
     Args:
         design: The design; not modified. Its last lens surface must be
             followed by air.
         distance: Distance of the plane from the last lens vertex, floored at
-            ``CENTER_MIN_AIR_MM`` (no rear limit: the space is open).
+            ``min_air`` (no rear limit: the space is open).
+        min_air: The least air centre thickness, in table units.
 
     Returns:
         A copy with the plane as the new last surface. The old image distance
@@ -1001,7 +1184,7 @@ def insert_external_stop(design: Design, distance: float = CENTER_MIN_AIR_MM) ->
     last = len(design.surfaces) - 1
     if design.surfaces[last].glass is not None:
         raise ValueError("the last lens surface is not followed by air")
-    front = max(distance, CENTER_MIN_AIR_MM)
+    front = max(distance, min_air)
     out = [replace(s, is_stop=False) for s in design.surfaces]
     rest = out[last].thickness
     out[last] = replace(out[last], thickness=front)
@@ -1150,7 +1333,11 @@ def reread_reading(
 
 
 def resolve_stop_reading(
-    design: Design, labels: list[str], reading: dict[str, Any], scale: float = 1.0
+    design: Design,
+    labels: list[str],
+    reading: dict[str, Any],
+    scale: float = 1.0,
+    min_air: float = CENTER_MIN_AIR_MM,
 ) -> tuple[str, int, float] | None:
     """Where a stop reading puts the stop in a design.
 
@@ -1159,6 +1346,7 @@ def resolve_stop_reading(
         labels: ``label_in_patent`` of each lens surface.
         reading: From ``parse_stop_reading`` or ``reread_reading``.
         scale: Factor the row was scaled by (printed distances are multiplied).
+        min_air: The least air centre thickness, in table units.
 
     Returns:
         ``("plane", k, 0.0)`` when the reading is a surface that is itself a
@@ -1180,7 +1368,7 @@ def resolve_stop_reading(
         return lookup.get(_digits(name) or str(name).strip())
 
     def usable(g: int) -> bool:
-        return design.surfaces[g].thickness >= 2.0 * CENTER_MIN_AIR_MM
+        return design.surfaces[g].thickness >= 2.0 * min_air
 
     if reading["kind"] == "surface":
         k = index(reading["surface"])
@@ -1189,10 +1377,10 @@ def resolve_stop_reading(
         if is_plane_stop_row(design, k):
             return "plane", k, 0.0
         if k < n - 1 and design.surfaces[k].glass is None:
-            g, d = k, CENTER_MIN_AIR_MM
+            g, d = k, min_air
         elif k >= 1 and design.surfaces[k - 1].glass is None:
             g = k - 1
-            d = design.surfaces[g].thickness - CENTER_MIN_AIR_MM
+            d = design.surfaces[g].thickness - min_air
         else:
             return None
         return ("gap", g, d) if usable(g) else None
@@ -1208,8 +1396,8 @@ def resolve_stop_reading(
     g = between[0]
     if g == n - 1:
         printed = reading.get("distance")
-        d = CENTER_MIN_AIR_MM if printed is None else printed * scale
-        return "behind", g, max(d, CENTER_MIN_AIR_MM)
+        d = min_air if printed is None else printed * scale
+        return "behind", g, max(d, min_air)
     if not usable(g):
         return None
     total = design.surfaces[g].thickness
@@ -1288,7 +1476,7 @@ def _object_index(design: Design) -> float:
 
 
 def _back_focal(
-    design: Design,
+    design: Design, min_air: float = CENTER_MIN_AIR_MM
 ) -> tuple[tuple[str, int, float] | None, float | None, bool]:
     """The back focal point trace behind ``back_focal_placement``.
 
@@ -1334,9 +1522,7 @@ def _back_focal(
         return None, None, False
     g, zc = cross
     usable = [
-        k
-        for k in air_gaps(design)
-        if design.surfaces[k].thickness >= 2.0 * CENTER_MIN_AIR_MM
+        k for k in air_gaps(design) if design.surfaces[k].thickness >= 2.0 * min_air
     ]
     if g in usable:
         return ("gap", g, zc - start[g]), zc, False
@@ -1351,7 +1537,9 @@ def _back_focal(
     return ("gap", k, min(max(zc - start[k], 0.0), surfaces[k].thickness)), zc, False
 
 
-def back_focal_placement(design: Design) -> tuple[str, int, float] | None:
+def back_focal_placement(
+    design: Design, min_air: float = CENTER_MIN_AIR_MM
+) -> tuple[str, int, float] | None:
     """Where the tube-side focal point of an objective falls, as a placement.
 
     The point is where a chief ray that is parallel to the axis at the specimen
@@ -1360,6 +1548,7 @@ def back_focal_placement(design: Design) -> tuple[str, int, float] | None:
 
     Args:
         design: The objective in patent order, no plane inserted yet.
+        min_air: The least air centre thickness, in table units.
 
     Returns:
         ``("gap", g, d)`` with the air gap ``g`` that holds the point (or, when
@@ -1371,7 +1560,7 @@ def back_focal_placement(design: Design) -> tuple[str, int, float] | None:
         crosses more than 10 lens lengths behind the last vertex (afocal), when
         a surface has an r^1 term, or when no air gap holds a plane.
     """
-    return _back_focal(design)[0]
+    return _back_focal(design, min_air)[0]
 
 
 def chief_angle_deg(design: Design, z_plane: float) -> float | None:
@@ -1497,6 +1686,7 @@ def choose_stop(
     chief: dict[str, Any] | None = None,
     bfp: bool = False,
     flags: list[str] | None = None,
+    min_air: float = CENTER_MIN_AIR_MM,
 ) -> tuple[str, tuple[str, int, float]] | None:
     """The stop's source and place from the patent, first usable source wins.
 
@@ -1519,6 +1709,7 @@ def choose_stop(
         chief: Reading of the drawn chief ray's axis crossing, or None.
         bfp: The row is an objective in patent order (specimen first): with no
             stop stated, drawn or chief-ray, use the back focal point.
+        min_air: The least air centre thickness, in table units.
 
     Returns:
         ``(source, placement)`` as ``resolve_stop_reading`` returns the
@@ -1534,7 +1725,7 @@ def choose_stop(
     ):
         if reading is None:
             continue
-        placed = resolve_stop_reading(design, labels, reading, scale)
+        placed = resolve_stop_reading(design, labels, reading, scale, min_air)
         if placed is not None:
             return (SRC_TABLE if placed[0] == "plane" else source), placed
     if lens_class == "double-gauss":
@@ -1542,16 +1733,16 @@ def choose_stop(
         if gaps:
             g = max(gaps, key=lambda i: design.surfaces[i].thickness)
             total = design.surfaces[g].thickness
-            if total >= 2.0 * CENTER_MIN_AIR_MM:
+            if total >= 2.0 * min_air:
                 return SRC_CLASS, ("gap", g, total / 2.0)
     if lens_class in EXTERNAL_STOP_CLASSES and bfp:
-        at, _, afocal = _back_focal(design)
+        at, _, afocal = _back_focal(design, min_air)
         if at is not None:
             return SRC_BFP, at
         if afocal and flags is not None:
             flags.append("stop: back focal point at infinity (afocal)")
     if lens_class in EXTERNAL_STOP_CLASSES and design.surfaces[-1].glass is None:
-        return SRC_EXTERNAL, ("behind", len(design.surfaces) - 1, CENTER_MIN_AIR_MM)
+        return SRC_EXTERNAL, ("behind", len(design.surfaces) - 1, min_air)
     return None
 
 
@@ -1580,10 +1771,11 @@ def clear_of_rims(
     distance: float,
     vignetting: float | None,
     behind: bool = False,
+    min_air: float = CENTER_MIN_AIR_MM,
 ) -> tuple[float, bool]:
     """Move a stop plane's start position clear of the neighbouring rims.
 
-    The plane keeps at least ``CENTER_MIN_AIR_MM`` from each neighbouring
+    The plane keeps at least ``min_air`` from each neighbouring
     surface's sag at that surface's clear rim, not only from its vertex (a
     concave neighbour's rim reaches past a plane that is clear of the vertex).
 
@@ -1596,6 +1788,7 @@ def clear_of_rims(
             printed ``semi_diameter`` is used as printed).
         behind: The plane goes behind the last lens (only the front rim counts,
             there is no rear limit).
+        min_air: The least air centre thickness, in table units.
 
     Returns:
         ``(distance, ok)``: the distance, moved only as far as needed; ``ok``
@@ -1606,7 +1799,7 @@ def clear_of_rims(
         1e-3 mm; not settled then: ``(last position, False)``.
     """
     assert gap is not None
-    cma = CENTER_MIN_AIR_MM
+    cma = min_air
     front = design.surfaces[gap]
     total = front.thickness
     printed = [front.semi_diameter]
@@ -1617,9 +1810,9 @@ def clear_of_rims(
     def limits(vertex: float) -> tuple[float, float] | None:
         """The ``(lo, hi)`` the plane at ``vertex`` must stay in, None: rim unknown."""
         if behind:
-            trial = insert_external_stop(design, vertex)
+            trial = insert_external_stop(design, vertex, min_air)
         else:
-            trial = insert_stop_plane(design, gap, vertex)
+            trial = insert_stop_plane(design, gap, vertex, min_air)
         sds = list(printed)
         if traced:
             derived = _apertures(trial, vignetting or OPT_VIGNETTING) or []
@@ -1665,9 +1858,18 @@ def clear_of_rims(
 
 
 def _plane_scan(
-    design: Design, rings: int, vignetting: float | None
+    design: Design,
+    rings: int,
+    vignetting: float | None,
+    min_air: float = CENTER_MIN_AIR_MM,
 ) -> tuple[dict[int, float], dict[int, float], str]:
     """Wavefront error with a plane at the midpoint of each air gap that fits it.
+
+    Args:
+        design: The design, no plane inserted yet.
+        rings: Rays (rings) per wavefront evaluation.
+        vignetting: Pupil fraction of the clear apertures (None: no clipping).
+        min_air: The least air centre thickness, in table units.
 
     Returns:
         The RMS wavefront error per gap (inf where it fails), the failing
@@ -1680,10 +1882,10 @@ def _plane_scan(
     error = ""
     for g in air_gaps(design):
         total = design.surfaces[g].thickness
-        if total < 2.0 * CENTER_MIN_AIR_MM:
+        if total < 2.0 * min_air:
             continue
         try:
-            stopped = insert_stop_plane(design, g, total / 2.0)
+            stopped = insert_stop_plane(design, g, total / 2.0, min_air)
             bad_hy = unaimable_chief_field(to_optic(stopped))
             if bad_hy is not None:
                 chief_bad[g] = bad_hy
@@ -1709,14 +1911,22 @@ def _place_stop_plane(
     vignetting: float | None,
     stop_reread: dict[str, Any] | None,
     stop_vision: dict[str, Any] | None = None,
+    min_air: float = CENTER_MIN_AIR_MM,
 ) -> dict[str, Any]:
     """Optimize mode: put the stop on a flat air plane and rebuild the row.
+
+    ``min_air`` is the least air centre thickness in table units (the
+    ``CENTER_MIN_AIR_MM`` over the row's limit scale); it sets every plane
+    clearance and gap-fit check here.
 
     Returns:
         Either ``{"drop": report}`` or ``row`` (with the plane inserted),
         ``base``, ``lens_rows``, ``labels``, ``stop``, ``source``, ``scan``
         (by the labels of the gap's front surface), ``gap`` (the labels either
-        side of the plane) and ``distance`` (from the front surface, or None).
+        side of the plane), ``distance`` (from the front surface, or None) and
+        ``midpoint_default``: True when the plane sits in an internal air gap
+        at the gap midpoint by default (no printed distance), the one case the
+        in-gap stop scan (``scan_stop_fraction``) may move.
     """
     from optivibe_gym.to_optiland import to_optic, unaimable_chief_field
 
@@ -1741,10 +1951,11 @@ def _place_stop_plane(
         chief=seen if vision == SRC_CHIEF else None,
         bfp=row.get("orientation") == SPECIMEN_FIRST,
         flags=flags,
+        min_air=min_air,
     )
     scan: dict[int, float] = {}
     if picked is None:
-        scan, chief_bad, error = _plane_scan(base, rings, vignetting)
+        scan, chief_bad, error = _plane_scan(base, rings, vignetting, min_air)
         finite = {g: v for g, v in scan.items() if math.isfinite(v)}
         if not scan:
             # Nothing stated and no gap can hold a plane (singlet, cemented):
@@ -1764,6 +1975,7 @@ def _place_stop_plane(
             return {"drop": {"id": rid, "kept": False, "reason": why}}
     source, (kind, k, distance) = picked
     extra: dict[str, Any] = {}  # report-only numbers about the placement
+    midpoint_default = False
     scan_out = {
         labels[g]: (round(v, 4) if math.isfinite(v) else None) for g, v in scan.items()
     }
@@ -1772,7 +1984,14 @@ def _place_stop_plane(
         stop, dist = 0, None
     elif kind in ("gap", "behind"):
         start_distance = distance
-        distance, clear = clear_of_rims(base, k, distance, vignetting, kind == "behind")
+        midpoint_default = (
+            kind == "gap"
+            and source in SCAN_SOURCES
+            and abs(start_distance - base.surfaces[k].thickness / 2.0) < 1e-9
+        )
+        distance, clear = clear_of_rims(
+            base, k, distance, vignetting, kind == "behind", min_air
+        )
         if not clear:
             flags.append("stop: plane cannot clear the lens rims")
         # A stated distance that the rim clearance moved: keep the printed one.
@@ -1793,11 +2012,11 @@ def _place_stop_plane(
             extra.update(_bfp_record(base, kind, k, distance, flags))
         if kind == "gap":
             total = base.surfaces[k].thickness
-            front = insert_stop_plane(base, k, distance).surfaces[k].thickness
+            front = insert_stop_plane(base, k, distance, min_air).surfaces[k].thickness
             rest: Any = total - front
             gap = [labels[k], labels[k + 1]]
         else:
-            front = insert_external_stop(base, distance).surfaces[k].thickness
+            front = insert_external_stop(base, distance, min_air).surfaces[k].thickness
             printed = row["surfaces"][lens_rows[k]].get("thickness")
             t = num(printed)
             # A null or negative last thickness means "to the tube lens"; it
@@ -1837,7 +2056,85 @@ def _place_stop_plane(
         "gap": gap,
         "distance": dist,
         "extra": extra,
+        "midpoint_default": midpoint_default,
     }
+
+
+def _stop_at_fraction(
+    design: Design, stop: int, fraction: float, min_air: float
+) -> Design:
+    """The two air thicknesses around the stop plane redistributed.
+
+    The plane goes to ``fraction`` of the gap total, each part at least
+    ``min_air``. The total, and so the track, is unchanged.
+    """
+    surfaces = list(design.surfaces)
+    total = surfaces[stop - 1].thickness + surfaces[stop].thickness
+    front = min(max(fraction * total, min_air), total - min_air)
+    surfaces[stop - 1] = replace(surfaces[stop - 1], thickness=front)
+    surfaces[stop] = replace(surfaces[stop], thickness=total - front)
+    return replace(design, surfaces=surfaces, flags=list(design.flags))
+
+
+def scan_stop_fraction(
+    design: Design,
+    stop: int,
+    rings: int,
+    vignetting: float | None,
+    min_air: float = CENTER_MIN_AIR_MM,
+) -> tuple[Design, list[dict[str, Any]]]:
+    """Choose the start place of a floating stop inside its air gap.
+
+    Owner 2026-12-16: the stop's place inside a drawn gap moves the wavefront
+    error a lot in a long gap (JP7690997: 0.053-0.119 waves over 19 mm). The
+    plane is put at each of ``STOP_SCAN_FRACTIONS`` of the gap (each part at
+    least ``min_air``), the lens refocused and ``_wfe_total`` read. The
+    midpoint wins unless another fraction beats it by more than
+    ``STOP_SCAN_MIN_GAIN`` (relative); ties go to the fraction nearer 0.5. A
+    fraction that fails to trace is skipped and recorded with ``wfe`` None.
+    With no traced midpoint the best traced fraction is taken.
+
+    Args:
+        design: The traced design (after any objective flip), the stop on a
+            flat air plane between two air gaps.
+        stop: Index of the stop plane.
+        rings: Rays (rings) per wavefront evaluation.
+        vignetting: Pupil fraction of the clear apertures.
+        min_air: The least air centre thickness, in table units.
+
+    Returns:
+        The design to start from (``design`` itself when the midpoint wins or
+        nothing traced: it keeps its rim-clearance place), and the scan as
+        ``[{"fraction": f, "wfe": w | None}]`` (empty when the gap cannot hold
+        the plane or the stop is not a floating plane in an internal gap).
+    """
+    if stop_fraction(design, stop) is None:
+        return design, []
+    total = design.surfaces[stop - 1].thickness + design.surfaces[stop].thickness
+    if total < 2.0 * min_air:
+        return design, []
+    scan: list[dict[str, Any]] = []
+    for f in STOP_SCAN_FRACTIONS:
+        try:
+            trial = _stop_at_fraction(design, stop, f, min_air)
+            w = _wfe_total(
+                refocus(with_stop(trial, stop), rings, vignetting=vignetting),
+                rings,
+                vignetting,
+            )
+        except Exception:  # noqa: BLE001 - this place does not trace: skipped
+            w = math.inf
+        scan.append({"fraction": f, "wfe": w if math.isfinite(w) else None})
+    traced = [e for e in scan if e["wfe"] is not None]
+    if not traced:
+        return design, scan
+    best = min(traced, key=lambda e: (e["wfe"], abs(e["fraction"] - 0.5)))
+    mid = next(e for e in scan if e["fraction"] == 0.5)
+    if mid["wfe"] is not None and not best["wfe"] < mid["wfe"] * (
+        1.0 - STOP_SCAN_MIN_GAIN
+    ):
+        return design, scan
+    return _stop_at_fraction(design, stop, best["fraction"], min_air), scan
 
 
 def stabilise_row(
@@ -1847,10 +2144,11 @@ def stabilise_row(
     notes: list[str] | None = None,
     vignetting: float | None = None,
     optimize: bool = False,
-    max_rounds: int = OPT_MAX_ROUNDS,
+    max_rounds: int | None = None,
     stop_reread: dict[str, Any] | None = None,
     hold_front_gap: bool = False,
     stop_vision: dict[str, Any] | None = None,
+    max_cycles: int = STAB_MAX_CYCLES,
 ) -> dict[str, Any]:
     """Stabilise one row.
 
@@ -1874,11 +2172,21 @@ def stabilise_row(
             axis crossing of the drawn chief ray, else the class rule
             (double-gauss: midpoint of the largest air gap; objectives: the
             back focal point), else a scan over the air gaps (flagged).
-            Rounds repeat until the wavefront error
-            improves by under 1 percent or ``max_rounds``; the buildable
+            Polish rounds of ``STAB_ROUND_CYCLES`` cycles repeat until the
+            wavefront error settles (a buildable candidate exists and two
+            consecutive rounds differ by under ``STAB_SETTLE_TOL``, relative to
+            ``max(prev, STAB_REL_FLOOR)``) or ``max_cycles``; the buildable
             candidate with the lowest error is kept, else the row is dropped.
-            ``vignetting`` None means 0.7 here.
-        max_rounds: Most polish rounds in optimize mode.
+            An unsettled row is kept and flagged ``polish: not settled within
+            N cycles``; a round that hangs (``STAB_HANG_S``) ends the loop, the
+            earlier rounds are kept and the row is flagged ``polish: hang in
+            round k``. ``vignetting`` None means 0.7 here. The edge and air
+            minimums are divided by ``limit_scale`` (camera tables printed below
+            real size, ``limit_scale_of``), written to ``stabilised``. A stop
+            that starts at the midpoint of an internal air gap with no printed
+            distance is scanned inside the gap (``scan_stop_fraction``).
+        max_rounds: Deprecated: ``max_cycles = 20 * max_rounds`` (its old
+            meaning, 20 iterations a round). None uses ``max_cycles``.
         stop_reread: The JSON of ``stop_reread.py`` (``{id: {"A": ..., "B":
             ..., "agreed": bool}}``); only an agreed entry is used (reading
             A). Optimize mode only.
@@ -1890,6 +2198,8 @@ def stabilise_row(
             "A": ..., "source": "drawn stop" | "chief ray"}}`` (the
             ``stop_reread.py`` format); only an agreed entry is used. Optimize
             mode only.
+        max_cycles: Most polish cycles in optimize mode, 10 a round (default
+            160 = 16 rounds).
 
     Returns:
         A report with ``id``, ``kept``, ``reason``, the chosen stop and focus,
@@ -1945,6 +2255,8 @@ def stabilise_row(
     ]
     table_stop = table_stop + [k for k in named if k not in table_stop]
 
+    limit_scale = limit_scale_of(base, loaded.lens_class, flags) if optimize else 1.0
+    lim = table_limits(limit_scale)
     placed = _place_stop_plane(
         row,
         base,
@@ -1956,6 +2268,7 @@ def stabilise_row(
         vignetting,
         stop_reread,
         stop_vision,
+        lim["center_min_air"],
     )
     if "drop" in placed:
         return placed["drop"]
@@ -2010,7 +2323,17 @@ def stabilise_row(
                     "stop_source": source,
                 }
 
-    final = refocus(with_stop(base, stop), rings, vignetting=vignetting)
+    # The stop's place inside its gap: scanned only for a plane that started at
+    # the gap midpoint by default (no printed distance), optimize mode.
+    start_design = base
+    stop_scan: list[dict[str, Any]] | None = None
+    if optimize and placed["midpoint_default"]:
+        start_design, stop_scan = scan_stop_fraction(
+            base, stop, rings, vignetting, lim["center_min_air"]
+        )
+        if start_design is not base:
+            stop_distance = start_design.surfaces[stop - 1].thickness
+    final = refocus(with_stop(start_design, stop), rings, vignetting=vignetting)
     wfe = _wfe_total(final, rings, vignetting)
     opt_info: dict[str, Any] | None = None
     if optimize:
@@ -2019,9 +2342,16 @@ def stabilise_row(
         target = abs(objective_efl(base))
         has_asph = any(sf.asph or sf.conic != 0 for sf in base.surfaces)
         held = (stop,) if hold_front_gap and reversed_row and stop == 0 else ()
-        cands, limits, varied = _optimize_to_buildable(
-            final, target, rings, vignetting, max_rounds, has_asph, held
+        cycle_cap = (
+            OLD_ROUND_CYCLES * max_rounds if max_rounds is not None else max_cycles
         )
+        cands, limits, varied, loop = _optimize_to_buildable(
+            final, target, rings, vignetting, cycle_cap, has_asph, held, limit_scale
+        )
+        if loop["hang"] is not None:
+            flags.append(f"polish: hang in round {loop['hang']}")
+        elif not loop["settled"]:
+            flags.append(f"polish: not settled within {cycle_cap} cycles")
         by_round = [_round_detail(c, stop) for c in cands]
         picked = _pick_buildable(cands)
         if picked is None:
@@ -2033,6 +2363,10 @@ def stabilise_row(
                 "stop_label": labels[stop],
                 "stop_source": source,
                 "rounds": len(cands) - 1,
+                "settled": loop["settled"],
+                "cycles": loop["cycles"],
+                "hang": loop["hang"] is not None,
+                "limit_scale": limit_scale,
                 "by_round": by_round,
                 "closest": {
                     "wfe_waves": close_c["wfe"]
@@ -2045,9 +2379,9 @@ def stabilise_row(
                     "glass_t_min": limits.glass_t_min,
                     "failed_limits": close_c.get("failed", []),
                     "limits": {
-                        "edge_min_glass": EDGE_MIN_GLASS_MM,
-                        "edge_min_air": EDGE_MIN_AIR_MM,
-                        "center_min_air": CENTER_MIN_AIR_MM,
+                        "edge_min_glass": lim["edge_min_glass"],
+                        "edge_min_air": lim["edge_min_air"],
+                        "center_min_air": lim["center_min_air"],
                     },
                 },
                 "flags": flags,
@@ -2056,6 +2390,10 @@ def stabilise_row(
         first = cands[0]
         opt_info = {
             "rounds": len(cands) - 1,
+            "settled": loop["settled"],
+            "cycles": loop["cycles"],
+            "hang": loop["hang"] is not None,
+            "limit_scale": limit_scale,
             "chosen_round": cands.index(picked),
             "vignetting": vignetting,
             "varied": varied,
@@ -2090,6 +2428,16 @@ def stabilise_row(
     report["stop_gap"] = stop_gap
     report["stop_distance_mm"] = stop_distance
     report.update(placed["extra"])
+    scan_record: dict[str, Any] = {}
+    if stop_scan is not None:
+        scan_record = {
+            "stop_scan": stop_scan,
+            "stop_fraction_start": stop_fraction(start_design, stop),
+            "stop_fraction_final": stop_fraction(final, stop),
+        }
+        report.update(scan_record)
+    if optimize:
+        report["limit_scale"] = limit_scale
     if vignetting is not None:
         report["vignetting"] = vignetting
         report["clear_apertures"] = [
@@ -2147,6 +2495,9 @@ def stabilise_row(
     out["stabilised"]["stop_gap"] = stop_gap
     out["stabilised"]["stop_distance_mm"] = stop_distance
     out["stabilised"].update(placed["extra"])
+    out["stabilised"].update(scan_record)
+    if optimize:
+        out["stabilised"]["limit_scale"] = limit_scale
     if reversed_row:
         out["stabilised"]["orientation"] = INFINITY_FIRST
         out["stabilised"]["field_rule"] = out["spec"]["field"]["rule"]
@@ -2165,7 +2516,10 @@ def stabilise_row(
 def _work(
     args: tuple[Any, ...],
 ) -> dict[str, Any]:
-    row, rings, gate, notes, vignetting, optimize, max_rounds, vision, reread = args
+    row, rings, gate, notes, vignetting, optimize, max_rounds, vision, reread = args[:9]
+    kw: dict[str, Any] = {} if vision is None else {"stop_vision": vision}
+    if len(args) > 9 and args[9] != STAB_MAX_CYCLES:
+        kw["max_cycles"] = args[9]
     try:
         return stabilise_row(
             row,
@@ -2176,7 +2530,7 @@ def _work(
             optimize,
             max_rounds,
             reread,
-            **({} if vision is None else {"stop_vision": vision}),
+            **kw,
         )
     except Exception as exc:  # noqa: BLE001 - one bad row must not stop the run
         rid = args[0].get("id", "?")
@@ -2195,9 +2549,10 @@ def stabilise_dir(
     rings: int = 6,
     vignetting: float | None = None,
     optimize: bool = False,
-    max_rounds: int = OPT_MAX_ROUNDS,
+    max_rounds: int | None = None,
     stop_reread: str | Path | None = None,
     stop_vision: str | Path | None = None,
+    max_cycles: int = STAB_MAX_CYCLES,
 ) -> list[dict[str, Any]]:
     """Stabilise every class file under ``data_dir`` into ``out_dir``.
 
@@ -2213,7 +2568,9 @@ def stabilise_dir(
             ``optimize``).
         optimize: Optimize each row to buildable (see ``stabilise_row``).
             ``out_dir`` must then be new (absent or empty).
-        max_rounds: Most polish rounds per row in optimize mode.
+        max_rounds: Deprecated: ``max_cycles = 20 * max_rounds``. None uses
+            ``max_cycles``.
+        max_cycles: Most polish cycles per row in optimize mode (10 a round).
         stop_reread: Path of the JSON written by ``stop_reread.py``; its agreed
             entries place the stop (optimize mode only).
         stop_vision: Path of the JSON of the patent-drawing stop readings
@@ -2257,6 +2614,7 @@ def stabilise_dir(
             max_rounds,
             {row["id"]: vision[row["id"]]} if row.get("id") in vision else None,
             {row["id"]: reread[row["id"]]} if row.get("id") in reread else None,
+            max_cycles,
         )
         for _, row in work
     ]
@@ -2305,7 +2663,18 @@ def main(argv: list[str] | None = None) -> None:
         help="also optimize each lens to buildable (writes to a NEW directory; "
         "--vignetting defaults to 0.7)",
     )
-    ap.add_argument("--max-rounds", type=int, default=OPT_MAX_ROUNDS)
+    ap.add_argument(
+        "--max-rounds",
+        type=int,
+        default=None,
+        help="deprecated: same as --max-cycles 20*N",
+    )
+    ap.add_argument(
+        "--max-cycles",
+        type=int,
+        default=STAB_MAX_CYCLES,
+        help="most polish cycles per row, 10 a round (default %(default)s)",
+    )
     ap.add_argument(
         "--stop-reread",
         metavar="PATH",
@@ -2324,7 +2693,11 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
     for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         os.environ.setdefault(var, "1")
-    extra = {"optimize": True, "max_rounds": a.max_rounds} if a.optimize else {}
+    extra: dict[str, Any] = {}
+    if a.optimize:
+        extra = {"optimize": True, "max_cycles": a.max_cycles}
+        if a.max_rounds is not None:
+            extra["max_rounds"] = a.max_rounds
     if a.stop_reread:
         extra["stop_reread"] = a.stop_reread
     if a.stop_vision:

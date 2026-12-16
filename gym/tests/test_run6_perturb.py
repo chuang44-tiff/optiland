@@ -3,6 +3,11 @@
 ``data/perturb_pin.json`` was captured from the perturb.py at HEAD d6037c80
 (sha256 7bd6501deb6ea7677f5354c9745d39e3e73bd4a0c512d9e3ddc23600bd77bb6c)
 BEFORE this change, over 3 fixture rows x 5 seeds, as ``repr(design)`` and the log.
+
+Regenerated 2026-12-16 (brief 2026-12-16-stabilise-settle-scale-dedup, change 5):
+``insert_element`` left ``STRUCTURAL``, so the unforced structural draw shuffles
+4 kinds, not 5, and 10 of the 15 pins moved. The 5 unchanged keys are still
+byte-identical to HEAD d6037c80.
 """
 
 from __future__ import annotations
@@ -34,7 +39,7 @@ PIN = json.loads((Path(__file__).parent / "data" / "perturb_pin.json").read_text
 # - gauss: singlets, two cemented pairs (the first ends in an air gap), air gaps.
 HAND = {
     "doublet": ["move_stop", "split_cemented", "merge_doublet"],
-    "triplet": ["remove_element", "move_stop", "insert_element"],
+    "triplet": ["remove_element", "move_stop"],  # insert_element left STRUCTURAL
     "gauss": list(STRUCTURAL),
 }
 

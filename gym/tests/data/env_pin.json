@@ -106,8 +106,8 @@
    }
   ]
  },
- "fix:7": {
-  "final": -2.09148191010889,
+ "fix:16:small": {
+  "final": -0.019701330794382823,
   "info": {
    "element_count": 2,
    "family_id": "TEST-doublet",
@@ -122,22 +122,15 @@
      "surface": 2
     },
     {
-     "from": [
-      1.6727,
-      32.21
-     ],
-     "kind": "swap_glass",
-     "surface": 3,
-     "to": [
-      1.6204,
-      60.3
-     ]
+     "from": 1,
+     "kind": "move_stop",
+     "to": 3
     }
    ],
    "ref_total": 1.0,
    "ref_wfe_waves": 0.017266801555781343,
-   "seed": 7,
-   "start_total": 0.4310003432206281,
+   "seed": 16,
+   "start_total": 0.6869953571153941,
    "task_id": "TEST-doublet"
   },
   "lenses": {
@@ -145,26 +138,26 @@
     "surfaces": [
      {
       "nd": 1.5168,
-      "radius": 85.540999,
-      "stop": true,
-      "thickness": 6.01257,
+      "radius": 62.686465,
+      "thickness": 5.969729,
       "vd": 64.17
      },
      {
       "material": "air",
-      "radius": -64.211506,
-      "thickness": 2.189368
+      "radius": -44.778736,
+      "thickness": 1.820468
      },
      {
-      "nd": 1.6204,
-      "radius": -66.699388,
-      "thickness": 2.513483,
-      "vd": 60.3
+      "nd": 1.6727,
+      "radius": -44.125691,
+      "stop": true,
+      "thickness": 2.493539,
+      "vd": 32.21
      },
      {
       "material": "air",
-      "radius": -118.833858,
-      "thickness": 93.223549
+      "radius": -129.61645,
+      "thickness": 92.281661
      }
     ]
    },
@@ -172,26 +165,191 @@
     "surfaces": [
      {
       "nd": 1.5168,
-      "radius": 149.783912,
-      "stop": true,
-      "thickness": 5.048622,
+      "radius": 62.656784,
+      "thickness": 5.969124,
       "vd": 64.17
      },
      {
       "material": "air",
-      "radius": -69.780943,
-      "thickness": 1.840155
+      "radius": -44.797403,
+      "thickness": 1.817096
      },
      {
-      "nd": 1.6204,
-      "radius": -136.490172,
-      "thickness": 2.156905,
-      "vd": 60.3
+      "nd": 1.6727,
+      "radius": -44.130741,
+      "stop": true,
+      "thickness": 2.493365,
+      "vd": 32.21
      },
      {
       "material": "air",
-      "radius": -188.28476,
-      "thickness": 95.019928
+      "radius": -129.622002,
+      "thickness": 92.287325
+     }
+    ]
+   },
+   "n_opt": 1,
+   "reference": {
+    "surfaces": [
+     {
+      "nd": 1.5168,
+      "radius": 60.645267,
+      "stop": true,
+      "thickness": 6.159573,
+      "vd": 64.17
+     },
+     {
+      "nd": 1.6727,
+      "radius": -43.45786,
+      "thickness": 2.675048,
+      "vd": 32.21
+     },
+     {
+      "material": "air",
+      "radius": -130.397377,
+      "thickness": 95.756441
+     }
+    ]
+   },
+   "start": {
+    "surfaces": [
+     {
+      "nd": 1.5168,
+      "radius": 61.47,
+      "thickness": 6.0,
+      "vd": 64.17
+     },
+     {
+      "material": "air",
+      "radius": -44.64,
+      "thickness": 1.882275
+     },
+     {
+      "nd": 1.6727,
+      "radius": -44.64,
+      "stop": true,
+      "thickness": 2.5,
+      "vd": 32.21
+     },
+     {
+      "material": "air",
+      "radius": -129.94,
+      "thickness": 95.0
+     }
+    ]
+   }
+  },
+  "reset": "You are an optical engineer repairing a broken starting lens to match the optical performance and physical form of a known patent reference lens. The optical specification (fixed by the task) and the starting lens table follow below.\n\nHow to read the JSON table: \"surfaces\" lists the surfaces in order from the object side toward the image side, numbered starting at 1. Each surface has \"radius\" (non-zero number in mm, or \"inf\" for flat), \"thickness\" (finite distance >= 0 in mm to the next surface; > 0 for glass), and the medium after it: either glass with \"nd\" (1.3 to 2.3) and \"vd\" (10 to 110), or \"material\": \"air\". Surfaces may also include optional \"conic\" (finite number) and \"asph\" (an object with even keys \"A4\", \"A6\", ..., up to \"A20\"), and exactly one surface has \"stop\": true.\n\nYou have up to 5 rounds. Starting on round 1, reply each round with an edit list (one edit command per line, costing at most 3 edit points per round) following the edit grammar; do not output a full JSON table. After each valid round, your edits are applied, then your optimizer runs a short polish that varies every surface radius, air gap, and glass thickness while holding the target focal length and keeping all glasses locked, and reports the resulting RMS wavefront error, aberration checks, and updated optimized table. Every next round's edits apply to that latest optimized table.\n\nYour score measures how much closer your polished lens gets to the reference lens (in both optical performance and physical form) compared with simply letting the optimizer polish the unedited starting lens; finishing in fewer rounds is better because each round carries a small cost. Because the optimizer never changes glasses or lens structure, your highest-impact engineering choices are changing glasses, adding or removing elements, cementing doublets, moving the stop, and making larger curvature or spacing shifts that put the optimizer in a better basin. If a round's edits are invalid, exceed the budget, or leave the lens unchanged, nothing is applied, the report lists the issue, and the round is still used. When you are satisfied with the optimized lens and want to stop early, reply with DONE on its own line.\n\nExample of one round's output (3 edit points: 1 for GLASS, 2 for MOVE STOP):\nGLASS 3 1.7847/25.8\nMOVE STOP 4\n\nExample feedback: Round 1/5 - RMS WFE 0.091 waves, EFL 50.0 mm (target 50.0 mm, error 0.0%), achromat 0.03, Petzval 0.014, peak Seidel 0.08, followed by the updated optimized JSON table.\n\nEdit commands (one command per line; exact syntax, case-insensitive; other lines are ignored; surface numbers are 1-based as in the latest table):\n\n- SET R<i> <value> (cost 1): set radius of curvature (mm) of surface i (no space between R and the surface number; non-zero number or inf for flat).\n  Example: SET R3 -28.5\n  Example (flat): SET R4 inf\n- SET T<i> <value> (cost 1): set thickness (mm) after surface i (no space between T and the surface number; >= 0, and > 0 if followed by glass).\n  Example: SET T2 4.6\n- GLASS <i> <nd>/<vd> (cost 1): change the glass after surface i (surface i must be followed by glass, not air; write nd/vd with a slash and no spaces; nd 1.3 to 2.3, vd 10 to 110).\n  Example: GLASS 1 1.6204/60.3\n- INSERT ELEMENT AFTER <i> <R1> <T> <nd>/<vd> <R2> (cost 2): insert a new singlet in the middle of the air gap after surface i (surface i must be followed by air); R1 = front radius, T = center thickness (> 0), nd/vd = glass, R2 = back radius (inf allowed for R1 or R2).\n  Example: INSERT ELEMENT AFTER 2 35.0 3.2 1.6200/36.4 -48.0\n- REMOVE ELEMENT <i> (cost 2): remove the uncemented singlet whose front surface is i (must not be part of a cemented group, and at least one element must remain).\n  Example: REMOVE ELEMENT 5\n- MOVE STOP <i> (cost 2): move the aperture stop to surface i.\n  Example: MOVE STOP 4\n- CEMENT <i> (cost 2): close the air gap after surface i and cement the two elements there (surface i must be the back of one element followed immediately by another element); surface i becomes the cemented interface and keeps its radius.\n  Example: CEMENT 2\n\nTip: to turn a singlet into a cemented doublet, first add an element right after it with INSERT ELEMENT AFTER in one round, then join them with CEMENT in a later round.\n\nCost and per-round budget: SET R, SET T, and GLASS cost 1 edit point each; structural ops (INSERT ELEMENT AFTER, REMOVE ELEMENT, MOVE STOP, CEMENT) cost 2 edit points each. The sum of all edit costs in a round must be at most 3 edit points. All edits in a round are applied together or not at all: if the total exceeds 3 or any edit is invalid, nothing is applied and the round still counts.\n\nTask specification:\n- Target EFL: 100.0298 mm\n- Aperture: EPD 10.0\n- Field: half_angle_deg, max 1.0\n- Wavelengths: 0.4861, 0.5876, 0.6563 um\n- Object distance: inf\n\n\nStarting lens table to repair (surfaces numbered from 1 on the object side):\n\n{\"surfaces\": [{\"radius\": 61.47, \"thickness\": 6.0, \"nd\": 1.5168, \"vd\": 64.17}, {\"radius\": -44.64, \"thickness\": 1.882275, \"material\": \"air\"}, {\"radius\": -44.64, \"thickness\": 2.5, \"nd\": 1.6727, \"vd\": 32.21, \"stop\": true}, {\"radius\": -129.94, \"thickness\": 95.0, \"material\": \"air\"}]}",
+  "steps": [
+   {
+    "bd": {
+     "agreement": 0.6569304810451145,
+     "baseline_total": 0.6869953571153941,
+     "baseline_track_ratio": 0.9909700105188987,
+     "efl_err": 7.527845411263958e-06,
+     "engineering": 0.0002986692056171775,
+     "gate_efl": -0.0,
+     "min_center_air": 1.8170962396297288,
+     "min_center_glass": 2.49336476800066,
+     "min_edge_air": 1.8130350140600437,
+     "min_edge_glass": 2.6569544238668388,
+     "performance": 0.6895917594515584,
+     "principles": 0.7491152924791312,
+     "total": 0.6870888419634389,
+     "track_ratio": 0.9909846327503389,
+     "wfe_waves": 0.0721154601312926
+    },
+    "done": false,
+    "report": "Round 1/5 report:\nAfter optimization: RMS WFE 0.0721 waves (lower is better); EFL 100.0291 mm (target 100.0298 mm, error 0.001%).\nDesign checks: achromat |sum(phi/V)|/|sum(phi)| = 0.00039 (lower is better); Petzval = 5.36e-05 (closer to 0 is better); peak Seidel = 0.0168.\nCurrent optimized lens (next round's edits apply to this table):\n{\"surfaces\": [{\"radius\": 62.656784, \"thickness\": 5.969124, \"nd\": 1.5168, \"vd\": 64.17}, {\"radius\": -44.797403, \"thickness\": 1.817096, \"material\": \"air\"}, {\"radius\": -44.130741, \"thickness\": 2.493365, \"nd\": 1.6727, \"vd\": 32.21, \"stop\": true}, {\"radius\": -129.622002, \"thickness\": 92.287325, \"material\": \"air\"}]}"
+   },
+   {
+    "bd": {
+     "baseline_track_ratio": 0.9909700105188987
+    },
+    "done": true,
+    "report": "Round 2/5 report:\nEpisode ended after round 2."
+   }
+  ]
+ },
+ "fix:7": {
+  "final": -4.881074052711253,
+  "info": {
+   "element_count": 2,
+   "family_id": "TEST-doublet",
+   "flags": [
+    "wavelengths: default d-line set"
+   ],
+   "lens_class": "singlet-doublet",
+   "mode": "fix",
+   "perturbation": [
+    {
+     "kind": "split_cemented",
+     "surface": 2
+    },
+    {
+     "factor": 2.478,
+     "kind": "scale_air_gap",
+     "surface": 2
+    }
+   ],
+   "ref_total": 1.0,
+   "ref_wfe_waves": 0.017266801555781343,
+   "seed": 7,
+   "start_total": 0.7024585851146588,
+   "task_id": "TEST-doublet"
+  },
+  "lenses": {
+   "baseline": {
+    "surfaces": [
+     {
+      "nd": 1.5168,
+      "radius": 62.787493,
+      "stop": true,
+      "thickness": 5.962483,
+      "vd": 64.17
+     },
+     {
+      "material": "air",
+      "radius": -45.367335,
+      "thickness": 1.721833
+     },
+     {
+      "nd": 1.6727,
+      "radius": -44.669231,
+      "thickness": 2.477243,
+      "vd": 32.21
+     },
+     {
+      "material": "air",
+      "radius": -129.451814,
+      "thickness": 92.542485
+     }
+    ]
+   },
+   "final": {
+    "surfaces": [
+     {
+      "nd": 1.5168,
+      "radius": 67.798787,
+      "stop": true,
+      "thickness": 5.038926,
+      "vd": 64.17
+     },
+     {
+      "material": "air",
+      "radius": 236.652004,
+      "thickness": 1.457676
+     },
+     {
+      "nd": 1.6727,
+      "radius": 246.155396,
+      "thickness": 2.149562,
+      "vd": 32.21
+     },
+     {
+      "material": "air",
+      "radius": -904.481165,
+      "thickness": 105.200922
      }
     ]
    },
@@ -230,244 +388,72 @@
      {
       "material": "air",
       "radius": -44.64,
-      "thickness": 2.191894
-     },
-     {
-      "nd": 1.6204,
-      "radius": -44.64,
-      "thickness": 2.5,
-      "vd": 60.3
-     },
-     {
-      "material": "air",
-      "radius": -129.94,
-      "thickness": 95.0
-     }
-    ]
-   }
-  },
-  "reset": "You are an optical engineer repairing a broken starting lens to match the optical performance and physical form of a known patent reference lens. The optical specification (fixed by the task) and the starting lens table follow below.\n\nHow to read the JSON table: \"surfaces\" lists the surfaces in order from the object side toward the image side, numbered starting at 1. Each surface has \"radius\" (non-zero number in mm, or \"inf\" for flat), \"thickness\" (finite distance >= 0 in mm to the next surface; > 0 for glass), and the medium after it: either glass with \"nd\" (1.3 to 2.3) and \"vd\" (10 to 110), or \"material\": \"air\". Surfaces may also include optional \"conic\" (finite number) and \"asph\" (an object with even keys \"A4\", \"A6\", ..., up to \"A20\"), and exactly one surface has \"stop\": true.\n\nYou have up to 5 rounds. Starting on round 1, reply each round with an edit list (one edit command per line, costing at most 3 edit points per round) following the edit grammar; do not output a full JSON table. After each valid round, your edits are applied, then your optimizer runs a short polish that varies every surface radius, air gap, and glass thickness while holding the target focal length and keeping all glasses locked, and reports the resulting RMS wavefront error, aberration checks, and updated optimized table. Every next round's edits apply to that latest optimized table.\n\nYour score measures how much closer your polished lens gets to the reference lens (in both optical performance and physical form) compared with simply letting the optimizer polish the unedited starting lens; finishing in fewer rounds is better because each round carries a small cost. Because the optimizer never changes glasses or lens structure, your highest-impact engineering choices are changing glasses, adding or removing elements, cementing doublets, moving the stop, and making larger curvature or spacing shifts that put the optimizer in a better basin. If a round's edits are invalid, exceed the budget, or leave the lens unchanged, nothing is applied, the report lists the issue, and the round is still used. When you are satisfied with the optimized lens and want to stop early, reply with DONE on its own line.\n\nExample of one round's output (3 edit points: 1 for GLASS, 2 for MOVE STOP):\nGLASS 3 1.7847/25.8\nMOVE STOP 4\n\nExample feedback: Round 1/5 - RMS WFE 0.091 waves, EFL 50.0 mm (target 50.0 mm, error 0.0%), achromat 0.03, Petzval 0.014, peak Seidel 0.08, followed by the updated optimized JSON table.\n\nEdit commands (one command per line; exact syntax, case-insensitive; other lines are ignored; surface numbers are 1-based as in the latest table):\n\n- SET R<i> <value> (cost 1): set radius of curvature (mm) of surface i (no space between R and the surface number; non-zero number or inf for flat).\n  Example: SET R3 -28.5\n  Example (flat): SET R4 inf\n- SET T<i> <value> (cost 1): set thickness (mm) after surface i (no space between T and the surface number; >= 0, and > 0 if followed by glass).\n  Example: SET T2 4.6\n- GLASS <i> <nd>/<vd> (cost 1): change the glass after surface i (surface i must be followed by glass, not air; write nd/vd with a slash and no spaces; nd 1.3 to 2.3, vd 10 to 110).\n  Example: GLASS 1 1.6204/60.3\n- INSERT ELEMENT AFTER <i> <R1> <T> <nd>/<vd> <R2> (cost 2): insert a new singlet in the middle of the air gap after surface i (surface i must be followed by air); R1 = front radius, T = center thickness (> 0), nd/vd = glass, R2 = back radius (inf allowed for R1 or R2).\n  Example: INSERT ELEMENT AFTER 2 35.0 3.2 1.6200/36.4 -48.0\n- REMOVE ELEMENT <i> (cost 2): remove the uncemented singlet whose front surface is i (must not be part of a cemented group, and at least one element must remain).\n  Example: REMOVE ELEMENT 5\n- MOVE STOP <i> (cost 2): move the aperture stop to surface i.\n  Example: MOVE STOP 4\n- CEMENT <i> (cost 2): close the air gap after surface i and cement the two elements there (surface i must be the back of one element followed immediately by another element); surface i becomes the cemented interface and keeps its radius.\n  Example: CEMENT 2\n\nTip: to turn a singlet into a cemented doublet, first add an element right after it with INSERT ELEMENT AFTER in one round, then join them with CEMENT in a later round.\n\nCost and per-round budget: SET R, SET T, and GLASS cost 1 edit point each; structural ops (INSERT ELEMENT AFTER, REMOVE ELEMENT, MOVE STOP, CEMENT) cost 2 edit points each. The sum of all edit costs in a round must be at most 3 edit points. All edits in a round are applied together or not at all: if the total exceeds 3 or any edit is invalid, nothing is applied and the round still counts.\n\nTask specification:\n- Target EFL: 100.0298 mm\n- Aperture: EPD 10.0\n- Field: half_angle_deg, max 1.0\n- Wavelengths: 0.4861, 0.5876, 0.6563 um\n- Object distance: inf\n\n\nStarting lens table to repair (surfaces numbered from 1 on the object side):\n\n{\"surfaces\": [{\"radius\": 61.47, \"thickness\": 6.0, \"nd\": 1.5168, \"vd\": 64.17, \"stop\": true}, {\"radius\": -44.64, \"thickness\": 2.191894, \"material\": \"air\"}, {\"radius\": -44.64, \"thickness\": 2.5, \"nd\": 1.6204, \"vd\": 60.3}, {\"radius\": -129.94, \"thickness\": 95.0, \"material\": \"air\"}]}",
-  "steps": [
-   {
-    "bd": {
-     "agreement": 0.5132792559792417,
-     "baseline_total": 0.4310003432206281,
-     "baseline_track_ratio": 1.0038981433025629,
-     "efl_err": 0.021194544713315475,
-     "engineering": -0.35328456136109815,
-     "gate_efl": -0.05972723566577365,
-     "min_center_air": 1.8430410692805665,
-     "min_center_glass": 2.168091232870599,
-     "min_edge_air": 1.879096293040353,
-     "min_edge_glass": 2.151123783612533,
-     "performance": 0.0,
-     "principles": 0.7337403008916755,
-     "total": 0.22998154906071228,
-     "track_ratio": 1.1009753632780628,
-     "wfe_waves": 6.825843539384231
-    },
-    "done": false,
-    "report": "Round 1/5 report:\nAfter optimization: RMS WFE 6.8258 waves (lower is better); EFL 97.9097 mm (target 100.0298 mm, error 2.119%).\nDesign checks: achromat |sum(phi/V)|/|sum(phi)| = 0.01567 (lower is better); Petzval = 5.17e-05 (closer to 0 is better); peak Seidel = 0.00184.\nCurrent optimized lens (next round's edits apply to this table):\n{\"surfaces\": [{\"radius\": 127.073811, \"thickness\": 5.063339, \"nd\": 1.5168, \"vd\": 64.17, \"stop\": true}, {\"radius\": -95.361117, \"thickness\": 1.843041, \"material\": \"air\"}, {\"radius\": -131.651906, \"thickness\": 2.168091, \"nd\": 1.6204, \"vd\": 60.3}, {\"radius\": -111.261445, \"thickness\": 104.876479, \"material\": \"air\"}]}"
-   },
-   {
-    "bd": {
-     "agreement": 0.5100880613681126,
-     "baseline_total": 0.43186082321476676,
-     "baseline_track_ratio": 1.004241253865833,
-     "efl_err": 0.04877446978871302,
-     "engineering": -2.05148191010889,
-     "gate_efl": -1.0,
-     "min_center_air": 1.8401552537279349,
-     "min_center_glass": 2.156905309846012,
-     "min_edge_air": 1.9279260110397942,
-     "min_edge_glass": 2.1814069959595352,
-     "performance": 0.0,
-     "principles": 0.5853517209124317,
-     "total": -0.7336664203842959,
-     "track_ratio": 1.0054648389308516,
-     "wfe_waves": 3.1089108767408793
-    },
-    "done": false,
-    "report": "Round 2/5 report:\nAfter optimization: RMS WFE 3.1089 waves (lower is better); EFL 104.9087 mm (target 100.0298 mm, error 4.877%).\nDesign checks: achromat |sum(phi/V)|/|sum(phi)| = 0.01545 (lower is better); Petzval = 4.86e-05 (closer to 0 is better); peak Seidel = 0.00356.\nCurrent optimized lens (next round's edits apply to this table):\n{\"surfaces\": [{\"radius\": 149.783912, \"thickness\": 5.048622, \"nd\": 1.5168, \"vd\": 64.17, \"stop\": true}, {\"radius\": -69.780943, \"thickness\": 1.840155, \"material\": \"air\"}, {\"radius\": -136.490172, \"thickness\": 2.156905, \"nd\": 1.6204, \"vd\": 60.3}, {\"radius\": -188.28476, \"thickness\": 95.019928, \"material\": \"air\"}]}"
-   },
-   {
-    "bd": {
-     "baseline_track_ratio": 1.004241253865833
-    },
-    "done": true,
-    "report": "Round 3/5 report:\nEpisode ended after round 3."
-   }
-  ]
- },
- "fix:7:small": {
-  "final": -0.01974170443218109,
-  "info": {
-   "element_count": 2,
-   "family_id": "TEST-doublet",
-   "flags": [
-    "wavelengths: default d-line set"
-   ],
-   "lens_class": "singlet-doublet",
-   "mode": "fix",
-   "perturbation": [
-    {
-     "kind": "split_cemented",
-     "surface": 2
-    },
-    {
-     "from": [
-      1.6727,
-      32.21
-     ],
-     "kind": "swap_glass",
-     "surface": 3,
-     "to": [
-      1.6204,
-      60.3
-     ]
-    }
-   ],
-   "ref_total": 1.0,
-   "ref_wfe_waves": 0.017266801555781343,
-   "seed": 7,
-   "start_total": 0.4310003432206281,
-   "task_id": "TEST-doublet"
-  },
-  "lenses": {
-   "baseline": {
-    "surfaces": [
-     {
-      "nd": 1.5168,
-      "radius": 87.777735,
-      "stop": true,
-      "thickness": 5.999445,
-      "vd": 64.17
-     },
-     {
-      "material": "air",
-      "radius": -63.533325,
-      "thickness": 2.191818
-     },
-     {
-      "nd": 1.6204,
-      "radius": -67.287566,
-      "thickness": 2.499671,
-      "vd": 60.3
-     },
-     {
-      "material": "air",
-      "radius": -118.995466,
-      "thickness": 93.212524
-     }
-    ]
-   },
-   "final": {
-    "surfaces": [
-     {
-      "nd": 1.5168,
-      "radius": 87.823037,
-      "stop": true,
-      "thickness": 5.999487,
-      "vd": 64.17
-     },
-     {
-      "material": "air",
-      "radius": -63.501171,
-      "thickness": 2.191817
-     },
-     {
-      "nd": 1.6204,
-      "radius": -67.282205,
-      "thickness": 2.499701,
-      "vd": 60.3
-     },
-     {
-      "material": "air",
-      "radius": -119.005556,
-      "thickness": 93.225418
-     }
-    ]
-   },
-   "n_opt": 1,
-   "reference": {
-    "surfaces": [
-     {
-      "nd": 1.5168,
-      "radius": 60.645267,
-      "stop": true,
-      "thickness": 6.159573,
-      "vd": 64.17
+      "thickness": 1.750424
      },
      {
       "nd": 1.6727,
-      "radius": -43.45786,
-      "thickness": 2.675048,
+      "radius": -44.64,
+      "thickness": 2.5,
       "vd": 32.21
      },
      {
       "material": "air",
-      "radius": -130.397377,
-      "thickness": 95.756441
-     }
-    ]
-   },
-   "start": {
-    "surfaces": [
-     {
-      "nd": 1.5168,
-      "radius": 61.47,
-      "stop": true,
-      "thickness": 6.0,
-      "vd": 64.17
-     },
-     {
-      "material": "air",
-      "radius": -44.64,
-      "thickness": 2.191894
-     },
-     {
-      "nd": 1.6204,
-      "radius": -44.64,
-      "thickness": 2.5,
-      "vd": 60.3
-     },
-     {
-      "material": "air",
       "radius": -129.94,
       "thickness": 95.0
      }
     ]
    }
   },
-  "reset": "You are an optical engineer repairing a broken starting lens to match the optical performance and physical form of a known patent reference lens. The optical specification (fixed by the task) and the starting lens table follow below.\n\nHow to read the JSON table: \"surfaces\" lists the surfaces in order from the object side toward the image side, numbered starting at 1. Each surface has \"radius\" (non-zero number in mm, or \"inf\" for flat), \"thickness\" (finite distance >= 0 in mm to the next surface; > 0 for glass), and the medium after it: either glass with \"nd\" (1.3 to 2.3) and \"vd\" (10 to 110), or \"material\": \"air\". Surfaces may also include optional \"conic\" (finite number) and \"asph\" (an object with even keys \"A4\", \"A6\", ..., up to \"A20\"), and exactly one surface has \"stop\": true.\n\nYou have up to 5 rounds. Starting on round 1, reply each round with an edit list (one edit command per line, costing at most 3 edit points per round) following the edit grammar; do not output a full JSON table. After each valid round, your edits are applied, then your optimizer runs a short polish that varies every surface radius, air gap, and glass thickness while holding the target focal length and keeping all glasses locked, and reports the resulting RMS wavefront error, aberration checks, and updated optimized table. Every next round's edits apply to that latest optimized table.\n\nYour score measures how much closer your polished lens gets to the reference lens (in both optical performance and physical form) compared with simply letting the optimizer polish the unedited starting lens; finishing in fewer rounds is better because each round carries a small cost. Because the optimizer never changes glasses or lens structure, your highest-impact engineering choices are changing glasses, adding or removing elements, cementing doublets, moving the stop, and making larger curvature or spacing shifts that put the optimizer in a better basin. If a round's edits are invalid, exceed the budget, or leave the lens unchanged, nothing is applied, the report lists the issue, and the round is still used. When you are satisfied with the optimized lens and want to stop early, reply with DONE on its own line.\n\nExample of one round's output (3 edit points: 1 for GLASS, 2 for MOVE STOP):\nGLASS 3 1.7847/25.8\nMOVE STOP 4\n\nExample feedback: Round 1/5 - RMS WFE 0.091 waves, EFL 50.0 mm (target 50.0 mm, error 0.0%), achromat 0.03, Petzval 0.014, peak Seidel 0.08, followed by the updated optimized JSON table.\n\nEdit commands (one command per line; exact syntax, case-insensitive; other lines are ignored; surface numbers are 1-based as in the latest table):\n\n- SET R<i> <value> (cost 1): set radius of curvature (mm) of surface i (no space between R and the surface number; non-zero number or inf for flat).\n  Example: SET R3 -28.5\n  Example (flat): SET R4 inf\n- SET T<i> <value> (cost 1): set thickness (mm) after surface i (no space between T and the surface number; >= 0, and > 0 if followed by glass).\n  Example: SET T2 4.6\n- GLASS <i> <nd>/<vd> (cost 1): change the glass after surface i (surface i must be followed by glass, not air; write nd/vd with a slash and no spaces; nd 1.3 to 2.3, vd 10 to 110).\n  Example: GLASS 1 1.6204/60.3\n- INSERT ELEMENT AFTER <i> <R1> <T> <nd>/<vd> <R2> (cost 2): insert a new singlet in the middle of the air gap after surface i (surface i must be followed by air); R1 = front radius, T = center thickness (> 0), nd/vd = glass, R2 = back radius (inf allowed for R1 or R2).\n  Example: INSERT ELEMENT AFTER 2 35.0 3.2 1.6200/36.4 -48.0\n- REMOVE ELEMENT <i> (cost 2): remove the uncemented singlet whose front surface is i (must not be part of a cemented group, and at least one element must remain).\n  Example: REMOVE ELEMENT 5\n- MOVE STOP <i> (cost 2): move the aperture stop to surface i.\n  Example: MOVE STOP 4\n- CEMENT <i> (cost 2): close the air gap after surface i and cement the two elements there (surface i must be the back of one element followed immediately by another element); surface i becomes the cemented interface and keeps its radius.\n  Example: CEMENT 2\n\nTip: to turn a singlet into a cemented doublet, first add an element right after it with INSERT ELEMENT AFTER in one round, then join them with CEMENT in a later round.\n\nCost and per-round budget: SET R, SET T, and GLASS cost 1 edit point each; structural ops (INSERT ELEMENT AFTER, REMOVE ELEMENT, MOVE STOP, CEMENT) cost 2 edit points each. The sum of all edit costs in a round must be at most 3 edit points. All edits in a round are applied together or not at all: if the total exceeds 3 or any edit is invalid, nothing is applied and the round still counts.\n\nTask specification:\n- Target EFL: 100.0298 mm\n- Aperture: EPD 10.0\n- Field: half_angle_deg, max 1.0\n- Wavelengths: 0.4861, 0.5876, 0.6563 um\n- Object distance: inf\n\n\nStarting lens table to repair (surfaces numbered from 1 on the object side):\n\n{\"surfaces\": [{\"radius\": 61.47, \"thickness\": 6.0, \"nd\": 1.5168, \"vd\": 64.17, \"stop\": true}, {\"radius\": -44.64, \"thickness\": 2.191894, \"material\": \"air\"}, {\"radius\": -44.64, \"thickness\": 2.5, \"nd\": 1.6204, \"vd\": 60.3}, {\"radius\": -129.94, \"thickness\": 95.0, \"material\": \"air\"}]}",
+  "reset": "You are an optical engineer repairing a broken starting lens to match the optical performance and physical form of a known patent reference lens. The optical specification (fixed by the task) and the starting lens table follow below.\n\nHow to read the JSON table: \"surfaces\" lists the surfaces in order from the object side toward the image side, numbered starting at 1. Each surface has \"radius\" (non-zero number in mm, or \"inf\" for flat), \"thickness\" (finite distance >= 0 in mm to the next surface; > 0 for glass), and the medium after it: either glass with \"nd\" (1.3 to 2.3) and \"vd\" (10 to 110), or \"material\": \"air\". Surfaces may also include optional \"conic\" (finite number) and \"asph\" (an object with even keys \"A4\", \"A6\", ..., up to \"A20\"), and exactly one surface has \"stop\": true.\n\nYou have up to 5 rounds. Starting on round 1, reply each round with an edit list (one edit command per line, costing at most 3 edit points per round) following the edit grammar; do not output a full JSON table. After each valid round, your edits are applied, then your optimizer runs a short polish that varies every surface radius, air gap, and glass thickness while holding the target focal length and keeping all glasses locked, and reports the resulting RMS wavefront error, aberration checks, and updated optimized table. Every next round's edits apply to that latest optimized table.\n\nYour score measures how much closer your polished lens gets to the reference lens (in both optical performance and physical form) compared with simply letting the optimizer polish the unedited starting lens; finishing in fewer rounds is better because each round carries a small cost. Because the optimizer never changes glasses or lens structure, your highest-impact engineering choices are changing glasses, adding or removing elements, cementing doublets, moving the stop, and making larger curvature or spacing shifts that put the optimizer in a better basin. If a round's edits are invalid, exceed the budget, or leave the lens unchanged, nothing is applied, the report lists the issue, and the round is still used. When you are satisfied with the optimized lens and want to stop early, reply with DONE on its own line.\n\nExample of one round's output (3 edit points: 1 for GLASS, 2 for MOVE STOP):\nGLASS 3 1.7847/25.8\nMOVE STOP 4\n\nExample feedback: Round 1/5 - RMS WFE 0.091 waves, EFL 50.0 mm (target 50.0 mm, error 0.0%), achromat 0.03, Petzval 0.014, peak Seidel 0.08, followed by the updated optimized JSON table.\n\nEdit commands (one command per line; exact syntax, case-insensitive; other lines are ignored; surface numbers are 1-based as in the latest table):\n\n- SET R<i> <value> (cost 1): set radius of curvature (mm) of surface i (no space between R and the surface number; non-zero number or inf for flat).\n  Example: SET R3 -28.5\n  Example (flat): SET R4 inf\n- SET T<i> <value> (cost 1): set thickness (mm) after surface i (no space between T and the surface number; >= 0, and > 0 if followed by glass).\n  Example: SET T2 4.6\n- GLASS <i> <nd>/<vd> (cost 1): change the glass after surface i (surface i must be followed by glass, not air; write nd/vd with a slash and no spaces; nd 1.3 to 2.3, vd 10 to 110).\n  Example: GLASS 1 1.6204/60.3\n- INSERT ELEMENT AFTER <i> <R1> <T> <nd>/<vd> <R2> (cost 2): insert a new singlet in the middle of the air gap after surface i (surface i must be followed by air); R1 = front radius, T = center thickness (> 0), nd/vd = glass, R2 = back radius (inf allowed for R1 or R2).\n  Example: INSERT ELEMENT AFTER 2 35.0 3.2 1.6200/36.4 -48.0\n- REMOVE ELEMENT <i> (cost 2): remove the uncemented singlet whose front surface is i (must not be part of a cemented group, and at least one element must remain).\n  Example: REMOVE ELEMENT 5\n- MOVE STOP <i> (cost 2): move the aperture stop to surface i.\n  Example: MOVE STOP 4\n- CEMENT <i> (cost 2): close the air gap after surface i and cement the two elements there (surface i must be the back of one element followed immediately by another element); surface i becomes the cemented interface and keeps its radius.\n  Example: CEMENT 2\n\nTip: to turn a singlet into a cemented doublet, first add an element right after it with INSERT ELEMENT AFTER in one round, then join them with CEMENT in a later round.\n\nCost and per-round budget: SET R, SET T, and GLASS cost 1 edit point each; structural ops (INSERT ELEMENT AFTER, REMOVE ELEMENT, MOVE STOP, CEMENT) cost 2 edit points each. The sum of all edit costs in a round must be at most 3 edit points. All edits in a round are applied together or not at all: if the total exceeds 3 or any edit is invalid, nothing is applied and the round still counts.\n\nTask specification:\n- Target EFL: 100.0298 mm\n- Aperture: EPD 10.0\n- Field: half_angle_deg, max 1.0\n- Wavelengths: 0.4861, 0.5876, 0.6563 um\n- Object distance: inf\n\n\nStarting lens table to repair (surfaces numbered from 1 on the object side):\n\n{\"surfaces\": [{\"radius\": 61.47, \"thickness\": 6.0, \"nd\": 1.5168, \"vd\": 64.17, \"stop\": true}, {\"radius\": -44.64, \"thickness\": 1.750424, \"material\": \"air\"}, {\"radius\": -44.64, \"thickness\": 2.5, \"nd\": 1.6727, \"vd\": 32.21}, {\"radius\": -129.94, \"thickness\": 95.0, \"material\": \"air\"}]}",
   "steps": [
    {
     "bd": {
-     "agreement": 0.5661963855658654,
-     "baseline_total": 0.4310003432206281,
-     "baseline_track_ratio": 1.0038981433025629,
-     "efl_err": 0.0002583082887075329,
-     "engineering": 0.0002582955678189109,
-     "gate_efl": -0.0,
-     "min_center_air": 2.1918174980185254,
-     "min_center_glass": 2.499701213917092,
-     "min_edge_air": 2.2027289595040553,
-     "min_edge_glass": 2.575507146452848,
-     "performance": 0.3060741210139609,
-     "principles": 0.5329434523668756,
-     "total": 0.4311473133100647,
-     "track_ratio": 1.0040234262854673,
-     "wfe_waves": 0.4217583171791443
+     "agreement": 0.5689831845032487,
+     "baseline_total": 0.7024585851146588,
+     "baseline_track_ratio": 0.9920808676082329,
+     "efl_err": 0.02437936293982842,
+     "engineering": -2.0582324930611318,
+     "gate_efl": -0.2189681469914211,
+     "min_center_air": 1.45921559586984,
+     "min_center_glass": 2.156728095243281,
+     "min_edge_air": 1.4977106898460573,
+     "min_edge_glass": 2.142742525783384,
+     "performance": 0.0,
+     "principles": 0.7324880625436697,
+     "total": 0.09004917696626641,
+     "track_ratio": 1.10106799088378,
+     "wfe_waves": 7.045911462129437
     },
     "done": false,
-    "report": "Round 1/5 report:\nAfter optimization: RMS WFE 0.4218 waves (lower is better); EFL 100.004 mm (target 100.0298 mm, error 0.026%).\nDesign checks: achromat |sum(phi/V)|/|sum(phi)| = 0.01518 (lower is better); Petzval = 5.16e-05 (closer to 0 is better); peak Seidel = 0.00587.\nCurrent optimized lens (next round's edits apply to this table):\n{\"surfaces\": [{\"radius\": 87.823037, \"thickness\": 5.999487, \"nd\": 1.5168, \"vd\": 64.17, \"stop\": true}, {\"radius\": -63.501171, \"thickness\": 2.191817, \"material\": \"air\"}, {\"radius\": -67.282205, \"thickness\": 2.499701, \"nd\": 1.6204, \"vd\": 60.3}, {\"radius\": -119.005556, \"thickness\": 93.225418, \"material\": \"air\"}]}"
+    "report": "Round 1/5 report:\nAfter optimization: RMS WFE 7.0459 waves (lower is better); EFL 97.5912 mm (target 100.0298 mm, error 2.438%).\nDesign checks: achromat |sum(phi/V)|/|sum(phi)| = 0.01673 (lower is better); Petzval = 5.17e-05 (closer to 0 is better); peak Seidel = 0.00198.\nCurrent optimized lens (next round's edits apply to this table):\n{\"surfaces\": [{\"radius\": 129.969678, \"thickness\": 5.041508, \"nd\": 1.5168, \"vd\": 64.17, \"stop\": true}, {\"radius\": -91.760289, \"thickness\": 1.459216, \"material\": \"air\"}, {\"radius\": -127.977654, \"thickness\": 2.156728, \"nd\": 1.6727, \"vd\": 32.21}, {\"radius\": -111.661121, \"thickness\": 105.303085, \"material\": \"air\"}]}"
    },
    {
     "bd": {
-     "baseline_track_ratio": 1.0038981433025629
+     "agreement": 0.5267369732336772,
+     "baseline_total": 0.7139526153048095,
+     "baseline_track_ratio": 0.9923096027159679,
+     "efl_err": 0.12999796064156702,
+     "engineering": -4.841074052711253,
+     "gate_efl": -1.0,
+     "min_center_air": 1.457676295101832,
+     "min_center_glass": 2.149561567884664,
+     "min_edge_air": 1.4556908482539523,
+     "min_edge_glass": 2.0870497123126044,
+     "performance": 0.07123304595906932,
+     "principles": 0.7280105319979127,
+     "total": -0.6708239565889914,
+     "track_ratio": 1.0999718430515448,
+     "wfe_waves": 1.2437864059474852
+    },
+    "done": false,
+    "report": "Round 2/5 report:\nAfter optimization: RMS WFE 1.2438 waves (lower is better); EFL 113.0335 mm (target 100.0298 mm, error 13.0%).\nDesign checks: achromat |sum(phi/V)|/|sum(phi)| = 0.02161 (lower is better); Petzval = 4.31e-05 (closer to 0 is better); peak Seidel = 0.00045.\nCurrent optimized lens (next round's edits apply to this table):\n{\"surfaces\": [{\"radius\": 67.798787, \"thickness\": 5.038926, \"nd\": 1.5168, \"vd\": 64.17, \"stop\": true}, {\"radius\": 236.652004, \"thickness\": 1.457676, \"material\": \"air\"}, {\"radius\": 246.155396, \"thickness\": 2.149562, \"nd\": 1.6727, \"vd\": 32.21}, {\"radius\": -904.481165, \"thickness\": 105.200922, \"material\": \"air\"}]}"
+   },
+   {
+    "bd": {
+     "baseline_track_ratio": 0.9923096027159679
     },
     "done": true,
-    "report": "Round 2/5 report:\nEpisode ended after round 2."
+    "report": "Round 3/5 report:\nEpisode ended after round 3."
    }
   ]
  }

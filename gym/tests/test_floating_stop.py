@@ -544,7 +544,7 @@ def test_stabilise_dir_gives_each_row_its_own_reread_entry(tmp_path, monkeypatch
     )
     assert got["A"][-1] == {"A": entry}
     assert got["B"][-1] is None
-    assert got["A"][3:6] == (None, True, stabilise.OPT_MAX_ROUNDS)
+    assert got["A"][3:6] == (None, True, None)  # max_rounds default is None now
 
 
 # ----- clear rims from every scored field -----

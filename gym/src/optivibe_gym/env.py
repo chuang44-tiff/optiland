@@ -37,6 +37,7 @@ from optivibe_gym.scoring import (
     measure_key,
     score,
 )
+from optivibe_gym.stabilise import table_limits
 from optivibe_gym.table_parser import (
     ParseIssue,
     TableError,
@@ -51,6 +52,7 @@ from optivibe_gym.task_start import (
     design_from_table,
     design_sha256,
     reference_sha256,
+    scaled_score_config,
 )
 from optivibe_gym.to_optiland import FIELD_POINTS, as_d_line, objective_efl, to_optic
 
@@ -178,6 +180,27 @@ def _task_glasses(row: PatentRow) -> tuple[tuple[float, float], ...]:
     )
 
 
+def row_limit_scale(row: PatentRow) -> float:
+    """The reference row's ``stabilised.limit_scale`` (1.0 when it has none).
+
+    Args:
+        row: The task's loaded row.
+
+    Returns:
+        The factor the row's edge and air minimums are divided by.
+
+    Raises:
+        ValueError: If the recorded scale is below 1 or not a number.
+    """
+    value = (row.raw.get("stabilised") or {}).get("limit_scale", 1.0)
+    try:
+        scale = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{row.id}: limit_scale {value!r} is not a number") from None
+    table_limits(scale)  # ValueError below 1
+    return scale
+
+
 @dataclass
 class _Episode:
     """State of the running episode."""
@@ -189,6 +212,7 @@ class _Episode:
     ref_total: float
     target_efl: float
     limits: Limits | None = None
+    limit_scale: float = 1.0
     start: Design | None = None
     base: Design | None = None
     current_total: float = -1.0
@@ -308,9 +332,16 @@ class Env:
         efl: float,
         limits: Limits | None = None,
         cfg: ScoreConfig | None = None,
+        limit_scale: float = 1.0,
     ) -> Measurement:
         """Polish and measure a design, cached by its content and the
         optimizer settings.
+
+        ``limit_scale`` (the reference row's ``stabilised.limit_scale``) divides
+        the config's edge and air minimums, so a camera table printed below
+        real size is polished with the limits it was stabilised with. It is
+        added to the key only when it is not 1.0, so every key built before it
+        existed stays valid.
 
         The key is a hash of the design itself, so a re-stabilised lens never
         reuses a stale entry, and GRPO rollouts sharing a fix-mode start share
@@ -318,8 +349,10 @@ class Env:
         key (``measure_key``): the measurement holds no score, so re-scoring
         under new weights reuses every polished lens.
         """
+        cfg = scaled_score_config(cfg or self.scfg, limit_scale)
+        suffix = "" if limit_scale == 1.0 else f"|limit_scale={limit_scale!r}"
         key = hashlib.sha256(
-            f"{design!r}|{efl!r}|{measure_key(cfg or self.scfg)}|{limits!r}".encode()
+            f"{design!r}|{efl!r}|{measure_key(cfg)}|{limits!r}{suffix}".encode()
         ).hexdigest()
         key = key[:24]
         if key in self._memo:
@@ -333,7 +366,7 @@ class Env:
                 return cached
         # A hang raises MeasureHang out of here: it never returns, so it is
         # never memoized or written to disk.
-        m = measure(design, efl, cfg or self.scfg, limits)
+        m = measure(design, efl, cfg, limits)
         self._memo[key] = m
         if path and m.error is None:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -365,7 +398,12 @@ class Env:
         """
         row = self.tasks[task_id]
         efl = objective_efl(row.design)
-        m = self._measure(row.design, efl, limits_from(row.design, self.scfg))
+        m = self._measure(
+            row.design,
+            efl,
+            limits_from(row.design, self.scfg),
+            limit_scale=row_limit_scale(row),
+        )
         if not m.ok:
             raise ReferenceMeasureFailed(task_id, m.issue)
         return m
@@ -391,11 +429,12 @@ class Env:
         row = self.tasks[task_id]
         efl = objective_efl(row.design)
         limits = limits_from(row.design, self.scfg)
-        ref = self._measure(row.design, efl, limits)
+        scale = row_limit_scale(row)
+        ref = self._measure(row.design, efl, limits, limit_scale=scale)
         if not ref.ok:
             raise ReferenceMeasureFailed(task_id, ref.issue)
         ref_total = score(ref, ref, efl, self.scfg)["total"]
-        ep = _Episode(row, mode, seed, ref, ref_total, efl, limits)
+        ep = _Episode(row, mode, seed, ref, ref_total, efl, limits, scale)
         parts = [
             self._say(
                 f"instructions_{mode}",
@@ -495,7 +534,9 @@ class Env:
                 breakdown = {"total": ep.current_total, "malformed": 1.0}
             else:
                 previous = ep.base
-                m = self._measure(design, ep.target_efl, ep.limits)
+                m = self._measure(
+                    design, ep.target_efl, ep.limits, limit_scale=ep.limit_scale
+                )
                 breakdown = score(
                     m,
                     ep.ref,
@@ -509,7 +550,12 @@ class Env:
                         and previous is not None
                         and self.cfg.design_no_edit_baseline
                     ):
-                        still = self._measure(previous, ep.target_efl, ep.limits)
+                        still = self._measure(
+                            previous,
+                            ep.target_efl,
+                            ep.limits,
+                            limit_scale=ep.limit_scale,
+                        )
                         still_total = score(still, ep.ref, ep.target_efl, self.scfg)
                         gain = breakdown["total"] - still_total["total"]
                         breakdown["no_edit_total"] = still_total["total"]
@@ -630,7 +676,12 @@ class Env:
         k = max(1, ep.n_opt) if self.cfg.edits_on_optimized else 1
         while len(ep.chain) < k:
             ep.chain.append(
-                self._measure(ep.chain[-1].design, ep.target_efl, ep.limits)
+                self._measure(
+                    ep.chain[-1].design,
+                    ep.target_efl,
+                    ep.limits,
+                    limit_scale=ep.limit_scale,
+                )
             )
         m = ep.chain[k - 1]
         return score(m, ep.ref, ep.target_efl, self.scfg)["total"]
@@ -718,7 +769,7 @@ class Env:
         rng = rng_for(row.id, seed)
         for _ in range(self.cfg.fix_tries):
             broken, log = perturb(row.design, rng, self.cfg.fix_changes)
-            start = self._measure(broken, efl, limits)
+            start = self._measure(broken, efl, limits, limit_scale=row_limit_scale(row))
             start_total = score(start, ref, efl, self.scfg)["total"]
             if start.ok and start_total <= ref_total - self.cfg.fix_min_gap:
                 break
@@ -756,7 +807,7 @@ class Env:
             raise ValueError(
                 f"task start for {row.id}: design does not match its design_sha256"
             )
-        start = self._measure(design, efl, limits)
+        start = self._measure(design, efl, limits, limit_scale=row_limit_scale(row))
         return design, list(entry["perturbation"]), start, entry["start_total"]
 
     def _optimizer_block(self, efl: float, limits: Limits) -> list[str]:
@@ -843,14 +894,15 @@ class Env:
         ref: Measurement,
         efl: float,
         limits: Limits,
+        limit_scale: float = 1.0,
     ) -> tuple[Measurement, float]:
         """Chain short optimizations until the score stops improving."""
-        m = self._measure(design, efl, limits)
+        m = self._measure(design, efl, limits, limit_scale=limit_scale)
         best = score(m, ref, efl, self.scfg)["total"] if m.ok else -math.inf
         for _ in range(self.cfg.converged_runs - 1):
             if not m.ok:
                 break
-            nxt = self._measure(m.design, efl, limits)
+            nxt = self._measure(m.design, efl, limits, limit_scale=limit_scale)
             total = score(nxt, ref, efl, self.scfg)["total"] if nxt.ok else -math.inf
             if total < best + self.cfg.converged_tol:
                 break
@@ -865,8 +917,9 @@ class Env:
         The reference is polished the same way, and every total is scored
         against that converged reference.
         """
-        ref0 = self._measure(row.design, efl, limits)
-        ref, _ = self._polished(row.design, ref0, efl, limits)
+        scale = row_limit_scale(row)
+        ref0 = self._measure(row.design, efl, limits, limit_scale=scale)
+        ref, _ = self._polished(row.design, ref0, efl, limits, scale)
         totals = {}
         oks = [ref.ok]
         for name, design in (
@@ -874,7 +927,7 @@ class Env:
             ("baseline", start),
             ("model", final),
         ):
-            m, _ = self._polished(design, ref, efl, limits)
+            m, _ = self._polished(design, ref, efl, limits, scale)
             oks.append(m.ok)
             totals[name] = score(m, ref, efl, self.scfg)["total"] if m.ok else -1.0
         gap = max(totals["ref"] - totals["baseline"], 1e-6)
@@ -906,7 +959,7 @@ class Env:
         row = self.tasks[task_id]
         efl = objective_efl(row.design)
         limits = limits_from(row.design, self.scfg)
-        ref = self._measure(row.design, efl, limits)
+        ref = self._measure(row.design, efl, limits, limit_scale=row_limit_scale(row))
         ref_total = score(ref, ref, efl, self.scfg)["total"]
         broken, _, _, _ = self._fix_start(row, seed, efl, limits, ref, ref_total)
         text = final_table if isinstance(final_table, str) else json.dumps(final_table)

@@ -15,6 +15,18 @@ Redraws: attempt ``a = 0`` draws from ``rng_for(task_id, seed)`` (the same
 generator the env's own fix start uses); attempt ``a >= 1`` draws from
 ``rng_for(f"{task_id}#redraw{a}", seed)``. Both are fixed by (task_id, seed, a),
 so the same call gives the same start in any process.
+
+Same breakage (owner 2026-12-16): before an attempt is polished, its breakage
+log is compared with the logs of the earlier REJECTED attempts (canonical JSON,
+sorted keys, floats exact). One equal to a rejection whose reason was not
+``"hang"`` is rejected at once as ``"same breakage as attempt k"``, without
+polishing or measuring it. A hang depends on the load, not the breakage, so a
+hang rejection never blocks the same breakage again.
+
+Camera tables printed below real size cannot meet the edge and air minimums in
+mm: ``limit_scale`` (``stabilise.limit_scale_of``, 1.0 for objectives and for
+tables at or above real size) divides the same minimums, and the tolerance,
+so the gym applies the limits the reference was stabilised with.
 """
 
 from __future__ import annotations
@@ -30,12 +42,10 @@ from typing import TYPE_CHECKING, Any
 from optivibe_gym import scoring
 from optivibe_gym.perturb import STRUCTURAL, NotApplicable, perturb, rng_for
 from optivibe_gym.stabilise import (
-    CENTER_MIN_AIR_MM,
-    EDGE_MIN_AIR_MM,
-    EDGE_MIN_GLASS_MM,
     OPT_VIGNETTING,
     _candidate,
     _round_detail,
+    table_limits,
 )
 from optivibe_gym.table_parser import design_to_table, parse_table
 from optivibe_gym.to_optiland import (
@@ -128,6 +138,8 @@ class TaskStart:
         seed: The seed.
         reference_id: The reference's id.
         reference_sha256: ``reference_sha256(reference)``.
+    limit_scale: The factor the edge and air minimums were divided by (1.0:
+        today's limits).
     """
 
     design: Design
@@ -148,6 +160,7 @@ class TaskStart:
     reference_id: str
     reference_sha256: str
     extra: dict[str, Any] = field(default_factory=dict)
+    limit_scale: float = 1.0
 
     def to_entry(self, gym_git_sha: str | None = None) -> dict[str, Any]:
         """The JSON-safe cache entry ``Env(task_starts=...)`` reads.
@@ -163,7 +176,7 @@ class TaskStart:
             table) and ``broken_unpolished_total``, ``design`` (a table),
             ``design_sha256`` and ``start_total``, ``measurement`` (a summary),
             ``buildable``, ``by_round``, ``converged``, ``last_rel_change``,
-            ``chosen_round``.
+            ``chosen_round``, ``limit_scale``.
         """
         m = self.measurement
         return {
@@ -199,6 +212,7 @@ class TaskStart:
             "converged": self.converged,
             "last_rel_change": self.last_rel_change,
             "chosen_round": self.chosen_round,
+            "limit_scale": self.limit_scale,
         }
 
 
@@ -342,14 +356,63 @@ def pick_polished(
     return best
 
 
+def scaled_score_config(cfg: scoring.ScoreConfig, limit_scale: float = 1.0):
+    """``cfg`` with its edge and air minimums divided by ``limit_scale``.
+
+    The one place the score config is scaled, shared by ``build_task_start``
+    (reference and start measurements) and ``Env._measure``, so a start's
+    ``start_total`` is the number ``Env.reset`` computes for it.
+
+    Args:
+        cfg: The scoring configuration.
+        limit_scale: The reference's ``stabilised.limit_scale`` (1.0: ``cfg``
+            itself is returned).
+
+    Returns:
+        The (possibly) scaled configuration.
+
+    Raises:
+        ValueError: If ``limit_scale`` is below 1.
+    """
+    table_limits(limit_scale)
+    if limit_scale == 1.0:
+        return cfg
+    return replace(
+        cfg,
+        edge_min_glass=cfg.edge_min_glass / limit_scale,
+        edge_min_air=cfg.edge_min_air / limit_scale,
+        center_min_air=cfg.center_min_air / limit_scale,
+    )
+
+
+def _log_key(log: list[dict[str, Any]]) -> str:
+    """Canonical text of a breakage log: sorted-key JSON, floats exact."""
+
+    def plain(value: Any) -> Any:
+        item = getattr(value, "item", None)  # a numpy scalar
+        return item() if callable(item) else repr(value)
+
+    return json.dumps(log, sort_keys=True, default=plain)
+
+
 def _polish_cfg(
-    reference: Design, vignetting: float, rings: int, round_cycles: int
+    reference: Design,
+    vignetting: float,
+    rings: int,
+    round_cycles: int,
+    *,
+    limit_scale: float = 1.0,
 ) -> scoring.PolishConfig:
     """The stabilise polish settings (``_optimize_to_buildable``), field by field.
 
     ``conic_surfaces`` is left to the caller: it is set once from the design
-    being polished.
+    being polished. The edge and air minimums are divided by ``limit_scale``
+    (``stabilise.table_limits``).
+
+    Raises:
+        ValueError: If ``limit_scale`` is below 1.
     """
+    lim = table_limits(limit_scale)
     return scoring.PolishConfig(
         edge_limits=True,
         clear_apertures=True,
@@ -357,9 +420,9 @@ def _polish_cfg(
         vary_glass_thickness=True,
         vary_asphere=any(s.asph or s.conic != 0 for s in reference.surfaces),
         edge_own_rim=True,
-        edge_min_glass=EDGE_MIN_GLASS_MM,
-        edge_min_air=EDGE_MIN_AIR_MM,
-        center_min_air=CENTER_MIN_AIR_MM,
+        edge_min_glass=lim["edge_min_glass"],
+        edge_min_air=lim["edge_min_air"],
+        center_min_air=lim["center_min_air"],
         opt_rings=rings,
         held_gaps=(),
         opt_iters=round_cycles,
@@ -378,6 +441,7 @@ def polish_held_stop(
     converge_tol: float = CONVERGE_TOL,
     max_rounds: int | None = None,
     polish_iters: int | None = None,
+    limit_scale: float = 1.0,
 ) -> dict[str, Any]:
     """Polish a broken lens in blocks of cycles, with its stop held.
 
@@ -410,6 +474,9 @@ def polish_held_stop(
             ``abs`` matters: a round that lowers the total is not converged.
         max_rounds: Deprecated alias: ``max_rounds * round_cycles`` cycles.
         polish_iters: Deprecated alias of ``round_cycles``.
+        limit_scale: The edge and air minimums (and their tolerance) are divided
+            by this; 1.0 keeps today's. The reference's own
+            ``stabilised.limit_scale``.
 
     Returns:
         ``cands`` (index 0 is ``broken``), ``totals`` (per candidate, or None),
@@ -419,7 +486,14 @@ def polish_held_stop(
     max_cycles, round_cycles = _alias_cycles(
         max_cycles, round_cycles, max_rounds, polish_iters
     )
-    cfg = _polish_cfg(reference, vignetting, rings, round_cycles)
+    cfg = _polish_cfg(
+        reference, vignetting, rings, round_cycles, limit_scale=limit_scale
+    )
+    # Passed only when it differs from the default (a scale of 1 calls
+    # ``_candidate`` exactly as before).
+    tol_kw = (
+        {} if limit_scale == 1.0 else {"tol": table_limits(limit_scale)["edge_tol"]}
+    )
     cfg.conic_surfaces = tuple(
         k
         for k, s in enumerate(broken.surfaces)
@@ -427,7 +501,9 @@ def polish_held_stop(
     )
     limits = scoring.limits_from(reference, cfg)
     target = abs(objective_efl(reference))
-    cands = [_candidate(broken, target, cfg, limits.glass_t_min, rings, vignetting)]
+    cands = [
+        _candidate(broken, target, cfg, limits.glass_t_min, rings, vignetting, **tol_kw)
+    ]
     totals: list[float | None] = [score_total(broken)]
     converged, last = False, None
     cur = broken
@@ -440,7 +516,9 @@ def polish_held_stop(
             break
         cycles += n
         cands.append(
-            _candidate(cur, target, cfg, limits.glass_t_min, rings, vignetting)
+            _candidate(
+                cur, target, cfg, limits.glass_t_min, rings, vignetting, **tol_kw
+            )
         )
         totals.append(score_total(cur))
         prev, new = totals[-2], totals[-1]
@@ -478,6 +556,7 @@ def build_task_start(
     converge_tol: float = CONVERGE_TOL,
     max_rounds: int | None = None,
     polish_iters: int | None = None,
+    limit_scale: float = 1.0,
 ) -> TaskStart:
     """Build one task's polished broken start, offline.
 
@@ -488,7 +567,10 @@ def build_task_start(
     no polished round is buildable; the polish did not converge within
     ``max_cycles``; the kept round's total is at the floor (``<= -1``) or not
     finite; a measurement hung; or the polish lowered the total below the
-    unpolished breakage's. Each reason is recorded in ``attempts``.
+    unpolished breakage's. Each reason is recorded in ``attempts``. An attempt
+    whose breakage log equals an earlier rejected one (any reason but
+    ``"hang"``) is rejected as ``"same breakage as attempt k"`` before any
+    polish or measurement.
 
     The reference is measured once and must measure: pass the warmed one
     (``Env.warm_reference``) as ``reference_measurement`` when a cache builder
@@ -516,21 +598,25 @@ def build_task_start(
         converge_tol: See ``polish_held_stop``.
         max_rounds: Deprecated alias: ``max_rounds * round_cycles`` cycles.
         polish_iters: Deprecated alias of ``round_cycles``.
+        limit_scale: The reference's ``stabilised.limit_scale`` (1.0 when it
+            has none): the polish's edge and air minimums are divided by it.
 
     Returns:
         The ``TaskStart``.
 
     Raises:
+        ValueError: ``limit_scale`` is below 1.
         NotApplicable: ``first_kind`` does not apply to ``reference``.
         ReferenceMeasureFailed: The reference does not measure (not ok, or a
             hang); raised before any draw, no redraws.
         TaskStartFailed: No attempt was accepted; it lists every attempt's
             reason.
     """
+    table_limits(limit_scale)  # fail fast on a scale below 1
     max_cycles, round_cycles = _alias_cycles(
         max_cycles, round_cycles, max_rounds, polish_iters
     )
-    cfg = score_config or scoring.ScoreConfig()
+    cfg = scaled_score_config(score_config or scoring.ScoreConfig(), limit_scale)
     efl = objective_efl(reference)
     limits = scoring.limits_from(reference, cfg)
     if reference_measurement is None:
@@ -553,9 +639,12 @@ def build_task_start(
         return measure_total(design)[1]
 
     attempts: list[dict[str, Any]] = []
+    seen_logs: list[tuple[int, str]] = []  # (attempt, key) of non-hang rejections
 
     def reject(attempt: int, reason: str, log: list[dict[str, Any]]) -> None:
         attempts.append({"attempt": attempt, "reason": reason, "perturbation": log})
+        if reason != "hang":
+            seen_logs.append((attempt, _log_key(log)))
 
     kind = first_kind  # first_kind=None: attempt 0's drawn kind, reused below
     for attempt in range(max_redraws + 1):
@@ -564,6 +653,11 @@ def build_task_start(
         if kind is None and log and log[0]["kind"] in STRUCTURAL:
             kind = log[0]["kind"]
         # NotApplicable propagates: no redraw can make a kind apply.
+        key = _log_key(log)
+        twin = next((k for k, other in seen_logs if other == key), None)
+        if twin is not None:
+            reject(attempt, f"same breakage as attempt {twin}", log)
+            continue
         try:
             polish = polish_held_stop(
                 broken,
@@ -574,6 +668,7 @@ def build_task_start(
                 max_cycles=max_cycles,
                 round_cycles=round_cycles,
                 converge_tol=converge_tol,
+                limit_scale=limit_scale,
             )
         except scoring.MeasureHang:
             reject(attempt, "hang", log)
@@ -659,6 +754,7 @@ def build_task_start(
             seed=seed,
             reference_id=reference_id or task_id,
             reference_sha256=ref_sha,
+            limit_scale=limit_scale,
         )
     raise TaskStartFailed(attempts)
 
@@ -680,4 +776,5 @@ __all__ = [
     "pick_polished",
     "polish_held_stop",
     "reference_sha256",
+    "scaled_score_config",
 ]

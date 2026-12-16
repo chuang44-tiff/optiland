@@ -5,6 +5,13 @@
 change: the reset text, info, every step's report and breakdown, the final
 reward and the episode lenses of a fix episode, a fix episode whose one step
 closes 0 < closed <= 0.01 of the gap, and a design episode.
+
+The two fix episodes were regenerated 2026-12-16 (brief
+2026-12-16-stabilise-settle-scale-dedup, change 5): ``insert_element`` left
+``STRUCTURAL``, so the unforced draw for the same seed is another breakage. The
+design episode (no breakage) is unchanged from HEAD. The small-gain episode
+moved from seed 7 to seed 16 (same step, "SET R2 -44.7"): under the new draw
+seed 7 closes 0.10 of the gap, seed 16 closes 0.0003 (0 < closed <= 0.01).
 """
 
 from __future__ import annotations
@@ -72,7 +79,7 @@ def run_pin(tmp_path, key, mode, seed, steps, **env_kw):
 
 PINNED = (
     ("fix:7", "fix", 7, ["SET R3 -120", "SET R2 -50", "DONE"]),
-    ("fix:7:small", "fix", 7, ["SET R2 -44.7", "DONE"]),
+    ("fix:16:small", "fix", 16, ["SET R2 -44.7", "DONE"]),
     ("design:0", "design", 0, None),
 )
 
@@ -91,7 +98,7 @@ def test_without_the_mapping_the_env_is_unchanged(
     for k in ("reset", "info", "final", "lenses"):
         assert got[k] == want[k]
     assert got["steps"] == want["steps"]
-    if key == "fix:7:small":
+    if key == "fix:16:small":
         bd = want["steps"][0]["bd"]
         assert 0 < bd["engineering"] <= 0.01
         assert "closed_raw" not in bd

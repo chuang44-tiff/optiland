@@ -285,8 +285,11 @@ def stubbed(monkeypatch, plan):
         ]
         return replace(design, surfaces=surfaces, flags=list(design.flags))
 
-    def fake_candidate(design, target, cfg, t_min, rings, v):
-        wfe, edge = plan[calls["cand"]]
+    def fake_candidate(design, target, cfg, t_min, rings, v, tol=0.001):
+        # The settle rule (brief 2026-12-16) no longer stops at a worse round,
+        # so a loop runs past a short plan: the last entry repeats, which
+        # settles it (and stays unbuildable when it is).
+        wfe, edge = plan[min(calls["cand"], len(plan) - 1)]
         calls["cand"] += 1
         cand = {
             "design": design,
@@ -402,7 +405,12 @@ def test_cli_optimize_flags_reach_stabilise_dir(tmp_path, monkeypatch):
     stabilise.main(
         [str(tmp_path), str(tmp_path / "o"), "--optimize", "--max-rounds", "3"]
     )
-    assert seen == {"optimize": True, "max_rounds": 3, "vignetting": None}
+    assert seen == {
+        "optimize": True,
+        "max_cycles": 160,
+        "max_rounds": 3,
+        "vignetting": None,
+    }
     seen.clear()
     stabilise.main([str(tmp_path), str(tmp_path / "o")])
     assert seen == {"vignetting": None}

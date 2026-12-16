@@ -172,12 +172,12 @@ def test_offline_converged_score_matches_the_live_one(tmp_path):
     """Scoring a logged episode (task, seed, final table) offline gives the
     same numbers as scoring it live."""
     env = make_env(tmp_path, max_edit_rounds=3, converged_runs=3)
-    env.reset("TEST-doublet", mode="fix", seed=1)
+    env.reset("TEST-doublet", mode="fix", seed=2)
     env.step("SET R2 -60")
     live = env.converged_score()
     table = env.final_table()
     fresh = make_env(tmp_path, max_edit_rounds=3, converged_runs=3)
-    offline = fresh.converged_score_for("TEST-doublet", 1, json.dumps(table))
+    offline = fresh.converged_score_for("TEST-doublet", 2, json.dumps(table))
     assert offline["ok"]
     for key in ("ref_total", "baseline_total"):
         assert offline[key] == pytest.approx(live[key])

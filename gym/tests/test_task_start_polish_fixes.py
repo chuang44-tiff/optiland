@@ -75,7 +75,9 @@ class World:
 
         def fake_perturb(design, rng, n=2, first_kind=None):
             self.perturbs += 1
-            return copy.deepcopy(design), [{"kind": "fake"}]
+            # A distinct log per attempt: an identical one is rejected as the
+            # same breakage (brief 2026-12-16) and never reaches the fake polish.
+            return copy.deepcopy(design), [{"kind": "fake", "n": self.perturbs}]
 
         def fake_polish(broken, reference, **kw):
             self.polish_calls += 1
@@ -404,7 +406,8 @@ def test_a_hanging_reference_is_reference_failed_hang(monkeypatch, ref):
 
 
 def test_not_applicable_still_propagates(monkeypatch, ref):
-    """A kind that cannot apply (insert_element on the doublet) is not redrawn."""
+    """A kind that cannot apply (remove_element on the doublet: no singlet) is not
+    redrawn. (insert_element is not a structural kind any more.)"""
     calls = []
 
     def spy(*a, **k):
@@ -414,7 +417,7 @@ def test_not_applicable_still_propagates(monkeypatch, ref):
     monkeypatch.setattr(ts_mod, "perturb", spy)
     with pytest.raises(NotApplicable):
         build_task_start(
-            ref, TASK, 1, "insert_element", reference_measurement=OK_REF,
+            ref, TASK, 1, "remove_element", reference_measurement=OK_REF,
             score_config=SCFG, rings=3, max_cycles=3, round_cycles=3,
         )  # fmt: skip
     assert calls == [1]

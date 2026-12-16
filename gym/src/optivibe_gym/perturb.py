@@ -27,12 +27,13 @@ KINDS = (
     "swap_glass",
     "scale_air_gap",
 )
+# insert_element stays a kind (and a registry entry) but is no longer a
+# structural breakage (owner 2026-12-15, trainer commit 0160d728).
 STRUCTURAL = (
     "remove_element",
     "move_stop",
     "split_cemented",
     "merge_doublet",
-    "insert_element",
 )
 # Replacement glasses for swap_glass: a spread, so no single value can be
 # learned as "the broken one".

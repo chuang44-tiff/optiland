@@ -205,7 +205,7 @@ def test_printed_conic_decides_every_round(monkeypatch, spy_variables):  # noqa:
         return replace(design, surfaces=surfaces, flags=list(design.flags))
 
     monkeypatch.setattr(scoring, "optimize", fake_optimize)
-    rep = run(singlet(aspheric=True, k="-0.5"), max_rounds=2)
+    rep = run(singlet(aspheric=True, k="-0.5"), max_rounds=None, max_cycles=20)
     assert rep["kept"], rep
     assert rep["optimize"]["chosen_round"] == 1
     assert [r["conic_in"] for r in rounds] == [-0.5, 0.0]

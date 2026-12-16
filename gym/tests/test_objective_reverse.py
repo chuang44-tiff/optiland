@@ -560,7 +560,7 @@ def test_hold_front_gap_reaches_the_polish(monkeypatch):
     real_opt = stabilise._optimize_to_buildable
 
     def spy(*a, **k):
-        got.append(a[-1] if len(a) > 6 else k.get("held_gaps"))
+        got.append(a[6] if len(a) > 6 else k.get("held_gaps"))
         return real_opt(*a, **k)
 
     monkeypatch.setattr(scoring, "optimize", lambda design, *a, **k: design)
