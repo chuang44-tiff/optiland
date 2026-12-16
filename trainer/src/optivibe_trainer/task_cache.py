@@ -1,6 +1,7 @@
 """Precomputed task cache for run 6: build offline on CPU (build_task_cache.py), verify and read at training time.
 
-Layout of a cache dir: plan.json, task_starts.json, failures.json, SHA256SUMS (over those three).
+Layout of a cache dir: plan.json, task_starts.json, failures.json, gym-cache/ (the warmed reference measurements,
+m-<key>.pkl), SHA256SUMS (over those three and every file under gym-cache/).
 - plan.json: {"schema", "args", "gym_git_sha", "data_sha256sums_sha256", "complete", "plan": [item, ...]}; an item is a
   schedule.balanced_plan item with the FINAL seed, plus "orig_seed" when a failed slot got a replacement seed, and
   "failed": true when no seed built.
@@ -17,6 +18,7 @@ import time
 from collections import Counter
 
 SUM_FILES = ("plan.json", "task_starts.json", "failures.json")
+GYM_CACHE = "gym-cache"
 MAX_REPLACEMENTS = 3
 SCHEMA = 1
 
@@ -54,13 +56,24 @@ def dumps(obj):
     return json.dumps(obj, allow_nan=False, default=str, indent=1) + "\n"
 
 
+def gym_cache_files(cache_dir):
+    """Relative posix names of every file under <cache_dir>/gym-cache, sorted."""
+    root = os.path.join(cache_dir, GYM_CACHE)
+    found = []
+    for d, _, files in os.walk(root):
+        for f in files:
+            found.append(os.path.relpath(os.path.join(d, f), cache_dir).replace(os.sep, "/"))
+    return sorted(found)
+
+
 def write_sums(cache_dir):
-    lines = [f"{sha256_file(os.path.join(cache_dir, n))}  {n}\n" for n in SUM_FILES]
+    lines = [f"{sha256_file(os.path.join(cache_dir, n))}  {n}\n" for n in SUM_FILES + tuple(gym_cache_files(cache_dir))]
     atomic_write(os.path.join(cache_dir, "SHA256SUMS"), "".join(lines))
 
 
 def verify_sums(cache_dir):
-    """Raise CacheError unless SHA256SUMS lists all three files and each matches."""
+    """Raise CacheError unless SHA256SUMS lists all three files, each matches, and every file under gym-cache/ is
+    listed and matches (a listed file that is gone, or an unlisted one that appeared, is refused)."""
     p = os.path.join(cache_dir, "SHA256SUMS")
     if not os.path.isfile(p):
         raise CacheError(f"{cache_dir}: no SHA256SUMS (build unfinished?)")
@@ -70,9 +83,13 @@ def verify_sums(cache_dir):
             h, _, name = line.partition("  ")
             want[name.strip()] = h.strip()
     for n in SUM_FILES:
-        fp = os.path.join(cache_dir, n)
         if n not in want:
             raise CacheError(f"SHA256SUMS does not list {n}")
+    for extra in gym_cache_files(cache_dir):
+        if extra not in want:
+            raise CacheError(f"SHA256SUMS does not list {extra}")
+    for n in want:
+        fp = os.path.join(cache_dir, n)
         if not os.path.isfile(fp):
             raise CacheError(f"{n} is missing")
         if sha256_file(fp) != want[n]:
@@ -128,6 +145,27 @@ def load_cache(cache_dir, n_keys, edge_limits):
     return [train_key(it) for it in items], starts
 
 
+def check_gym_sha(cache_dir, current_sha, allow=None):
+    """Refuse (CacheError) unless the cache was built by the gym code this run uses.
+
+    current_sha: HEAD of the training code's checkout, or None when git cannot say (docker); then `allow` (the
+    --allow-gym-sha value) must be given and equal the cache's. A cache with no sha is never accepted."""
+    built = _load(cache_dir, "plan.json").get("gym_git_sha")
+    if not built:
+        raise CacheError("the cache records no gym_git_sha, so it cannot be tied to this gym code: rebuild it")
+    if current_sha is None:
+        if allow is None:
+            raise CacheError(f"the gym sha is unavailable here (no git); the cache was built at {built}: "
+                             f"pass --allow-gym-sha {built} to run it anyway")
+        if allow != built:
+            raise CacheError(f"--allow-gym-sha {allow} is not the cache's gym sha {built}")
+    elif current_sha != built:
+        raise CacheError(f"gym sha mismatch: the cache was built at {built}, this code is at {current_sha}: "
+                         "rebuild the cache")
+    elif allow is not None and allow != built:
+        raise CacheError(f"--allow-gym-sha {allow} is not the cache's gym sha {built}")
+
+
 # ---- builder side ----------------------------------------------------------------------------------------------------
 
 _W = {}
@@ -145,15 +183,24 @@ def _init_worker(data, edge_limits, converge_tol, builder_kw, gym_sha, renice):
               tol=converge_tol, kw=dict(builder_kw or {}), sha=gym_sha)
 
 
-def _build_one(row_id, seed, kind):
-    """One try. Returns plain data (exceptions with custom __init__ do not survive pickling)."""
+def _build_one(row_id, seed, kind, ref_measurement=None):
+    """One try. Returns plain data (exceptions with custom __init__ do not survive pickling).
+    ref_measurement: the task's warmed reference measurement (Env.warm_reference), so no worker re-measures it."""
     from optivibe_gym import task_start
     from optivibe_gym.perturb import NotApplicable
+    from optivibe_gym.scoring import MeasureHang
     row, t0 = _W["rows"][row_id], time.time()
     try:
         start = task_start.build_task_start(row.design, row.id, seed, kind, converge_tol=_W["tol"],
-                                            score_config=_W["sc"], reference_id=row.id, **_W["kw"])
+                                            score_config=_W["sc"], reference_id=row.id,
+                                            reference_measurement=ref_measurement, **_W["kw"])
         return {"ok": True, "entry": start.to_entry(gym_git_sha=_W["sha"]), "secs": time.time() - t0}
+    except task_start.ReferenceMeasureFailed as exc:  # final for the task: another seed measures the same reference
+        return {"ok": False, "error": "ReferenceMeasureFailed", "issue": exc.issue, "secs": time.time() - t0,
+                "attempts": [{"reason": str(exc)}], "final": True}
+    except MeasureHang as exc:  # should not escape build_task_start: a failed try, so a replacement seed is next
+        return {"ok": False, "error": "MeasureHang", "attempts": [{"reason": str(exc) or "measurement hang"}],
+                "secs": time.time() - t0}
     except task_start.TaskStartFailed as exc:
         return {"ok": False, "error": "TaskStartFailed", "attempts": exc.attempts, "secs": time.time() - t0}
     except NotApplicable as exc:
@@ -176,6 +223,29 @@ class _Inline:
 
     def shutdown(self, **kw):
         pass
+
+
+def _warm_env(data, edge_limits, cache_dir):
+    """The Env that warms references: the training score config, measurements cached under cache_dir."""
+    from optivibe_trainer import gym_factory
+    return gym_factory.make_gym_env(data, smoke=True, cache_dir=cache_dir, edge_limits=edge_limits)
+
+
+def warm_references(env, task_ids, log=print):
+    """Env.warm_reference for each task, in order. Returns ({task_id: Measurement}, {task_id: issue}).
+    A reference that does not measure, or hangs (the gym itself reports a reference hang as issue 'hang'), fails
+    for good: its slots are failed, never retried."""
+    from optivibe_gym.env import MeasureHang, ReferenceMeasureFailed
+    ok, bad = {}, {}
+    for t in task_ids:
+        try:
+            ok[t] = env.warm_reference(t)
+        except ReferenceMeasureFailed as exc:
+            bad[t] = exc.issue
+        except MeasureHang:
+            bad[t] = "hang"
+        log(f"  warm {t}: {'ok' if t in ok else 'FAILED ' + str(bad[t])}")
+    return ok, bad
 
 
 def git_sha(path):
@@ -211,6 +281,9 @@ def build_cache(data, out, steps, tasks, seed, edge_limits=False, converge_tol=1
                 raise CacheError(f"cannot resume: {k} differs (stored {old['args'].get(k)!r}, now {args[k]!r})")
         if old.get("data_sha256sums_sha256") != dhash:
             raise CacheError("cannot resume: the data dir's SHA256SUMS changed")
+        if old.get("gym_git_sha") is None or sha is None or old["gym_git_sha"] != sha:
+            raise CacheError(f"cannot resume: the gym sha differs or is unknown (stored {old.get('gym_git_sha')!r}, "
+                             f"now {sha!r}); start a new cache dir")
         for i, o in enumerate(old["plan"][:n]):
             f = fresh[i]
             if (o["task_id"], o["first_kind"], o["round"], o.get("orig_seed", o["seed"])) != \
@@ -236,6 +309,19 @@ def build_cache(data, out, steps, tasks, seed, edge_limits=False, converge_tol=1
         atomic_write(plan_p, dumps({"schema": SCHEMA, "args": args, "gym_git_sha": sha, "data_sha256sums_sha256": dhash,
                                     "complete": complete, "plan": items}))
 
+    os.makedirs(os.path.join(out, GYM_CACHE), exist_ok=True)
+    save(False)
+    # every plan reference is measured ONCE, here, before any start is built; the results land in <out>/gym-cache
+    # (shipped with the cache, so training never re-measures) and go to each build as reference_measurement
+    refs, bad_refs = warm_references(_warm_env(data, edge_limits, os.path.join(out, GYM_CACHE)),
+                                     list(dict.fromkeys(it["task_id"] for it in items)), log)
+    for i, it in enumerate(items):
+        if it["task_id"] in bad_refs and not done[i]:
+            it["failed"] = done[i] = True
+            failures.append({"slot": i, "task_id": it["task_id"], "seed": it["seed"], "first_kind": it["first_kind"],
+                             "k": 0, "error": "ReferenceMeasureFailed", "issue": bad_refs[it["task_id"]],
+                             "attempts": [{"reason": f"reference of {it['task_id']} does not measure: "
+                                                     f"{bad_refs[it['task_id']]}"}]})
     save(False)
     initargs = (data, edge_limits, converge_tol, builder_kw, sha, workers > 0)
     pool = (cf.ProcessPoolExecutor(max_workers=workers, initializer=_init_worker, initargs=initargs)
@@ -257,12 +343,12 @@ def build_cache(data, out, steps, tasks, seed, edge_limits=False, converge_tol=1
         if k:
             it["orig_seed"] = orig
         it["tries"] = k + 1
-        return pool.submit(_build_one, it["task_id"], s, it["first_kind"]), k
+        return pool.submit(_build_one, it["task_id"], s, it["first_kind"], refs[it["task_id"]]), k
 
     pending = {}
     try:
         for i in range(n):
-            if not done[i]:
+            if not done[i]:  # (a slot whose reference failed to warm is already done+failed)
                 items[i].pop("orig_seed", None)
                 items[i]["seed"] = fresh[i]["seed"]
                 pending[submit(i, 0)[0]] = (i, 0)
@@ -280,7 +366,8 @@ def build_cache(data, out, steps, tasks, seed, edge_limits=False, converge_tol=1
                         done[i] = True
                 if not r["ok"]:
                     failures.append({"slot": i, "task_id": it["task_id"], "seed": it["seed"], "first_kind": it["first_kind"],
-                                     "k": k, "error": r["error"], "attempts": r["attempts"]})
+                                     "k": k, "error": r["error"], "attempts": r["attempts"],
+                                     **({"issue": r["issue"]} if "issue" in r else {})})
                     nxt = None if r.get("final") or k >= MAX_REPLACEMENTS else submit(i, k + 1)
                     if nxt is None:
                         it["failed"] = True

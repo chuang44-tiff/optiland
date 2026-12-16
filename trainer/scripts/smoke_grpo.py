@@ -141,6 +141,9 @@ def main():
                     help="dir from build_task_cache.py: the prompt keys come from its plan.json and the env starts "
                          "fix episodes from its precomputed starts (needs --env gym, --modes fix, the same "
                          "--edge-limits as the build)")
+    ap.add_argument("--allow-gym-sha", default=None,
+                    help="with --task-cache, when git cannot give the gym sha (docker): the sha the cache was built "
+                         "at; it must equal the cache's gym_git_sha")
     ap.add_argument("--lr", type=float, default=1e-5)
     ap.add_argument("--rank", type=int, default=16)
     ap.add_argument("--swap", choices=["merged", "lora"], default="merged",
@@ -199,11 +202,24 @@ def main():
     if args.task_cache:
         if args.env != "gym" or args.modes != "fix":
             ap.error("--task-cache needs --env gym and --modes fix")
+        import shutil
+
+        from optivibe_trainer import task_cache
         from optivibe_trainer.task_cache import CacheError, load_cache
         try:
             args.cache_keys, args.task_starts = load_cache(args.task_cache, args.steps * args.tasks, args.edge_limits)
+            task_cache.check_gym_sha(args.task_cache, task_cache.git_sha(os.path.dirname(task_cache.__file__)),
+                                     args.allow_gym_sha)
         except CacheError as exc:
             ap.error(f"--task-cache: {exc}")
+        # the warmed reference measurements go where the env reads them (<out>/gym-cache): no reference is re-measured
+        warmed = os.path.join(args.task_cache, task_cache.GYM_CACHE)
+        if not os.path.isdir(warmed):
+            ap.error(f"--task-cache: {warmed} is missing (a cache built before the warmed references)")
+        os.makedirs(args.out, exist_ok=True)
+        shutil.copytree(warmed, os.path.join(args.out, "gym-cache"), dirs_exist_ok=True)
+        print(f"task cache: {len(task_cache.gym_cache_files(args.task_cache))} warmed reference files copied to "
+              f"{os.path.join(args.out, 'gym-cache')}", flush=True)
     if args.memtest and args.dry and args.memtest < 40:
         ap.error("--memtest with --dry needs N >= 40")
     if args.memtest and not args.dry and args.memtest < 8000:

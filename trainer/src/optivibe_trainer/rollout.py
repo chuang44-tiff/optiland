@@ -9,7 +9,7 @@ reward. The env reward reaches GRPO through env_reward_func, which reads the for
 import json
 import os
 
-from optivibe_trainer.episode import Episode, run_episodes
+from optivibe_trainer.episode import Episode, assign_dropped_rewards, run_episodes
 
 
 def parse_key(key):
@@ -47,12 +47,20 @@ def make_rollout_func(env_factory, generate, tokenizer, num_generations, max_rou
         finally:
             if hasattr(generate, "end"):
                 generate.end()
+        n_drop, n_drop_groups = assign_dropped_rewards(episodes, num_generations)
+        n_final_err = sum(bool(ep.final_error) for ep in episodes)
         step = getattr(getattr(trainer, "state", None), "global_step", None)
+        if n_drop or n_final_err:
+            print(f"step {step}: dropped {n_drop} of {len(episodes)} tries in {n_drop_groups} of "
+                  f"{max(1, len(episodes) // num_generations)} groups (hang: no gradient); "
+                  f"{n_final_err} final_reward errors (scored -1)", flush=True)
         renders = {}
         if pool is not None:
             if render_dir and step is not None and step % render_every == 0:
                 os.makedirs(render_dir, exist_ok=True)
-                firsts = [ep for i, ep in enumerate(episodes) if i % num_generations == 0]
+                firsts = [next((ep for ep in episodes[i:i + num_generations] if not ep.dropped), None)
+                          for i in range(0, len(episodes), num_generations)]
+                firsts = [ep for ep in firsts if ep is not None]
                 paths = pool.render_batch([(ep.hid, os.path.join(render_dir, f"step{step:05d}-{ep.task_id}-{ep.mode}"
                                                                  f"-s{ep.seed}.png")) for ep in firsts])
                 renders = {ep.hid: p for ep, p in zip(firsts, paths)}
@@ -64,7 +72,9 @@ def make_rollout_func(env_factory, generate, tokenizer, num_generations, max_rou
                                          "rounds": ep.rounds, "truncated_turns": ep.truncated_turns,
                                          "reward": ep.reward, "raw_reward": ep.raw_reward,
                                          "breakdowns": ep.breakdowns, "turns": ep.turns, "info": ep.info,
-                                         "model_tokens": sum(ep.env_mask), "render": renders.get(ep.hid)},
+                                         "model_tokens": sum(ep.env_mask), "render": renders.get(ep.hid),
+                                         "dropped": ep.dropped, "dropped_where": ep.dropped_where,
+                                         "final_error": ep.final_error},
                                         default=str) + "\n")
         return {"prompt_ids": [ep.prompt_ids for ep in episodes],
                 "completion_ids": [ep.completion_ids for ep in episodes],

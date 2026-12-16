@@ -69,7 +69,10 @@ def test_hung_step_scored_failed_other_worker_normal_and_respawn_serves(pool, ca
 def test_final_table_lenses_on_killed_workers_hid_use_existing_except_path(pool):
     reset_all(pool)
     guarded(lambda: pool.step_batch([(0, "HANG")]))  # worker 0 killed and respawned
-    assert guarded(lambda: pool.final_batch([0, 2])) == [-1.0, -1.0]
+    # the respawned worker has no env for these hids: still the -1 floor in the episode, but the error and its type
+    # now travel with it (2026-12-15: a final_reward exception is logged and counted, never silent)
+    out = guarded(lambda: pool.final_batch([0, 2]))
+    assert [o["final_error"] for o in out] == ["KeyError: 0", "KeyError: 2"]
     assert guarded(lambda: pool.table_batch([0, 2])) == [None, None]
     assert guarded(lambda: pool.lenses_batch([0])) == [None]
     assert guarded(lambda: pool.close_batch([0])) is None

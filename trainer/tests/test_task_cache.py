@@ -13,6 +13,7 @@ import types
 import pytest
 
 from optivibe_gym import perturb, task_start
+from optivibe_gym.scoring import MeasureHang
 from optivibe_trainer import task_cache as tc
 from optivibe_trainer.schedule import balanced_plan
 
@@ -43,13 +44,34 @@ def world(monkeypatch, tmp_path):
     import optivibe_gym.patent_loader as pl
     monkeypatch.setattr(pl, "load_dataset", lambda d: ROWS)
     monkeypatch.setattr(perturb, "applicable_structural_kinds", lambda d: [k for k in perturb.STRUCTURAL if k in d])
-    w = types.SimpleNamespace(calls=[], fail={}, data=str(tmp_path / "data"), out=str(tmp_path / "cache"))
+    w = types.SimpleNamespace(calls=[], fail={}, data=str(tmp_path / "data"), out=str(tmp_path / "cache"),
+                              events=[], warm_fail={}, build_exc={})
+    monkeypatch.setattr(tc, "git_sha", lambda path: "sha-A")
     os.makedirs(w.data)
     with open(os.path.join(w.data, "SHA256SUMS"), "w") as f:
         f.write("abc  ./x\n")
 
+    class FakeEnv:
+        """The warming Env: records the order, writes one measurement file per task like the gym's cache does."""
+        def __init__(self, cache_dir):
+            self.cache_dir = cache_dir
+
+        def warm_reference(self, task_id):
+            w.events.append(("warm", task_id))
+            if task_id in w.warm_fail:
+                raise w.warm_fail[task_id]
+            with open(os.path.join(self.cache_dir, f"m-{task_id}.pkl"), "wb") as f:
+                f.write(b"meas " + task_id.encode())
+            return f"meas-{task_id}"
+    w.warm_envs = []
+    monkeypatch.setattr(tc, "_warm_env", lambda data, edge_limits, cache_dir:
+                        (w.warm_envs.append((data, edge_limits, cache_dir)), FakeEnv(cache_dir))[1])
+
     def fake(reference, task_id, seed, first_kind, **kw):
         w.calls.append((task_id, seed, first_kind, kw))
+        w.events.append(("build", task_id))
+        if (task_id, seed) in w.build_exc:
+            raise w.build_exc[(task_id, seed)]
         if w.fail.get((task_id, seed), 0) > 0:
             w.fail[(task_id, seed)] -= 1
             raise task_start.TaskStartFailed([{"attempt": 0, "reason": "no trace", "perturbation": []}])
@@ -80,7 +102,8 @@ def test_outputs_sums_and_summary(world):
     assert all(e["gym_git_sha"] == p["gym_git_sha"] for e in starts.values())
     assert s["tasks"] == 6 and s["built"] == 6 and s["failed"] == 0 and s["converged"] == 6
     sums = open(os.path.join(world.out, "SHA256SUMS")).read().split()
-    assert sums[1::2] == ["plan.json", "task_starts.json", "failures.json"]
+    gym_files = [f"gym-cache/m-{t}.pkl" for t in sorted({it["task_id"] for it in p["plan"]})]
+    assert sums[1::2] == ["plan.json", "task_starts.json", "failures.json"] + gym_files
 
 
 def test_builder_passes_the_training_score_config_and_args(world):
@@ -380,8 +403,8 @@ def test_real_gym_builds_two_tasks_and_the_env_starts_from_them(tmp_path, monkey
     shutil.copy(os.path.join(HERE, "data", "triplet_row.jsonl"), data / "triplet" / "triplet.jsonl")
     (data / "SHA256SUMS").write_text("real  ./triplet/triplet.jsonl\n")
     out = str(tmp_path / "cache")
-    s = tc.build_cache(str(data), out, 1, 2, 0, workers=0, builder_kw={"rings": 3, "max_rounds": 1, "polish_iters": 2},
-                       log=lambda *_: None)
+    s = tc.build_cache(str(data), out, 1, 2, 0, workers=0, converge_tol=0.05,
+                       builder_kw={"rings": 3, "max_cycles": 6, "round_cycles": 3}, log=lambda *_: None)
     assert s["tasks"] == 2 and s["built"] == 2 and s["failed"] == 0, s
     tc.verify_sums(out)
     keys, starts = tc.load_cache(out, 2, False)
@@ -391,3 +414,132 @@ def test_real_gym_builds_two_tasks_and_the_env_starts_from_them(tmp_path, monkey
     assert env.info["task_start"]["first_kind"] == starts[f"{tid}:{seed}"]["first_kind"]
     assert env.info["perturbation"] == starts[f"{tid}:{seed}"]["perturbation"]  # episodes.jsonl logs info as is
     assert env.info["start_total"] == pytest.approx(starts[f"{tid}:{seed}"]["start_total"])
+
+
+# ---- hang drop and warmed references (2026-12-15) ---------------------------------------------------------------------
+
+def slots_of(w, task):
+    return [i for i, it in enumerate(plan_of(w)["plan"]) if it["task_id"] == task]
+
+
+def test_every_reference_is_warmed_before_any_start_is_built_and_passed_to_the_builds(world):
+    world.build()
+    kinds = [e[0] for e in world.events]
+    assert kinds.index("build") > max(i for i, k in enumerate(kinds) if k == "warm")
+    tasks = {it["task_id"] for it in plan_of(world)["plan"]}
+    assert sorted(e[1] for e in world.events if e[0] == "warm") == sorted(tasks)  # once each
+    assert all(kw["reference_measurement"] == f"meas-{t}" for t, _, _, kw in world.calls)
+    data, edge, cache_dir = world.warm_envs[0]
+    assert (data, edge, cache_dir) == (world.data, False, os.path.join(world.out, "gym-cache"))
+
+
+def test_gym_cache_files_are_in_sha256sums_and_a_tampered_one_fails(world):
+    world.build()
+    tc.verify_sums(world.out)
+    victim = os.path.join(world.out, "gym-cache", sorted(os.listdir(os.path.join(world.out, "gym-cache")))[0])
+    original = open(victim, "rb").read()
+    open(victim, "wb").write(original + b"x")
+    with pytest.raises(tc.CacheError, match="checksum mismatch: gym-cache/m-"):
+        tc.verify_sums(world.out)
+    open(victim, "wb").write(original)
+    tc.verify_sums(world.out)
+    open(os.path.join(world.out, "gym-cache", "m-extra.pkl"), "wb").write(b"unlisted")
+    with pytest.raises(tc.CacheError, match="does not list gym-cache/m-extra.pkl"):
+        tc.verify_sums(world.out)
+    os.remove(os.path.join(world.out, "gym-cache", "m-extra.pkl"))
+    os.remove(victim)
+    with pytest.raises(tc.CacheError, match="is missing"):
+        tc.verify_sums(world.out)
+
+
+def test_a_reference_that_fails_to_warm_fails_all_its_slots_with_no_build_and_no_replacement(world):
+    task = balanced_plan(ROWS, {}, 6, 5)[0]["task_id"]
+    world.warm_fail[task] = task_start.ReferenceMeasureFailed(task, "no_trace")
+    s = world.build()
+    p = plan_of(world)
+    mine = slots_of(world, task)
+    assert mine and all(p["plan"][i].get("failed") for i in mine)
+    assert not [c for c in world.calls if c[0] == task]  # never built
+    fails = json.load(open(os.path.join(world.out, "failures.json")))
+    assert sorted(f["slot"] for f in fails) == mine
+    assert all(f["issue"] == "no_trace" and f["error"] == "ReferenceMeasureFailed" and f["k"] == 0 for f in fails)
+    assert all("orig_seed" not in p["plan"][i] for i in mine)
+    assert s["failed"] == len(mine) and s["built"] == 6 - len(mine)
+
+
+def test_a_warm_hang_fails_the_reference_for_good_like_the_gym_reports_it(world):
+    task = balanced_plan(ROWS, {}, 6, 5)[0]["task_id"]
+    world.warm_fail[task] = MeasureHang("reference hung")
+    world.build()
+    fails = json.load(open(os.path.join(world.out, "failures.json")))
+    assert fails and all(f["issue"] == "hang" for f in fails)
+    assert not [c for c in world.calls if c[0] == task]
+
+
+def test_reference_measure_failed_from_a_build_is_final_for_its_slot(world):
+    ref = balanced_plan(ROWS, {}, 6, 5)
+    bad = (ref[2]["task_id"], ref[2]["seed"])
+    world.build_exc[bad] = task_start.ReferenceMeasureFailed(bad[0], "nan_total")
+    world.build()
+    tries = [c for c in world.calls if c[0] == bad[0] and c[1] == bad[1]]
+    assert len(tries) == 1
+    it = plan_of(world)["plan"][2]
+    assert it["failed"] and "orig_seed" not in it and it["tries"] == 1
+    fails = json.load(open(os.path.join(world.out, "failures.json")))
+    assert [(f["slot"], f["issue"], f["k"]) for f in fails] == [(2, "nan_total", 0)]
+
+
+def test_a_measure_hang_escaping_a_build_is_a_failed_try_and_gets_a_replacement_seed(world):
+    ref = balanced_plan(ROWS, {}, 6, 5)
+    bad = (ref[2]["task_id"], ref[2]["seed"])
+    world.build_exc[bad] = MeasureHang("hung")
+    world.build()
+    it = plan_of(world)["plan"][2]
+    assert not it.get("failed") and it["orig_seed"] == bad[1] and it["seed"] != bad[1] and it["tries"] == 2
+    fails = json.load(open(os.path.join(world.out, "failures.json")))
+    assert [(f["error"], f["slot"]) for f in fails] == [("MeasureHang", 2)]
+
+
+@pytest.mark.parametrize("stored,now", [("sha-A", "sha-B"), (None, "sha-A"), ("sha-A", None), (None, None)])
+def test_resume_refuses_a_gym_sha_that_differs_or_is_unknown(world, monkeypatch, stored, now):
+    monkeypatch.setattr(tc, "git_sha", lambda path: stored)
+    world.build(steps=1, tasks=3)
+    monkeypatch.setattr(tc, "git_sha", lambda path: now)
+    with pytest.raises(tc.CacheError, match="cannot resume: the gym sha differs or is unknown"):
+        world.build(steps=2, tasks=3)
+
+
+def test_check_gym_sha_rules(world):
+    world.build()
+    tc.check_gym_sha(world.out, "sha-A")
+    with pytest.raises(tc.CacheError, match="gym sha mismatch"):
+        tc.check_gym_sha(world.out, "sha-B")
+    with pytest.raises(tc.CacheError, match="pass --allow-gym-sha sha-A"):
+        tc.check_gym_sha(world.out, None)  # docker: never skipped silently
+    tc.check_gym_sha(world.out, None, allow="sha-A")
+    with pytest.raises(tc.CacheError, match="is not the cache's gym sha"):
+        tc.check_gym_sha(world.out, None, allow="sha-B")
+
+
+def test_smoke_grpo_copies_the_warmed_references_into_its_out_dir(sg, world, monkeypatch, tmp_path):
+    world.build()
+    run_main(sg, monkeypatch, tmp_path, ["--task-cache", world.out, "--steps", "2", "--tasks", "2"])
+    copied = sorted(os.listdir(tmp_path / "run" / "gym-cache"))
+    assert copied == sorted(os.listdir(os.path.join(world.out, "gym-cache"))) and copied
+
+
+def test_smoke_grpo_refuses_a_gym_sha_mismatch_and_a_missing_sha_without_the_flag(sg, world, monkeypatch, tmp_path,
+                                                                                capsys):
+    world.build()
+    monkeypatch.setattr(tc, "git_sha", lambda path: "sha-B")
+    with pytest.raises(SystemExit) as e:
+        run_main(sg, monkeypatch, tmp_path, ["--task-cache", world.out, "--steps", "2", "--tasks", "2"])
+    assert e.value.code == 2 and "gym sha mismatch" in capsys.readouterr().err
+    assert not (tmp_path / "run" / "gym-cache").exists()  # refused before anything was copied
+    monkeypatch.setattr(tc, "git_sha", lambda path: None)
+    with pytest.raises(SystemExit):
+        run_main(sg, monkeypatch, tmp_path, ["--task-cache", world.out, "--steps", "2", "--tasks", "2"])
+    assert "--allow-gym-sha sha-A" in capsys.readouterr().err
+    args = run_main(sg, monkeypatch, tmp_path, ["--task-cache", world.out, "--steps", "2", "--tasks", "2",
+                                                "--allow-gym-sha", "sha-A"])
+    assert args.allow_gym_sha == "sha-A" and (tmp_path / "run" / "gym-cache").is_dir()

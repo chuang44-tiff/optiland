@@ -3,9 +3,12 @@
     python trainer/scripts/build_task_cache.py --data DIR --steps 13 --tasks 8 --seed S --out DIR \
         [--edge-limits] [--converge-tol 1e-3] [--n-changes 1] [--workers 4]
 
-Writes plan.json, task_starts.json, failures.json and SHA256SUMS to --out; resumes if --out already holds a build
-(same seed, edge flag, tolerance and data; steps/tasks may grow: the plan is prefix-stable). Train with
-`smoke_grpo.py --task-cache DIR` and the SAME --edge-limits flag.
+Writes plan.json, task_starts.json, failures.json, gym-cache/ (every plan reference, measured once before any start
+is built) and SHA256SUMS to --out; resumes if --out already holds a build (same seed, edge flag, tolerance, data and
+gym sha; steps/tasks may grow: the plan is prefix-stable). A reference that does not measure fails all its slots for
+good (failures.json, "issue"); no replacement seeds. Train with
+`smoke_grpo.py --task-cache DIR` and the SAME --edge-limits flag, from the same gym commit (or, where git is
+unavailable, with `--allow-gym-sha <the cache's sha>`).
 """
 import os
 

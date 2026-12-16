@@ -13,6 +13,26 @@ import time
 import traceback
 from multiprocessing.connection import wait as mp_wait
 
+try:  # the real gym's exceptions; without it (FakeEnv-only use) nothing the worker sees can be one
+    from optivibe_gym.env import MeasureHang, ReferenceMeasureFailed
+except ImportError:  # pragma: no cover
+    class MeasureHang(RuntimeError):
+        pass
+
+    class ReferenceMeasureFailed(RuntimeError):
+        pass
+
+DROP_HANG = "hang"
+
+
+def drop_marker(where):
+    """What a worker returns for an item whose measurement hung: no score, no failed round, the try is dropped."""
+    return {"dropped": DROP_HANG, "where": where}
+
+
+def is_drop(x):
+    return isinstance(x, dict) and "dropped" in x
+
 
 def _table(env):
     """The env's current lens as a JSON-shaped table, or None (no design yet, or an env without final_table)."""
@@ -33,8 +53,22 @@ def _worker(conn, factory):
                 out = []
                 for hid, task_id, mode, seed in payload:
                     env = envs[hid] = factory()
-                    text = env.reset(task_id, mode, seed)
+                    try:
+                        text = env.reset(task_id, mode, seed)
+                    except MeasureHang:  # a hang says nothing about the design: drop this try, never score it
+                        envs.pop(hid, None)
+                        out.append(drop_marker("reset"))
+                        continue
+                    except ReferenceMeasureFailed as exc:  # the cache is wrong: the parent re-raises it, typed
+                        try:
+                            conn.send(("exc", exc))
+                        except Exception:  # an exception that will not pickle: fall back to its text
+                            conn.send(("err", f"{type(exc).__name__}: {exc}"))
+                        break
                     out.append((text, dict(getattr(env, "info", {}) or {})))
+                else:
+                    conn.send(("ok", out))
+                continue
             elif cmd == "step":
                 out = []
                 for hid, text in payload:
@@ -42,6 +76,8 @@ def _worker(conn, factory):
                         res = envs[hid].step(text)
                         res["table"] = _table(envs[hid])  # this round's polished lens, for re-grading offline
                         out.append(res)
+                    except MeasureHang:  # before the generic except: a hang is dropped, not scored as a failed round
+                        out.append(drop_marker("step"))
                     except Exception as exc:  # one bad lens must not kill the batch: score it as a failed round
                         out.append({"report_text": f"error={type(exc).__name__}", "done": True,
                                     "score_breakdown": {"error": repr(exc)[:300]}})
@@ -50,8 +86,10 @@ def _worker(conn, factory):
                 for hid in payload:
                     try:
                         out.append(float(envs[hid].final_reward()))
-                    except Exception:
-                        out.append(-1.0)
+                    except MeasureHang:  # final_reward can re-measure (_fix_baseline, _baseline_total)
+                        out.append(drop_marker("final"))
+                    except Exception as exc:  # still the -1 floor, but never silent: the type travels to the log
+                        out.append({"final_error": f"{type(exc).__name__}: {exc}"[:300]})
             elif cmd == "table":
                 out = []
                 for hid in payload:
@@ -149,16 +187,15 @@ class EnvPool:
             if share:
                 self.conns[w].send((cmd, share))
         # read EVERY worker's reply before raising, so no stale message is left in a pipe for the next batch
-        results, errors = [None] * self.n, []
+        results, errors, typed = [None] * self.n, [], []
         if self.item_timeout_s is None:
             for w, share in enumerate(shares):
                 if share:
                     status, out = self.conns[w].recv()
-                    if status != "ok":
-                        errors.append(f"env worker {w} failed:\n{out}")
+                    self._note(w, status, out, errors, typed)
                     results[w] = out
         else:
-            lost = self._gather(cmd, shares, start, results, errors)
+            lost = self._gather(cmd, shares, start, results, errors, typed)
             for w, why in lost:
                 self._respawn(w)
                 print(f"env worker {w} {why} on '{cmd}' ({len(shares[w])} items): respawned, items scored as failed",
@@ -167,11 +204,20 @@ class EnvPool:
                     errors.append(f"env worker {w} lost during reset ({why})")
                 else:
                     results[w] = _failed_share(cmd, len(shares[w]))
+        if typed:  # every reply is drained above; a reference that does not measure stops the run, as itself
+            raise typed[0]
         if errors:
             raise RuntimeError("\n".join(errors))
         return [results[w][j] for w, j in where]
 
-    def _gather(self, cmd, shares, start, results, errors):
+    @staticmethod
+    def _note(w, status, out, errors, typed):
+        if status == "exc":
+            typed.append(out)
+        elif status != "ok":
+            errors.append(f"env worker {w} failed:\n{out}")
+
+    def _gather(self, cmd, shares, start, results, errors, typed):
         """Read replies as workers finish. Returns [(w, 'timed out after N s' | 'died')] for workers that were lost."""
         budget = {w: self.item_timeout_s * len(sh) for w, sh in enumerate(shares) if sh}
         pending, lost = set(budget), []
@@ -198,8 +244,7 @@ class EnvPool:
                         lost.append((w, "died"))
                         continue
                     pending.discard(w)
-                    if status != "ok":
-                        errors.append(f"env worker {w} failed:\n{out}")
+                    self._note(w, status, out, errors, typed)
                     results[w] = out
         return lost
 
