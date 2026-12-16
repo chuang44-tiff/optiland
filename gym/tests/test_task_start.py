@@ -59,7 +59,8 @@ def untraceable(ref):
     return bad
 
 
-# Measured 153s setup (+call) in the second full run, 6 workers; limit about 3x. Method: see conftest.py.
+# Measured 153s setup (+call), second full run, 6 workers; limit about 3x.
+# Method: see conftest.py.
 @pytest.mark.timeout(600, method="thread")
 def test_the_stop_survives_the_polish(triplet_ref, move_start):
     """A move_stop breakage keeps its stop on the surface the breakage chose:
@@ -182,9 +183,10 @@ def test_nothing_traces_raises_with_every_attempts_reason(monkeypatch, triplet_r
         a["reason"] and a["perturbation"] == [{"kind": "fake"}]
         for a in err.value.attempts
     )
-# Measured 167s and 248s (two full runs, 6 workers); limit about 3x. See conftest.py.
 
-# Measured 167s and 248s (two full runs, 6 workers); limit about 3x of the larger. Method: see conftest.py.
+
+# Measured 167s and 248s (two full runs, 6 workers); limit about 3x of the larger.
+# Method: see conftest.py.
 @pytest.mark.timeout(750, method="thread")
 def test_a_lens_whose_chief_ray_cannot_be_aimed_is_redrawn(monkeypatch, triplet_ref):
     """The acceptance gate: a polished lens with an unaimable chief ray is never
