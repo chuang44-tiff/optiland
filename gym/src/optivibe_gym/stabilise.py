@@ -2050,11 +2050,7 @@ def _place_stop_plane(
             labels[k + 1] if k + 1 < len(labels) else None,
         ]
         dist = base.surfaces[k - 1].thickness if k > 0 else None
-    bad_hy = (
-        None
-        if defer_aim and midpoint_default
-        else _aims(with_stop(base, stop))
-    )
+    bad_hy = None if defer_aim and midpoint_default else _aims(with_stop(base, stop))
     if bad_hy is not None:
         return {
             "drop": {
