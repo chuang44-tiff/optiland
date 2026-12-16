@@ -937,12 +937,19 @@ class Env:
         return m, best
 
     def _converged(
-        self, row: PatentRow, efl: float, limits: Limits, start: Design, final: Design
+        self,
+        row: PatentRow,
+        efl: float,
+        limits: Limits,
+        start: Design,
+        final: Design | None,
     ) -> dict[str, Any]:
         """Polish reference, start and final design to convergence; gap closed.
 
         The reference is polished the same way, and every total is scored
-        against that converged reference.
+        against that converged reference. A ``final`` of None is a final table
+        the gym could not parse back: the model side scores as a failed
+        evaluation (``ok`` False, total -1), the other two are still computed.
         """
         scale = row_limit_scale(row)
         ref0 = self._measure(row.design, efl, limits, limit_scale=scale)
@@ -954,6 +961,10 @@ class Env:
             ("baseline", start),
             ("model", final),
         ):
+            if design is None:
+                oks.append(False)
+                totals[name] = -1.0
+                continue
             m, _ = self._polished(design, ref, efl, limits, scale)
             oks.append(m.ok)
             totals[name] = score(m, ref, efl, self.scfg)["total"] if m.ok else -1.0
@@ -967,22 +978,28 @@ class Env:
         }
 
     @staticmethod
-    def _parse_final(row: PatentRow, text: str) -> Design:
+    def _parse_final(row: PatentRow, text: str) -> Design | None:
         """A logged final table as a design.
 
         The logged table is the gym's own output and keeps the patent's
         glasses. It is rounded to the table's 6 decimals, so the live converged
         score parses its final design the same way (``converged_score``) and
-        both start from identical geometry.
+        both start from identical geometry. A table that does not parse back
+        (a glass thickness that rounds to 0, say) gives None: the converged
+        score then treats the model as a failed evaluation.
         """
-        return parse_table(
-            text,
-            row.design.spec,
-            row.design.object_medium,
-            check_glass_map=False,
-            allowed_glasses=_task_glasses(row),
-            image_medium=row.design.image_medium,
-        )
+        try:
+            return parse_table(
+                text,
+                row.design.spec,
+                row.design.object_medium,
+                check_glass_map=False,
+                allowed_glasses=_task_glasses(row),
+                image_medium=row.design.image_medium,
+            )
+        except TableError:
+            log.debug("final table does not parse back", exc_info=True)
+            return None
 
     def converged_score_for(
         self, task_id: str, seed: int, final_table: str | dict[str, Any]
@@ -1035,7 +1052,7 @@ class Env:
         if ep is None or ep.mode != "fix" or ep.start is None or ep.n_opt == 0:
             raise RuntimeError("converged_score needs a fix episode after a round")
         # Round-trip through the logged table, as the offline path parses it.
-        final = self._parse_final(ep.row, json.dumps(design_to_table(ep.base)))
+        final = self._parse_final(ep.row, json.dumps(self.final_table()))
         return self._converged(ep.row, ep.target_efl, ep.limits, ep.start, final)
 
     def render(self, path: str | Path) -> None:

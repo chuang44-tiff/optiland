@@ -1111,3 +1111,70 @@ def test_insert_element_is_no_longer_structural():
     from optivibe_gym.perturb import _FUNCS  # the function and its entry stay
 
     assert "insert_element" in _FUNCS
+
+
+# ===== amendment 2: the live converged round trip =========================
+
+
+def _eline_env(tmp_path):
+    """An env over an e-line doublet with a dispersive first glass."""
+    row = copy.deepcopy(DOUBLET)
+    row["id"] = "TASK-E2"
+    row["index_line"] = "e"
+    row["surfaces"][1]["material"].update(nd="1.7200", vd="29.0")
+    task = row_to_design(row)
+    env = make_env(tmp_path, max_edit_rounds=3, converged_runs=3)
+    env.tasks = {"TASK-E2": task}
+    return env
+
+
+def test_live_converged_score_exports_at_the_d_line(tmp_path):
+    """Amendment 2 fix 1: on an e-line patent the live converged score parses
+    the same d-line table the offline path gets, so both agree."""
+    env = _eline_env(tmp_path)
+    env.reset("TASK-E2", mode="fix", seed=3)
+    env.step("SET R2 -60")
+    raw = design_to_table(env._ep.base)
+    assert raw != env.final_table()  # precondition: the e-line restatement moves n/v
+    live = env.converged_score()
+    fresh = _eline_env(tmp_path)
+    offline = fresh.converged_score_for("TASK-E2", 3, json.dumps(env.final_table()))
+    assert offline["ok"] and live["ok"]
+    assert offline["model_total"] == pytest.approx(live["model_total"], abs=1e-3)
+
+
+def test_unparseable_final_table_scores_as_a_failed_model(tmp_path):
+    """Amendment 2 fix 2: a glass thickness that rounds to 0 at 6 decimals is
+    accepted by the edit but cannot be parsed back; live and offline both
+    return a failed model result instead of raising."""
+    from optivibe_gym.table_parser import TableError, parse_table
+
+    env = make_env(tmp_path, max_edit_rounds=3, converged_runs=3)
+    env.reset("TEST-doublet", mode="fix", seed=2)
+    k = next(i for i, sf in enumerate(env._ep.base.surfaces, 1) if sf.glass)
+    r = env.step(f"SET T{k} 4e-7")  # the edit itself is accepted (edits.py)
+    assert env._ep.n_opt > 0 and not r["done"]
+    # The polish after the edit moves the thickness; pin the state under test.
+    env._ep.base.surfaces[k - 1].thickness = 4e-7
+    row = env._ep.row
+    with pytest.raises(TableError):  # precondition: the table cannot be re-read
+        parse_table(
+            json.dumps(env.final_table()),
+            row.design.spec,
+            row.design.object_medium,
+            check_glass_map=False,
+            allowed_glasses=env_mod._task_glasses(row),
+            image_medium=row.design.image_medium,
+        )
+    live = env.converged_score()
+    fresh = make_env(tmp_path, max_edit_rounds=3, converged_runs=3)
+    offline = fresh.converged_score_for(
+        "TEST-doublet", 2, json.dumps(env.final_table())
+    )
+    for out in (live, offline):
+        assert out["ok"] is False
+        assert out["model_total"] == -1.0
+        assert math.isfinite(out["ref_total"])
+        assert math.isfinite(out["baseline_total"])
+    for key in ("ref_total", "baseline_total"):
+        assert offline[key] == pytest.approx(live[key])
