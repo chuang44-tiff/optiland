@@ -17,7 +17,7 @@ The env then starts a fix episode from that entry instead of perturbing at reset
 
 ## perturb.py
 
-- `perturb(design, rng, n_changes=2, first_kind=None)`. With `first_kind=None` the output (design and log) is byte-identical to before for the same seed (pinned by `tests/data/perturb_pin.json`, captured from HEAD before the change). With `first_kind` set (one of `STRUCTURAL`, exact strings) that kind is applied first and is the log's first record; the second change and every amount stay random from `rng`.
+- `perturb(design, rng, n_changes=2, first_kind=None)`. With `first_kind=None` the output (design and log) was byte-identical to the pre-run-6 code for the same seed; since 2026-12-16 the unforced structural draw shuffles 4 kinds (`insert_element` left `STRUCTURAL`), so 10 of the 15 pins in `tests/data/perturb_pin.json` were regenerated (replaying them with the old 5-kind tuple still matches the old pins byte for byte). With `first_kind` set (one of `STRUCTURAL`, exact strings) that kind is applied first and is the log's first record; the second change and every amount stay random from `rng`.
 - `NotApplicable(kind)`, a `ValueError` subclass, is raised when the forced kind does not apply. A non-structural `first_kind` raises a plain `ValueError`.
 - `applicable_structural_kinds(design) -> list[str]`, in `STRUCTURAL` order. `insert_element` is no longer in `STRUCTURAL` (owner 2026-12-15; trainer commit 0160d728): the function and its registry entry stay, so it can still be a second breakage, but it is not a forced first kind (`first_kind="insert_element"` raises `ValueError`). Each kind is tried on a deep copy with a throwaway `random.Random(0)`; no caller design or rng is touched.
 
