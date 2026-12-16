@@ -16,9 +16,10 @@ generator the env's own fix start uses); attempt ``a >= 1`` draws from
 ``rng_for(f"{task_id}#redraw{a}", seed)``. Both are fixed by (task_id, seed, a),
 so the same call gives the same start in any process.
 
-Same breakage (owner 2026-12-16): before an attempt is polished, its breakage
-log is compared with the logs of the earlier REJECTED attempts (canonical JSON,
-sorted keys, floats exact). One equal to a rejection whose reason was not
+Same breakage (owner 2026-12-16): before an attempt is polished, its broken
+lens is compared with the broken lenses of the earlier REJECTED attempts (exact
+``repr`` hash; the log is not the key, it omits random draws). One equal to a
+rejection whose reason was not
 ``"hang"`` is rejected at once as ``"same breakage as attempt k"``, without
 polishing or measuring it. A hang depends on the load, not the breakage, so a
 hang rejection never blocks the same breakage again.
@@ -385,14 +386,15 @@ def scaled_score_config(cfg: scoring.ScoreConfig, limit_scale: float = 1.0):
     )
 
 
-def _log_key(log: list[dict[str, Any]]) -> str:
-    """Canonical text of a breakage log: sorted-key JSON, floats exact."""
+def _breakage_key(broken: Design) -> str:
+    """Exact identity of a broken lens: sha256 of its full-precision ``repr``.
 
-    def plain(value: Any) -> Any:
-        item = getattr(value, "item", None)  # a numpy scalar
-        return item() if callable(item) else repr(value)
-
-    return json.dumps(log, sort_keys=True, default=plain)
+    The de-dup keys on the lens, not on the log: the log omits random draws
+    (``split_cemented`` logs only its surface, not the gap it drew) and rounds
+    the factors it keeps, so two different breakages can share a log. The text
+    is the one ``reference_sha256`` hashes.
+    """
+    return hashlib.sha256(repr(broken).encode()).hexdigest()
 
 
 def _polish_cfg(
@@ -568,9 +570,9 @@ def build_task_start(
     ``max_cycles``; the kept round's total is at the floor (``<= -1``) or not
     finite; a measurement hung; or the polish lowered the total below the
     unpolished breakage's. Each reason is recorded in ``attempts``. An attempt
-    whose breakage log equals an earlier rejected one (any reason but
-    ``"hang"``) is rejected as ``"same breakage as attempt k"`` before any
-    polish or measurement.
+    whose broken lens (exact repr hash, not the log) equals an earlier rejected
+    one (any reason but ``"hang"``) is rejected as ``"same breakage as attempt
+    k"`` before any polish or measurement.
 
     The reference is measured once and must measure: pass the warmed one
     (``Env.warm_reference``) as ``reference_measurement`` when a cache builder
@@ -639,12 +641,12 @@ def build_task_start(
         return measure_total(design)[1]
 
     attempts: list[dict[str, Any]] = []
-    seen_logs: list[tuple[int, str]] = []  # (attempt, key) of non-hang rejections
+    seen_logs: list[tuple[int, str]] = []  # (attempt, lens key) of non-hang rejections
 
     def reject(attempt: int, reason: str, log: list[dict[str, Any]]) -> None:
         attempts.append({"attempt": attempt, "reason": reason, "perturbation": log})
         if reason != "hang":
-            seen_logs.append((attempt, _log_key(log)))
+            seen_logs.append((attempt, breakage))
 
     kind = first_kind  # first_kind=None: attempt 0's drawn kind, reused below
     for attempt in range(max_redraws + 1):
@@ -653,8 +655,8 @@ def build_task_start(
         if kind is None and log and log[0]["kind"] in STRUCTURAL:
             kind = log[0]["kind"]
         # NotApplicable propagates: no redraw can make a kind apply.
-        key = _log_key(log)
-        twin = next((k for k, other in seen_logs if other == key), None)
+        breakage = _breakage_key(broken)
+        twin = next((k for k, other in seen_logs if other == breakage), None)
         if twin is not None:
             reject(attempt, f"same breakage as attempt {twin}", log)
             continue

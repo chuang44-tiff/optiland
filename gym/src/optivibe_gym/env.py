@@ -450,16 +450,9 @@ class Env:
             *self._optimizer_block(efl, limits),
         ]
         if mode == "fix":
-            entry = (self.task_starts or {}).get(f"{task_id}:{seed}")
-            if entry is not None:
-                broken, log, start, start_total = self._precomputed_start(
-                    row, entry, efl, limits
-                )
-                ep.precomputed = entry
-            else:
-                broken, log, start, start_total = self._fix_start(
-                    row, seed, efl, limits, ref, ref_total
-                )
+            broken, log, start, start_total, ep.precomputed = self._select_start(
+                row, seed, efl, limits, ref, ref_total
+            )
             ep.base, ep.perturbation, ep.start_total = broken, log, start_total
             ep.start = broken
             ep.chain, ep.current_total = [start], start_total
@@ -752,6 +745,33 @@ class Env:
         gap = max(ep.ref_total - base_total, 1e-6)
         return (ep.current_total - base_total) / gap
 
+    def _select_start(
+        self,
+        row: PatentRow,
+        seed: int,
+        efl: float,
+        limits: Limits,
+        ref: Measurement,
+        ref_total: float,
+    ) -> tuple[
+        Design, list[dict[str, Any]], Measurement, float, Mapping[str, Any] | None
+    ]:
+        """The start of a fix task: the saved ``task_starts`` entry for
+        ``task:seed`` when there is one (``_precomputed_start`` validates it,
+        including its ``limit_scale``), else ``_fix_start``.
+
+        The one selection ``reset`` and ``converged_score_for`` both use, so an
+        offline score is measured against the lens the episode started from.
+
+        Returns:
+            The broken design, its log, its measurement, its total and the
+            entry used (None when the start was drawn).
+        """
+        entry = (self.task_starts or {}).get(f"{row.id}:{seed}")
+        if entry is not None:
+            return (*self._precomputed_start(row, entry, efl, limits), entry)
+        return (*self._fix_start(row, seed, efl, limits, ref, ref_total), None)
+
     def _fix_start(
         self,
         row: PatentRow,
@@ -790,7 +810,8 @@ class Env:
         Raises:
             ValueError: If the entry's schema version is not known, its design
                 does not match its ``design_sha256``, or its reference is not
-                this env's (``reference_sha256``), e.g. after a re-stabilise.
+                this env's (``reference_sha256``), e.g. after a re-stabilise,
+                or its ``limit_scale`` (1.0 when missing) is not the row's.
         """
         if entry.get("schema_version") != TASK_START_SCHEMA:
             raise ValueError(
@@ -801,6 +822,12 @@ class Env:
             raise ValueError(
                 f"task start for {row.id} was built on another reference "
                 "(reference_sha256 differs): rebuild it"
+            )
+        built = float(entry.get("limit_scale", 1.0))  # a missing scale is 1.0
+        if built != row_limit_scale(row):
+            raise ValueError(
+                f"task start for {row.id} was built at limit_scale {built:g}, the "
+                f"row says {row_limit_scale(row):g} (stale): rebuild it"
             )
         design = design_from_table(entry["design"], row.design)
         if design_sha256(design) != entry.get("design_sha256"):
@@ -939,6 +966,24 @@ class Env:
             "ok": all(oks),
         }
 
+    @staticmethod
+    def _parse_final(row: PatentRow, text: str) -> Design:
+        """A logged final table as a design.
+
+        The logged table is the gym's own output and keeps the patent's
+        glasses. It is rounded to the table's 6 decimals, so the live converged
+        score parses its final design the same way (``converged_score``) and
+        both start from identical geometry.
+        """
+        return parse_table(
+            text,
+            row.design.spec,
+            row.design.object_medium,
+            check_glass_map=False,
+            allowed_glasses=_task_glasses(row),
+            image_medium=row.design.image_medium,
+        )
+
     def converged_score_for(
         self, task_id: str, seed: int, final_table: str | dict[str, Any]
     ) -> dict[str, Any]:
@@ -961,17 +1006,9 @@ class Env:
         limits = limits_from(row.design, self.scfg)
         ref = self._measure(row.design, efl, limits, limit_scale=row_limit_scale(row))
         ref_total = score(ref, ref, efl, self.scfg)["total"]
-        broken, _, _, _ = self._fix_start(row, seed, efl, limits, ref, ref_total)
+        broken, *_ = self._select_start(row, seed, efl, limits, ref, ref_total)
         text = final_table if isinstance(final_table, str) else json.dumps(final_table)
-        # The logged table is the gym's own output and keeps the patent's glasses.
-        final = parse_table(
-            text,
-            row.design.spec,
-            row.design.object_medium,
-            check_glass_map=False,
-            allowed_glasses=_task_glasses(row),
-            image_medium=row.design.image_medium,
-        )
+        final = self._parse_final(row, text)
         return self._converged(row, efl, limits, broken, final)
 
     def converged_score(self) -> dict[str, Any]:
@@ -997,7 +1034,9 @@ class Env:
         ep = self._ep
         if ep is None or ep.mode != "fix" or ep.start is None or ep.n_opt == 0:
             raise RuntimeError("converged_score needs a fix episode after a round")
-        return self._converged(ep.row, ep.target_efl, ep.limits, ep.start, ep.base)
+        # Round-trip through the logged table, as the offline path parses it.
+        final = self._parse_final(ep.row, json.dumps(design_to_table(ep.base)))
+        return self._converged(ep.row, ep.target_efl, ep.limits, ep.start, final)
 
     def render(self, path: str | Path) -> None:
         """Save the current design beside the reference lens as a PNG.

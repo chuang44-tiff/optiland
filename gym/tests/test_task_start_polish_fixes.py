@@ -75,9 +75,13 @@ class World:
 
         def fake_perturb(design, rng, n=2, first_kind=None):
             self.perturbs += 1
-            # A distinct log per attempt: an identical one is rejected as the
-            # same breakage (brief 2026-12-16) and never reaches the fake polish.
-            return copy.deepcopy(design), [{"kind": "fake", "n": self.perturbs}]
+            # A distinct broken lens per attempt: an identical one is rejected
+            # as the same breakage (brief 2026-12-16, amendment 1: keyed on the
+            # lens, not the log) and never reaches the fake polish.
+            first = design.surfaces[0]
+            nudged = dc.replace(first, thickness=first.thickness + 1e-9 * self.perturbs)
+            out = dc.replace(design, surfaces=[nudged, *design.surfaces[1:]])
+            return out, [{"kind": "fake"}]
 
         def fake_polish(broken, reference, **kw):
             self.polish_calls += 1

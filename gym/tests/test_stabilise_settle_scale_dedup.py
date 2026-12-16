@@ -8,6 +8,7 @@ optics are needed for the rules themselves.
 from __future__ import annotations
 
 import contextlib
+import json
 import copy
 import hashlib
 import math
@@ -20,12 +21,14 @@ from optivibe_gym import task_start as ts_mod
 from optivibe_gym.env import Env, EnvConfig, row_limit_scale
 from optivibe_gym.patent_loader import row_to_design
 from optivibe_gym.perturb import STRUCTURAL, perturb, rng_for
+from optivibe_gym.table_parser import design_to_table
 from optivibe_gym.scoring import MeasureHang, ScoreConfig, measure_key
 from optivibe_gym.stabilise import (
     CENTER_MIN_AIR_MM,
     EDGE_MIN_AIR_MM,
     EDGE_MIN_GLASS_MM,
     STAB_HANG_S,
+    STOP_SCAN_FRACTIONS,
     STAB_MAX_CYCLES,
     _optimize_to_buildable,
     insert_stop_plane,
@@ -41,6 +44,7 @@ from optivibe_gym.task_start import (
     build_task_start,
     polish_held_stop,
 )
+from test_env import make_env
 from test_floating_stop import GAP_A, T_A, fast, reread, tri_row, triplet_design  # noqa: F401
 from test_loader import DOUBLET
 from test_stabilise_audit_fixes import microscope_singlet
@@ -592,16 +596,27 @@ def frac(design, stop=2):
     return a / (a + design.surfaces[stop].thickness)
 
 
+def clamp_only(bare, gap, distance, vignetting, behind=False, min_air=0.1):
+    """A rim-free stand-in for ``clear_of_rims``: only the min-air clamp acts."""
+    total = bare.surfaces[gap].thickness
+    return min(max(distance, min_air), total - min_air), True
+
+
 @pytest.fixture
 def waves(monkeypatch):
-    """Scan fakes: no refocus, wfe read from a function of the plane fraction."""
-    box = {"fn": lambda f: 1.0, "fronts": []}
+    """Scan fakes: no refocus, no rims (``box["clear"]``), every plane aims
+    (``box["aims"]``), wfe read from a function of the REQUESTED fraction (the
+    nearest of the five to the plane's measured place)."""
+    box = {"fn": lambda f: 1.0, "fronts": [], "clear": clamp_only}
+    box["aims"] = lambda d: None
     monkeypatch.setattr(stabilise, "refocus", lambda d, *a, **k: d)
+    monkeypatch.setattr(stabilise, "clear_of_rims", lambda *a: box["clear"](*a))
+    monkeypatch.setattr(stabilise, "_aims", lambda d: box["aims"](d))
 
     def fake_wfe(design, rings, v=None):
         f = frac(design)
         box["fronts"].append(design.surfaces[1].thickness)
-        w = box["fn"](round(f, 3))
+        w = box["fn"](min(STOP_SCAN_FRACTIONS, key=lambda r: abs(r - f)))
         if isinstance(w, BaseException):
             raise w
         return w
@@ -614,7 +629,8 @@ def test_the_scan_reports_its_five_fractions(waves):
     """The scan reports its five fractions."""
     d = stop_design()
     _, scan = scan_stop_fraction(d, 2, 4, 0.7)
-    assert [e["fraction"] for e in scan] == [0.1, 0.3, 0.5, 0.7, 0.9]
+    assert [e["requested"] for e in scan] == [0.1, 0.3, 0.5, 0.7, 0.9]
+    assert [e["fraction"] for e in scan] == pytest.approx([0.1, 0.3, 0.5, 0.7, 0.9])
     assert all(e["wfe"] == 1.0 for e in scan)
 
 
@@ -623,7 +639,7 @@ def test_the_midpoint_is_kept_within_one_percent(waves):
     waves["fn"] = lambda f: {0.5: 1.0, 0.9: 0.991}.get(f, 1.2)
     d = stop_design()
     out, scan = scan_stop_fraction(d, 2, 4, 0.7)
-    assert out is d  # 0.9 percent better: the midpoint wins, place untouched
+    assert frac(out) == pytest.approx(0.5)  # 0.9 percent better: the midpoint wins
     waves["fn"] = lambda f: {0.5: 1.0, 0.9: 0.98}.get(f, 1.2)
     out, _ = scan_stop_fraction(d, 2, 4, 0.7)
     assert frac(out) == pytest.approx(0.9)  # 2 percent better: moves
@@ -676,7 +692,9 @@ def test_the_clamp_respects_the_scaled_center_min_air(waves):
     surfaces[1] = replace(surfaces[1], thickness=0.25)
     surfaces[2] = replace(surfaces[2], thickness=0.25)
     d = replace(d, surfaces=surfaces)
-    scan_stop_fraction(d, 2, 4, 0.7)
+    _, scan = scan_stop_fraction(d, 2, 4, 0.7)
+    # amendment 1, fix 7a: the record is the measured place, not the request
+    assert (scan[0]["requested"], scan[0]["fraction"]) == (0.1, pytest.approx(0.2))
     assert min(waves["fronts"]) == pytest.approx(CENTER_MIN_AIR_MM)
     assert max(waves["fronts"]) == pytest.approx(0.5 - CENTER_MIN_AIR_MM)
     waves["fronts"].clear()
@@ -685,6 +703,51 @@ def test_the_clamp_respects_the_scaled_center_min_air(waves):
     # a gap under twice the minimum cannot hold the scan at all
     waves["fronts"].clear()
     assert scan_stop_fraction(d, 2, 4, 0.7, 0.3)[1] == [] and not waves["fronts"]
+
+
+def test_every_trial_goes_through_the_rim_clearance(waves):
+    """Fix 2: a rim pushes the 0.1 trial from 0.6 mm to 1.0 mm; the scan scores
+    and returns that cleared design, and records its measured place."""
+    waves["clear"] = lambda b, g, dist, v, behind, m: (max(dist, 1.0), True)
+    waves["fn"] = lambda f: 0.4 if f == 0.1 else 1.0
+    d = stop_design()
+    out, scan = scan_stop_fraction(d, 2, 4, 0.7)
+    assert out.surfaces[1].thickness == pytest.approx(1.0)  # not the raw 0.6
+    assert scan[0]["requested"] == 0.1
+    assert scan[0]["fraction"] == pytest.approx(frac(out))
+    assert min(waves["fronts"]) == pytest.approx(1.0)  # no trial scored raw
+
+
+def test_a_midpoint_win_returns_the_cleared_midpoint(waves):
+    """Fix 2: the returned design is the one evaluated, not the input."""
+    waves["clear"] = lambda b, g, dist, v, behind, m: (
+        (3.5, True) if abs(dist - 3.0) < 0.1 else (dist, True)
+    )
+    d = stop_design()
+    out, _ = scan_stop_fraction(d, 2, 4, 0.7)
+    assert out is not d and out.surfaces[1].thickness == pytest.approx(3.5)
+
+
+def test_when_every_trial_fails_clearance_the_original_start_is_kept(waves):
+    """Fix 2: no trial clears the rims: the input design comes back."""
+    waves["clear"] = lambda b, g, dist, v, behind, m: (dist, False)
+    d = stop_design()
+    out, scan = scan_stop_fraction(d, 2, 4, 0.7)
+    assert out is d and all(e["wfe"] is None for e in scan)
+    assert not waves["fronts"]
+
+
+def test_an_unaimable_fraction_is_a_failed_fraction(waves):
+    """Fix 3: 0.5 does not aim and 0.7 does: the scan picks 0.7."""
+    waves["aims"] = lambda d: 0.7 if frac(d) < 0.55 else None
+    waves["fn"] = lambda f: 0.4 if f == 0.7 else 1.0
+    out, scan = scan_stop_fraction(stop_design(), 2, 4, 0.7)
+    assert [e["wfe"] is None for e in scan] == [True, True, True, False, False]
+    assert frac(out) == pytest.approx(0.7)
+    waves["aims"] = lambda d: 0.7  # nothing aims: the input comes back
+    d = stop_design()
+    out, scan = scan_stop_fraction(d, 2, 4, 0.7)
+    assert out is d and all(e["wfe"] is None for e in scan)
 
 
 def test_a_stop_that_is_not_a_floating_plane_is_not_scanned(waves):
@@ -791,29 +854,38 @@ def test_scan_does_not_run_for_an_external_stop(fast, scans):  # noqa: F811
 # ===== 6. redraw de-dup =====================================================
 
 
-def varying_perturb(monkeypatch, logs):
-    """Perturb returns ``logs[attempt]`` (a repeated last one when it runs out)."""
+def nudged(design, v):
+    """The design with its first thickness nudged by ``v * 1e-12`` (a new lens)."""
+    first = design.surfaces[0]
+    nudge = replace(first, thickness=first.thickness + v * 1e-12)
+    return replace(design, surfaces=[nudge, *design.surfaces[1:]])
+
+
+def varying_perturb(monkeypatch, variants, log=None):
+    """Perturb returns the lens ``variants[attempt]`` (the last repeats) with a
+    constant log: the de-dup keys on the lens, never on the log."""
     n = {"i": 0}
+    log = log or [{"kind": "merge_doublet"}]
 
     def fake(design, rng, n_changes=2, first_kind=None):
-        log = logs[min(n["i"], len(logs) - 1)]
+        v = variants[min(n["i"], len(variants) - 1)]
         n["i"] += 1
-        return copy.deepcopy(design), copy.deepcopy(log)
+        return nudged(design, v), copy.deepcopy(log)
 
     monkeypatch.setattr(ts_mod, "perturb", fake)
 
 
 def bad_polish(ref):
-    """Bad polish."""
+    """A polish that did not converge (every attempt is rejected)."""
     p = good_polish(ref)
     p["converged"] = False
     return p
 
 
 def test_an_identical_breakage_after_a_rejection_is_not_polished(monkeypatch, ref):
-    """An identical breakage after a rejection is not polished."""
+    """The same broken lens after a rejection is rejected without a polish."""
     w = World(monkeypatch, ref, [bad_polish(ref)], [])
-    varying_perturb(monkeypatch, [[{"kind": "merge_doublet", "a": 1, "x": 0.25}]])
+    varying_perturb(monkeypatch, [0])
     with pytest.raises(TaskStartFailed) as err:
         w.build(max_redraws=3)
     assert reasons(err)[0].startswith("not converged")
@@ -821,39 +893,41 @@ def test_an_identical_breakage_after_a_rejection_is_not_polished(monkeypatch, re
     assert w.polish_calls == 1  # attempts 1-3 were never polished
 
 
-def test_key_order_does_not_hide_an_identical_breakage(monkeypatch, ref):
-    """Key order does not hide an identical breakage."""
+def test_the_same_log_on_a_different_lens_is_polished(monkeypatch, ref):
+    """Real split_cemented draws: two seeds log the same ``{kind, surface}`` but
+    draw different gaps. Keyed on the lens, both are polished."""
+    d = row_to_design(copy.deepcopy(DOUBLET)).design
+    seen: dict[str, list] = {}
+    for seed in range(40):
+        broken, log = perturb(d, rng_for(TASK, seed), 1, first_kind="split_cemented")
+        seen.setdefault(repr(log), []).append((repr(broken), broken, log))
+    pair = next((v[0], w) for v in seen.values() for w in v[1:] if w[0] != v[0][0])
+    assert pair[0][2] == pair[1][2] and pair[0][0] != pair[1][0]  # the collision
+    designs = iter([pair[0][1], pair[1][1]])
+    logs = pair[0][2]
     w = World(monkeypatch, ref, [bad_polish(ref)], [])
-    varying_perturb(
-        monkeypatch, [[{"kind": "k", "a": 1, "b": 2}], [{"b": 2, "a": 1, "kind": "k"}]]
+    monkeypatch.setattr(
+        ts_mod, "perturb", lambda *a, **k: (next(designs), copy.deepcopy(logs))
     )
     with pytest.raises(TaskStartFailed) as err:
         w.build(max_redraws=1)
-    assert reasons(err)[1] == "same breakage as attempt 0" and w.polish_calls == 1
+    assert w.polish_calls == 2
+    assert all(r.startswith("not converged") for r in reasons(err))
 
 
 def test_an_identical_breakage_after_a_hang_is_polished(monkeypatch, ref):
-    """An identical breakage after a hang is polished."""
+    """A hang is exempt: the same lens is polished again."""
     w = World(monkeypatch, ref, [MeasureHang("slow"), good_polish(ref)], [0.6])
-    varying_perturb(monkeypatch, [[{"kind": "merge_doublet"}]])
+    varying_perturb(monkeypatch, [0])
     s = w.build(max_redraws=3)
     assert s.redraws == 1 and w.polish_calls == 2
 
 
-def test_a_different_log_is_polished(monkeypatch, ref):
-    """A different log is polished."""
+def test_a_different_lens_is_polished(monkeypatch, ref):
+    """A different broken lens is polished, even when the log is identical and
+    the lenses differ in the last float digits (the key is exact)."""
     w = World(monkeypatch, ref, [bad_polish(ref)], [])
-    varying_perturb(
-        monkeypatch,
-        [
-            [{"kind": "scale_air_gap", "factor": 1.5}],
-            [
-                {"kind": "scale_air_gap", "factor": 1.5000000001}
-            ],  # floats compare exactly
-            [{"kind": "scale_air_gap", "factor": 1.6}],
-            [{"kind": "remove_element", "at": 2}],
-        ],
-    )
+    varying_perturb(monkeypatch, [0, 1, 2, 3])
     with pytest.raises(TaskStartFailed) as err:
         w.build(max_redraws=3)
     assert w.polish_calls == 4
@@ -863,12 +937,158 @@ def test_a_different_log_is_polished(monkeypatch, ref):
 def test_a_repeat_of_a_hang_after_a_real_rejection_is_still_deduped(monkeypatch, ref):
     """Attempt 0 hangs (exempt), 1 is rejected for real, 2 repeats it: deduped."""
     w = World(monkeypatch, ref, [MeasureHang("x"), bad_polish(ref)], [])
-    varying_perturb(monkeypatch, [[{"kind": "k"}]])
+    varying_perturb(monkeypatch, [0])
     with pytest.raises(TaskStartFailed) as err:
         w.build(max_redraws=2)
     assert reasons(err)[0] == "hang"
     assert reasons(err)[2] == "same breakage as attempt 1"
     assert w.polish_calls == 2
+
+
+# ===== amendment 1 ==========================================================
+
+
+def unaimable_below_55(design):
+    """An ``_aims`` stand-in: a plane in the front half of its gap does not aim."""
+    f = stabilise.stop_fraction(design, design.stop_index or 0)
+    return 0.7 if f is not None and f < 0.55 else None
+
+
+def test_a_row_whose_midpoint_does_not_aim_is_kept_at_a_fraction_that_does(
+    fast,
+    monkeypatch,  # noqa: F811
+):
+    """Fix 3: the midpoint is a failed fraction, not a drop."""
+    monkeypatch.setattr(stabilise, "_aims", unaimable_below_55)
+    rep = stabilise_row(
+        tri_row("double-gauss"), optimize=True, rings=4, gate=1e9, max_rounds=1
+    )
+    assert "cannot be aimed" not in str(rep.get("reason")), rep
+    assert rep["stop_fraction_start"] > 0.55
+    assert [e["wfe"] is None for e in rep["stop_scan"]][:3] == [True, True, True]
+
+
+def test_a_row_is_dropped_only_when_no_fraction_aims(fast, monkeypatch):  # noqa: F811
+    """Fix 3: every fraction unaimable: dropped, naming the chief ray."""
+    monkeypatch.setattr(stabilise, "_aims", lambda d: 0.7)
+    rep = stabilise_row(
+        tri_row("double-gauss"), optimize=True, rings=4, gate=1e9, max_rounds=1
+    )
+    assert rep["kept"] is False
+    assert rep["reason"] == "chief ray cannot be aimed at field 0.7"
+    assert all(e["wfe"] is None for e in rep["stop_scan"])
+
+
+def test_the_stop_plane_of_a_reversed_objective_is_checked_in_patent_order(
+    fast,
+    monkeypatch,  # noqa: F811
+):
+    """Fix 3: the row with the plane inserted loads with ``reverse=False``: the
+    patent-order stop index points at the flat plane. Auto-reversal would leave
+    that index on another surface."""
+    from optivibe_gym.stabilise import is_plane_stop_row
+    from test_objective_reverse import objective
+
+    seen = []
+    real = stabilise._aims
+    monkeypatch.setattr(stabilise, "_aims", lambda d: seen.append(d) or real(d))
+    stabilise_row(objective(), optimize=True, rings=4, gate=1e9, max_rounds=1)
+    first = seen[0]  # the placement check, before the flip
+    assert first.object_medium  # patent order: the specimen side first
+    assert is_plane_stop_row(first, first.stop_index)
+
+
+def test_setup_only_stabilise_uses_the_scaled_stop_minimum(fast, monkeypatch):  # noqa: F811
+    """Fix 4: without ``optimize`` a scale-4 camera row gets the scaled stop
+    minimum and records ``limit_scale``."""
+    rr = reread("at_surface", surface="2")
+    out = {}
+    for scale in (1.0, 4.0):
+        monkeypatch.setattr(stabilise, "limit_scale_of", lambda *a, s=scale, **k: s)
+        rep = stabilise_row(tri_row(), rings=4, gate=1e9, stop_reread=rr)
+        out[scale] = rep
+    assert out[1.0]["limit_scale"] == 1.0 and out[4.0]["limit_scale"] == 4.0
+    assert out[4.0]["row"]["stabilised"]["limit_scale"] == 4.0
+    assert out[4.0]["stop_distance_mm"] < out[1.0]["stop_distance_mm"]
+    assert out[4.0]["stop_distance_mm"] >= CENTER_MIN_AIR_MM / 4 - 1e-9
+
+
+def _start_entry(env, row, scale):
+    """A valid saved start for ``row`` (its own reference design, as the start)."""
+    table = design_to_table(ts_mod.as_d_line(row.design))
+    design = ts_mod.design_from_table(table, row.design)
+    entry = {
+        "schema_version": ts_mod.SCHEMA_VERSION,
+        "reference_sha256": ts_mod.reference_sha256(row.design),
+        "design": table,
+        "design_sha256": ts_mod.design_sha256(design),
+        "perturbation": [],
+        "start_total": 0.5,
+    }
+    if scale is not None:
+        entry["limit_scale"] = scale
+    return entry
+
+
+def test_a_start_built_at_another_scale_is_stale(tmp_path, monkeypatch):
+    """Fix 5: an entry made at scale 1 (or with no scale) is refused when the
+    row says 4; one made at 4 is accepted."""
+    env, cfg, row, _ = _env_with_scale(tmp_path, monkeypatch, 4.0)
+    efl = env_mod.objective_efl(row.design)
+    limits = env_mod.limits_from(row.design, cfg)
+    for scale in (1.0, None):
+        with pytest.raises(ValueError, match="limit_scale"):
+            env._precomputed_start(row, _start_entry(env, row, scale), efl, limits)
+    got = env._precomputed_start(row, _start_entry(env, row, 4.0), efl, limits)
+    assert got[3] == 0.5
+    env1, cfg1, row1, _ = _env_with_scale(tmp_path / "b", monkeypatch, None)
+    env1._precomputed_start(row1, _start_entry(env1, row1, None), efl, limits)
+
+
+def test_a_scanned_row_with_no_buildable_candidate_keeps_its_scan(monkeypatch):
+    """Fix 7b: the drop report carries the scan, ``stop_fraction_final`` null."""
+    Script(monkeypatch, [1.0, 0.5, 0.25], buildable=[False])
+    rep = stabilise_row(tri_row(), optimize=True, rings=4, gate=1e9, max_rounds=1)
+    assert rep["reason"] == "not buildable after stabilise"
+    assert [e["requested"] for e in rep["stop_scan"]] == [0.1, 0.3, 0.5, 0.7, 0.9]
+    assert rep["stop_fraction_start"] is not None
+    assert rep["stop_fraction_final"] is None
+
+
+@pytest.mark.parametrize("with_entry", [True, False])
+def test_offline_converged_score_uses_the_saved_start(
+    tmp_path, monkeypatch, with_entry
+):
+    """Fix 8: with a ``task_starts`` entry loaded, ``converged_score_for`` starts
+    from it like ``reset`` does; the live and offline baselines agree. Without
+    an entry both draw the start (the old path)."""
+    env = make_env(tmp_path, max_edit_rounds=3, converged_runs=3)
+    seed = 5
+    if with_entry:
+        d = row_to_design(copy.deepcopy(DOUBLET)).design
+        broken, log = perturb(d, rng_for(TASK, 99), 1, first_kind="move_stop")
+        table = design_to_table(ts_mod.as_d_line(broken))
+        built = ts_mod.design_from_table(table, d)
+        env.task_starts = {
+            f"{TASK}:{seed}": {
+                "schema_version": ts_mod.SCHEMA_VERSION,
+                "reference_sha256": ts_mod.reference_sha256(d),
+                "design": table,
+                "design_sha256": ts_mod.design_sha256(built),
+                "perturbation": log,
+                "start_total": 0.3,
+            }
+        }
+    env.reset(TASK, mode="fix", seed=seed)
+    env.step("SET R2 -60")
+    live = env.converged_score()
+    offline = env.converged_score_for(TASK, seed, json.dumps(env.final_table()))
+    assert offline["baseline_total"] == pytest.approx(live["baseline_total"], abs=1e-3)
+    assert offline["closed"] == pytest.approx(live["closed"], abs=1e-3)
+    if with_entry:  # precondition: the drawn start would have been another lens
+        plain = make_env(tmp_path / "plain", max_edit_rounds=3, converged_runs=3)
+        drawn = plain.converged_score_for(TASK, seed, json.dumps(env.final_table()))
+        assert abs(drawn["baseline_total"] - live["baseline_total"]) > 1e-3
 
 
 # ===== 7. STRUCTURAL =======================================================

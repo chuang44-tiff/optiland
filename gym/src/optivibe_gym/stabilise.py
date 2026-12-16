@@ -1857,6 +1857,17 @@ def clear_of_rims(
     return pos, False
 
 
+def _aims(design: Design) -> float | None:
+    """The first field whose chief ray cannot be aimed, or None when all aim.
+
+    Looked up at call time, so a patched ``to_optiland.unaimable_chief_field``
+    still reaches it.
+    """
+    from optivibe_gym.to_optiland import to_optic, unaimable_chief_field
+
+    return unaimable_chief_field(to_optic(design))
+
+
 def _plane_scan(
     design: Design,
     rings: int,
@@ -1912,8 +1923,13 @@ def _place_stop_plane(
     stop_reread: dict[str, Any] | None,
     stop_vision: dict[str, Any] | None = None,
     min_air: float = CENTER_MIN_AIR_MM,
+    defer_aim: bool = False,
 ) -> dict[str, Any]:
     """Optimize mode: put the stop on a flat air plane and rebuild the row.
+
+    ``defer_aim`` (the in-gap scan will run): a plane that started at the gap
+    midpoint is not dropped here when its chief ray cannot be aimed; the scan
+    tries the other fractions first and the caller checks the chosen place.
 
     ``min_air`` is the least air centre thickness in table units (the
     ``CENTER_MIN_AIR_MM`` over the row's limit scale); it sets every plane
@@ -1928,7 +1944,6 @@ def _place_stop_plane(
         at the gap midpoint by default (no printed distance), the one case the
         in-gap stop scan (``scan_stop_fraction``) may move.
     """
-    from optivibe_gym.to_optiland import to_optic, unaimable_chief_field
 
     lens_rows, labels = _lens_row_labels(row)
     scale = float((row.get("scaled") or {}).get("factor") or 1.0)
@@ -2024,7 +2039,8 @@ def _place_stop_plane(
             rest = printed if t is None or t < 0 else max(t - front, 0.0)
             gap = [labels[k], "image"]
         row = _row_with_plane(row, lens_rows[k], front, rest)
-        base = row_to_design(row).design
+        # Patent order: the plane's index is in this order, so no auto-reversal.
+        base = row_to_design(row, reverse=False).design
         lens_rows, labels = _lens_row_labels(row)
         stop, dist = k + 1, front
     else:
@@ -2034,7 +2050,11 @@ def _place_stop_plane(
             labels[k + 1] if k + 1 < len(labels) else None,
         ]
         dist = base.surfaces[k - 1].thickness if k > 0 else None
-    bad_hy = unaimable_chief_field(to_optic(with_stop(base, stop)))
+    bad_hy = (
+        None
+        if defer_aim and midpoint_default
+        else _aims(with_stop(base, stop))
+    )
     if bad_hy is not None:
         return {
             "drop": {
@@ -2060,20 +2080,39 @@ def _place_stop_plane(
     }
 
 
-def _stop_at_fraction(
-    design: Design, stop: int, fraction: float, min_air: float
-) -> Design:
-    """The two air thicknesses around the stop plane redistributed.
-
-    The plane goes to ``fraction`` of the gap total, each part at least
-    ``min_air``. The total, and so the track, is unchanged.
-    """
-    surfaces = list(design.surfaces)
+def _without_stop_plane(design: Design, stop: int) -> Design:
+    """The design with the flat stop plane at ``stop`` removed: its two air
+    thicknesses merge into one gap after surface ``stop - 1``."""
+    surfaces = [replace(sf, is_stop=False) for sf in design.surfaces]
     total = surfaces[stop - 1].thickness + surfaces[stop].thickness
-    front = min(max(fraction * total, min_air), total - min_air)
-    surfaces[stop - 1] = replace(surfaces[stop - 1], thickness=front)
-    surfaces[stop] = replace(surfaces[stop], thickness=total - front)
+    surfaces[stop - 1] = replace(surfaces[stop - 1], thickness=total)
+    del surfaces[stop]
     return replace(design, surfaces=surfaces, flags=list(design.flags))
+
+
+def _stop_at_fraction(
+    design: Design,
+    stop: int,
+    fraction: float,
+    vignetting: float | None,
+    min_air: float,
+) -> tuple[Design, bool]:
+    """The stop plane moved to ``fraction`` of its gap, clear of the rims.
+
+    The same clearance step as the first placement (``clear_of_rims``, in this
+    design's own order): the plane keeps at least ``min_air`` from each
+    neighbouring surface at its clear rim. The total, and so the track, is
+    unchanged.
+
+    Returns:
+        The design and whether the plane clears both rims.
+    """
+    bare = _without_stop_plane(design, stop)
+    total = bare.surfaces[stop - 1].thickness
+    distance, clear = clear_of_rims(
+        bare, stop - 1, fraction * total, vignetting, False, min_air
+    )
+    return insert_stop_plane(bare, stop - 1, distance, min_air), clear
 
 
 def scan_stop_fraction(
@@ -2087,12 +2126,14 @@ def scan_stop_fraction(
 
     Owner 2026-12-16: the stop's place inside a drawn gap moves the wavefront
     error a lot in a long gap (JP7690997: 0.053-0.119 waves over 19 mm). The
-    plane is put at each of ``STOP_SCAN_FRACTIONS`` of the gap (each part at
-    least ``min_air``), the lens refocused and ``_wfe_total`` read. The
+    plane is put at each of ``STOP_SCAN_FRACTIONS`` of the gap, every trial
+    (the midpoint too) through the same rim clearance as the first placement
+    (``_stop_at_fraction``). A trial whose plane cannot clear the rims, whose
+    chief rays cannot be aimed, or that does not trace is skipped and recorded
+    with ``wfe`` None. The lens is refocused and ``_wfe_total`` read. The
     midpoint wins unless another fraction beats it by more than
-    ``STOP_SCAN_MIN_GAIN`` (relative); ties go to the fraction nearer 0.5. A
-    fraction that fails to trace is skipped and recorded with ``wfe`` None.
-    With no traced midpoint the best traced fraction is taken.
+    ``STOP_SCAN_MIN_GAIN`` (relative); ties go to the fraction nearer 0.5. With
+    no traced midpoint the best traced fraction is taken.
 
     Args:
         design: The traced design (after any objective flip), the stop on a
@@ -2103,10 +2144,12 @@ def scan_stop_fraction(
         min_air: The least air centre thickness, in table units.
 
     Returns:
-        The design to start from (``design`` itself when the midpoint wins or
-        nothing traced: it keeps its rim-clearance place), and the scan as
-        ``[{"fraction": f, "wfe": w | None}]`` (empty when the gap cannot hold
-        the plane or the stop is not a floating plane in an internal gap).
+        The design the scan evaluated and chose (before refocus), or
+        ``design`` itself when no trial passed; and the scan as
+        ``[{"fraction": measured, "requested": f, "wfe": w | None}]`` (empty
+        when the gap cannot hold the plane or the stop is not a floating plane
+        in an internal gap). ``fraction`` is the plane's measured place
+        (``stop_fraction`` of the trial; the request when no trial was built).
     """
     if stop_fraction(design, stop) is None:
         return design, []
@@ -2114,27 +2157,39 @@ def scan_stop_fraction(
     if total < 2.0 * min_air:
         return design, []
     scan: list[dict[str, Any]] = []
+    trials: dict[float, Design] = {}
     for f in STOP_SCAN_FRACTIONS:
+        measured: float | None = None
         try:
-            trial = _stop_at_fraction(design, stop, f, min_air)
-            w = _wfe_total(
-                refocus(with_stop(trial, stop), rings, vignetting=vignetting),
-                rings,
-                vignetting,
-            )
+            trial, clear = _stop_at_fraction(design, stop, f, vignetting, min_air)
+            measured = stop_fraction(trial, stop)
+            stopped = with_stop(trial, stop)
+            if not clear or _aims(stopped) is not None:
+                w = math.inf
+            else:
+                w = _wfe_total(
+                    refocus(stopped, rings, vignetting=vignetting), rings, vignetting
+                )
+                trials[f] = trial
         except Exception:  # noqa: BLE001 - this place does not trace: skipped
             w = math.inf
-        scan.append({"fraction": f, "wfe": w if math.isfinite(w) else None})
+        scan.append(
+            {
+                "fraction": f if measured is None else measured,
+                "requested": f,
+                "wfe": w if math.isfinite(w) else None,
+            }
+        )
     traced = [e for e in scan if e["wfe"] is not None]
     if not traced:
         return design, scan
-    best = min(traced, key=lambda e: (e["wfe"], abs(e["fraction"] - 0.5)))
-    mid = next(e for e in scan if e["fraction"] == 0.5)
+    best = min(traced, key=lambda e: (e["wfe"], abs(e["requested"] - 0.5)))
+    mid = next(e for e in scan if e["requested"] == 0.5)
     if mid["wfe"] is not None and not best["wfe"] < mid["wfe"] * (
         1.0 - STOP_SCAN_MIN_GAIN
     ):
-        return design, scan
-    return _stop_at_fraction(design, stop, best["fraction"], min_air), scan
+        return trials[0.5], scan
+    return trials[best["requested"]], scan
 
 
 def stabilise_row(
@@ -2255,7 +2310,7 @@ def stabilise_row(
     ]
     table_stop = table_stop + [k for k in named if k not in table_stop]
 
-    limit_scale = limit_scale_of(base, loaded.lens_class, flags) if optimize else 1.0
+    limit_scale = limit_scale_of(base, loaded.lens_class, flags)
     lim = table_limits(limit_scale)
     placed = _place_stop_plane(
         row,
@@ -2269,6 +2324,7 @@ def stabilise_row(
         stop_reread,
         stop_vision,
         lim["center_min_air"],
+        defer_aim=optimize,
     )
     if "drop" in placed:
         return placed["drop"]
@@ -2311,9 +2367,9 @@ def stabilise_row(
                 source = SRC_EXTERNAL_FIRST
             reversed_row = True
             flags.append(f"objective traced from the infinity side: {INFINITY_FIRST}")
-            from optivibe_gym.to_optiland import to_optic, unaimable_chief_field
-
-            bad_hy = unaimable_chief_field(to_optic(base))
+            # A scan-eligible row is checked after the scan, once, at the
+            # chosen place (an unaimable midpoint is a failed fraction).
+            bad_hy = None if optimize and placed["midpoint_default"] else _aims(base)
             if bad_hy is not None:
                 return {
                     "id": rid,
@@ -2333,6 +2389,24 @@ def stabilise_row(
         )
         if start_design is not base:
             stop_distance = start_design.surfaces[stop - 1].thickness
+        bad_hy = _aims(with_stop(start_design, stop))
+        if bad_hy is not None:
+            return {
+                "id": rid,
+                "kept": False,
+                "reason": f"chief ray cannot be aimed at field {bad_hy:g}",
+                "stop_label": labels[stop],
+                "stop_source": source,
+                "stop_scan": stop_scan,
+                "limit_scale": limit_scale,
+                "flags": flags,
+            }
+    scan_record: dict[str, Any] = {}
+    if stop_scan is not None:
+        scan_record = {
+            "stop_scan": stop_scan,
+            "stop_fraction_start": stop_fraction(start_design, stop),
+        }
     final = refocus(with_stop(start_design, stop), rings, vignetting=vignetting)
     wfe = _wfe_total(final, rings, vignetting)
     opt_info: dict[str, Any] | None = None
@@ -2367,6 +2441,7 @@ def stabilise_row(
                 "cycles": loop["cycles"],
                 "hang": loop["hang"] is not None,
                 "limit_scale": limit_scale,
+                **({**scan_record, "stop_fraction_final": None} if scan_record else {}),
                 "by_round": by_round,
                 "closest": {
                     "wfe_waves": close_c["wfe"]
@@ -2428,16 +2503,10 @@ def stabilise_row(
     report["stop_gap"] = stop_gap
     report["stop_distance_mm"] = stop_distance
     report.update(placed["extra"])
-    scan_record: dict[str, Any] = {}
-    if stop_scan is not None:
-        scan_record = {
-            "stop_scan": stop_scan,
-            "stop_fraction_start": stop_fraction(start_design, stop),
-            "stop_fraction_final": stop_fraction(final, stop),
-        }
+    if scan_record:
+        scan_record["stop_fraction_final"] = stop_fraction(final, stop)
         report.update(scan_record)
-    if optimize:
-        report["limit_scale"] = limit_scale
+    report["limit_scale"] = limit_scale
     if vignetting is not None:
         report["vignetting"] = vignetting
         report["clear_apertures"] = [
@@ -2496,8 +2565,7 @@ def stabilise_row(
     out["stabilised"]["stop_distance_mm"] = stop_distance
     out["stabilised"].update(placed["extra"])
     out["stabilised"].update(scan_record)
-    if optimize:
-        out["stabilised"]["limit_scale"] = limit_scale
+    out["stabilised"]["limit_scale"] = limit_scale
     if reversed_row:
         out["stabilised"]["orientation"] = INFINITY_FIRST
         out["stabilised"]["field_rule"] = out["spec"]["field"]["rule"]
