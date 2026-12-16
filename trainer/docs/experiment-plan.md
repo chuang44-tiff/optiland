@@ -191,6 +191,11 @@ machinery built for it carries over (polish fixes, task-start cache, baseline fl
 
 ### Run 6 data and schedule (owner 2026-12-15) -- camera plan, superseded; kept for the later bigger run
 
+- **Decided (owner 2026-12-15): insert_element is no longer a breakage kind** for the camera run. Adding an element
+  only gives the polish more freedom, so it is a weak break (telephoto check: polished back to 2.3 waves vs the
+  patent's 1.6, score 0.90). Structural kinds left: remove element, move stop, split doublet, merge doublet. The gym
+  drops it from `perturb.STRUCTURAL`; the trainer's schedule reads that list, so it follows with no change.
+
 - **Camera only** (owner): the rl45 set, 94 train + 18 held-out, same split by patent, every row re-stabilised on the
   new gym code (floating stop, real ray aiming, stop source order). The 19 rows with no stated or drawn stop may be
   dropped after the owner's PNG review. Purpose: confirm the reward works before adding classes.
