@@ -127,3 +127,20 @@ trainer callers (`max_rounds`/`polish_iters`/`measure`), anything in this brief 
 - `opt_timeout_s` must NOT be part of `measure_key` (a time limit does not change what a finished
   measurement returns): add it to `SCORE_ONLY_FIELDS` or exclude it explicitly, so existing cached
   measurements stay valid; test that changing only `opt_timeout_s` keeps the key.
+
+## Amendment 3 (Codex audit of 08dd35b3; owner approved fixes 1-4, 12-15)
+
+1. Floor on the kept round too: reject (`total at the floor`) when `totals[chosen] <= FLOOR_TOTAL` as well as
+   when the rebuilt total is. Test: totals `[-1.0, -1.0]`, rebuilt -0.9999 -> redrawn.
+2. Rule B on the delivered lens: after the table rebuild and its measurement, reject (`polish lowered the
+   total`) when the rebuilt `total < totals[0]` (finite round 0), in addition to the raw-round check. Test:
+   round 0 0.5, kept round 0.5001, rebuilt 0.4999 -> redrawn.
+3. A `TableError` (or any exception) from either table rebuild (`design_from_table(design_to_table(...))` for
+   the kept design and for `broken_unpolished`) rejects the attempt with reason `table rebuild failed: <type>`
+   and redraws; it never escapes. Test with a monkeypatched rebuild that raises.
+4. `first_kind=None`: draw the kind once (from attempt 0's rng, the same choice `perturb` makes today) and pass
+   it as `first_kind` to every redraw, so the kind never changes; record it in `TaskStart.first_kind`? No: keep
+   `first_kind` = the caller's value (None) in the entry, and add nothing. Test: seed/task where attempt 0 and
+   redraw 1 used different kinds before; now both use attempt 0's kind.
+Not changed (accepted residual): cycles count requested iterations, not completed ones; this can only stop
+the polish early, never exceed 50.
