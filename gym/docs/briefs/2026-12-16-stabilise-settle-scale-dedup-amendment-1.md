@@ -67,10 +67,17 @@ is in `~/` scratch (`audit-32d7217e/codex.log`); the quotes below are enough to 
    - **(b)** A scanned row with no buildable candidate loses its scan record. Build the record before the early
      return, include it in the drop report, and set `stop_fraction_final` to null there.
 
-## Not in this amendment
-
-Offline re-scoring ignores saved task starts (`env.py:453-456` vs `964`). This bug predates this work. It goes to
-llmtrainer as a ticket; do not fix it here.
+8. **(MED, older bug; added by the owner 12-16: "Yes, add it now") Offline re-scoring ignores saved task
+   starts.**
+   - `Env.converged_score_for` redraws the start from the seed with `_fix_start` (`env.py` ~964), while `reset`
+     uses the saved `task_starts` entry (`env.py` ~453-456).
+   - Every run-6 episode starts from a saved entry, so offline "gap closed" would be measured against a
+     different broken lens. The run-6 evals score offline.
+   - **Fix:** `converged_score_for` uses the same start selection as `reset`: the saved entry when one exists for
+     `task:seed` and is valid, including the fix-5 scale rule; otherwise `_fix_start`. Factor the selection into
+     one helper that both paths call.
+   - **Test:** with a `task_starts` entry loaded, the live and offline converged scores agree on
+     `baseline_total` and closed fraction. Removing the shared selection makes the test go red.
 
 ## Same rules as the brief
 
