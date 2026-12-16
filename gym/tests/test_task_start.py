@@ -24,7 +24,18 @@ from optivibe_gym.task_start import (
 )
 
 SC = ScoreConfig(opt_iters=3, rings=4, opt_rings=3)
-FAST = {"score_config": SC, "rings": 4, "max_rounds": 2, "polish_iters": 3}
+# Fixture budget (brief 2026-12-15 C): 2 rounds of 3 cycles, and converge_tol
+# 0.05 instead of the default 1e-3. Real triplet probe: the totals go
+# 0.618, 0.653, 0.666 (changes 5.6 percent, 1.9 percent); 1e-3 needs ~12 cycles
+# and two attempts (132 s). The guard tests for the 1e-3 rule are in
+# test_task_start_polish_fixes.py (fakes).
+FAST = {
+    "score_config": SC,
+    "rings": 4,
+    "max_cycles": 6,
+    "round_cycles": 3,
+    "converge_tol": 0.05,
+}
 
 
 @pytest.fixture(scope="module")
@@ -112,8 +123,8 @@ def test_a_loose_tolerance_stops_at_the_first_buildable_round(triplet_ref):
     """With a huge converge_tol the polish stops as soon as a round is
     buildable, and says it converged."""
     s = build_task_start(
-        triplet_ref, "TEST-triplet", 1, "move_stop", converge_tol=1e9,
-        **{**FAST, "max_rounds": 4},
+        triplet_ref, "TEST-triplet", 1, "move_stop",
+        **{**FAST, "converge_tol": 1e9, "max_cycles": 12},
     )  # fmt: skip
     assert s.buildable
     assert s.converged
@@ -146,9 +157,7 @@ def test_an_untraceable_first_draw_is_redrawn(monkeypatch, triplet_ref):
         return perturb(design, rng, n_changes, first_kind=first_kind)
 
     monkeypatch.setattr(ts_mod, "perturb", first_bad)
-    s = build_task_start(
-        triplet_ref, "TEST-triplet", 1, "move_stop", **{**FAST, "max_rounds": 1}
-    )
+    s = build_task_start(triplet_ref, "TEST-triplet", 1, "move_stop", **FAST)
     assert s.redraws == 1
     assert len(calls) == 2
     assert s.perturbation[0]["kind"] == "move_stop"
@@ -183,9 +192,7 @@ def test_a_lens_whose_chief_ray_cannot_be_aimed_is_redrawn(monkeypatch, triplet_
         return 1.0 if len(seen) == 1 else None
 
     monkeypatch.setattr(ts_mod, "unaimable_chief_field", first_unaimable)
-    s = build_task_start(
-        triplet_ref, "TEST-triplet", 1, "move_stop", **{**FAST, "max_rounds": 1}
-    )
+    s = build_task_start(triplet_ref, "TEST-triplet", 1, "move_stop", **FAST)
     assert s.redraws == 1
     assert len(seen) == 2
 
@@ -197,6 +204,6 @@ def test_a_lens_whose_chief_ray_cannot_be_aimed_is_redrawn(monkeypatch, triplet_
             1,
             "move_stop",
             max_redraws=0,
-            **{**FAST, "max_rounds": 1},
+            **FAST,
         )
     assert "chief ray" in err.value.attempts[0]["reason"]

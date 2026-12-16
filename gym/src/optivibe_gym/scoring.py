@@ -45,7 +45,9 @@ class ScoreConfig:
             evaluations, the owner's "20 steps").
         opt_evals: Safety cap on function evaluations; None means
             ``10 * opt_iters``.
-        opt_timeout_s: Wall-clock limit for one optimization.
+        opt_timeout_s: Hang guard for one ``measure``, in wall-clock seconds
+            (15 minutes). When it fires ``measure`` raises ``MeasureHang``;
+            it is never a score. Not part of ``measure_key``.
         rings: Pupil rings for wavefront sampling when measuring.
         opt_rings: Pupil rings while optimizing (fewer is faster).
         efl_weight: Weight of the EFL target during optimization, per
@@ -115,7 +117,7 @@ class ScoreConfig:
 
     opt_iters: int = 20
     opt_evals: int | None = None
-    opt_timeout_s: float = 120.0
+    opt_timeout_s: float = 900.0
     rings: int = 6
     opt_rings: int = 6
     efl_weight: float = 10.0
@@ -169,7 +171,7 @@ class Measurement:
             wavelengths) that carry a finite ray with intensity > 0; a
             diagnostic with ``clear_apertures`` off (rays that miss), and the
             basis of the transmit penalty with it on. nan if not measurable.
-        ok: False when tracing failed or timed out.
+        ok: False when tracing failed.
         issue: Failure code when ``ok`` is False.
         error: Exception class name behind a failure, so a gym or install
             bug shows on the dashboard instead of passing as a bad design.
@@ -210,11 +212,18 @@ SCORE_ONLY_FIELDS = frozenset(
 )
 
 
+LEGACY_TIMEOUT_KEY = 120.0
+
+
 def measure_key(cfg: ScoreConfig) -> str:
     """The part of a score config that changes what ``measure`` returns.
 
     Weights and the EFL tolerance only combine measurements into a score, so
     they are left out: a polished lens stays reusable when they change.
+    ``opt_timeout_s`` is a hang guard: it never changes what a finished
+    measurement returns. It is written into the key as the fixed value
+    ``LEGACY_TIMEOUT_KEY`` (the old default) so every key built before the
+    guard changed stays valid.
 
     Args:
         cfg: Scoring configuration.
@@ -226,7 +235,12 @@ def measure_key(cfg: ScoreConfig) -> str:
 
     return repr(
         tuple(
-            (f.name, getattr(cfg, f.name))
+            (
+                f.name,
+                LEGACY_TIMEOUT_KEY
+                if f.name == "opt_timeout_s"
+                else getattr(cfg, f.name),
+            )
             for f in fields(cfg)
             if f.name not in SCORE_ONLY_FIELDS
             # Off is the old behaviour: leave it out so old keys stay valid.
@@ -239,6 +253,14 @@ def measure_key(cfg: ScoreConfig) -> str:
             and not (f.name == "held_gaps" and not cfg.held_gaps)
         )
     )
+
+
+class MeasureHang(RuntimeError):
+    """``measure`` ran past ``ScoreConfig.opt_timeout_s`` (the hang guard).
+
+    A hang is a fact about the load or a stuck optimizer, never about the
+    design, so it is raised and never becomes a score.
+    """
 
 
 class _Timeout(BaseException):
@@ -899,14 +921,19 @@ def measure(
             ``design`` itself.
 
     Returns:
-        The measurement; ``ok`` is False if tracing failed or timed out.
+        The measurement; ``ok`` is False if tracing failed.
+
+    Raises:
+        MeasureHang: The measurement ran past ``cfg.opt_timeout_s``.
     """
     try:
         # One time budget for the whole measurement, retry included.
         with time_limit(cfg.opt_timeout_s):
             return _measure_body(design, target_efl, cfg, limits)
     except _Timeout:
-        return Measurement(design=design, ok=False, issue="timeout")
+        raise MeasureHang(
+            f"measure ran past opt_timeout_s={cfg.opt_timeout_s:g} s"
+        ) from None
 
 
 def _measure_body(

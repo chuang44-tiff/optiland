@@ -35,7 +35,7 @@ def entry():
     ref = row_to_design(copy.deepcopy(DOUBLET)).design
     start = build_task_start(
         ref, TASK, SEED, "split_cemented",
-        score_config=SCFG, rings=4, max_rounds=2, polish_iters=3,
+        score_config=SCFG, rings=4, max_cycles=6, round_cycles=3, converge_tol=0.05,
     )  # fmt: skip
     return start.to_entry("deadbeef")
 

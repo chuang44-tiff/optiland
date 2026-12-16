@@ -5,6 +5,12 @@ stop held, redrawn when it does not trace (run 6, owner 2026-12-15).
 into the JSON entry the trainer caches and ``Env(task_starts=...)`` reads at
 ``reset()``. The env key of an entry is ``"{task_id}:{seed}"``.
 
+Rejected attempts are redrawn with the SAME first kind (the gym never changes
+the kind; the trainer tries other seeds). A returned start is always a
+polished, converged, buildable local minimum whose total is above the
+floor and not below the unpolished breakage's. A reference that does not
+measure raises ``ReferenceMeasureFailed`` before any draw.
+
 Redraws: attempt ``a = 0`` draws from ``rng_for(task_id, seed)`` (the same
 generator the env's own fix start uses); attempt ``a >= 1`` draws from
 ``rng_for(f"{task_id}#redraw{a}", seed)``. Both are fixed by (task_id, seed, a),
@@ -17,7 +23,7 @@ import hashlib
 import json
 import math
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -27,10 +33,8 @@ from optivibe_gym.stabilise import (
     CENTER_MIN_AIR_MM,
     EDGE_MIN_AIR_MM,
     EDGE_MIN_GLASS_MM,
-    OPT_MAX_ROUNDS,
     OPT_VIGNETTING,
     _candidate,
-    _pick_buildable,
     _round_detail,
 )
 from optivibe_gym.table_parser import design_to_table, parse_table
@@ -45,12 +49,38 @@ if TYPE_CHECKING:
     from optivibe_gym.design import Design
 
 SCHEMA_VERSION = 1
-CONVERGE_TOL = 1e-4
+CONVERGE_TOL = 1e-3
 MAX_REDRAWS = 8
+POLISH_ROUND_CYCLES = 10
+POLISH_MAX_CYCLES = 50
+REL_FLOOR = 0.05
+FLOOR_TOTAL = -1.0
+
+
+class ReferenceMeasureFailed(RuntimeError):
+    """The task's reference does not measure, so no start can be scored.
+
+    Final for the task: redrawing the breakage cannot help.
+
+    Attributes:
+        task_id: The task.
+        issue: ``Measurement.issue`` of the failed reference measurement
+            (``"hang"`` when ``MeasureHang`` fired).
+    """
+
+    def __init__(self, task_id: str, issue: str | None):
+        """Keep the task and the issue."""
+        super().__init__(task_id, issue)  # args round-trip through pickle
+        self.task_id = task_id
+        self.issue = issue
+
+    def __str__(self) -> str:
+        """The message."""
+        return f"reference of {self.task_id} does not measure: {self.issue}"
 
 
 class TaskStartFailed(RuntimeError):
-    """No attempt produced a lens that traces.
+    """No attempt produced an acceptable start.
 
     Attributes:
         attempts: One dict per attempt: ``attempt`` (index), ``reason`` and
@@ -62,7 +92,7 @@ class TaskStartFailed(RuntimeError):
         """Keep every attempt's reason and log."""
         self.attempts = attempts
         why = "; ".join(f"#{a['attempt']}: {a['reason']}" for a in attempts)
-        super().__init__(f"no attempt traced: {why}")
+        super().__init__(f"no attempt accepted: {why}")
 
 
 @dataclass
@@ -78,7 +108,8 @@ class TaskStart:
             ``score(measure(design))`` against the reference, the same number
             ``Env.reset`` computes for a start.
         measurement: ``measure(design)``, the env's start measurement.
-        buildable: Whether the polish reached a buildable round.
+        buildable: Always True on a returned start (a buildable round is
+            required).
         by_round: The polish's rounds (``stabilise._round_detail`` plus the
             round's ``total``); index 0 is the unpolished breakage.
         broken_unpolished: The breakage before the polish (as a table-rebuilt
@@ -86,10 +117,12 @@ class TaskStart:
         broken_unpolished_total: Its score total, measured the way the env
             measures any start (one short polish, then scored). None when it
             does not trace.
-        converged: True when a round improved the total by less than
-            ``converge_tol`` (relative) before the round cap.
+        converged: Always True on a returned start: two consecutive
+            checkpoints differed by less than ``converge_tol`` before the
+            cycle cap.
         last_rel_change: The last round's relative change of the total.
-        chosen_round: Index into ``by_round`` of the round kept.
+        chosen_round: Index into ``by_round`` of the round kept (>= 1: the
+            buildable polished round with the highest total).
         first_kind: The forced structural kind, or None.
         task_id: The task.
         seed: The seed.
@@ -258,22 +291,65 @@ def _redraw_rng(task_id: str, seed: int, attempt: int):
 
 
 def _rel_change(prev: float, new: float) -> float:
-    """Signed relative change ``(new - prev) / max(|prev|, 1e-6)``.
+    """Signed relative change ``(new - prev) / max(|prev|, REL_FLOOR)``.
 
-    The score total can be 0 or negative, so the denominator is floored.
+    The score total can be 0 or negative, and a total near 0 would make any
+    change look large, so the denominator is floored at ``REL_FLOOR``.
     """
-    return (new - prev) / max(abs(prev), 1e-6)
+    return (new - prev) / max(abs(prev), REL_FLOOR)
+
+
+def _alias_cycles(
+    max_cycles: int,
+    round_cycles: int,
+    max_rounds: int | None,
+    polish_iters: int | None,
+) -> tuple[int, int]:
+    """Map the old ``max_rounds`` / ``polish_iters`` onto the cycle settings.
+
+    Deprecated aliases, kept because ``builder_kw`` in the trainer's cache
+    builder forwards arbitrary keywords: ``polish_iters`` is ``round_cycles``
+    and ``max_rounds`` is ``max_rounds * round_cycles`` cycles in total.
+    """
+    if polish_iters is not None:
+        round_cycles = polish_iters
+    if max_rounds is not None:
+        max_cycles = max_rounds * round_cycles
+    return max_cycles, round_cycles
+
+
+def pick_polished(
+    cands: list[dict[str, Any]], totals: list[float | None]
+) -> int | None:
+    """Index of the round to keep: the buildable POLISHED round (index >= 1)
+    with the highest finite total; ties go to the lower index.
+
+    Args:
+        cands: The polish's candidates (index 0 is the unpolished breakage).
+        totals: Each candidate's score total, or None.
+
+    Returns:
+        The index, or None when no polished round is buildable with a finite
+        total.
+    """
+    best: int | None = None
+    for k in range(1, len(cands)):
+        t = totals[k]
+        if not cands[k]["buildable"] or t is None or not math.isfinite(t):
+            continue
+        if best is None or t > totals[best]:  # type: ignore[operator]
+            best = k
+    return best
 
 
 def _polish_cfg(
-    reference: Design, vignetting: float, rings: int, polish_iters: int | None
+    reference: Design, vignetting: float, rings: int, round_cycles: int
 ) -> scoring.PolishConfig:
     """The stabilise polish settings (``_optimize_to_buildable``), field by field.
 
     ``conic_surfaces`` is left to the caller: it is set once from the design
     being polished.
     """
-    extra = {} if polish_iters is None else {"opt_iters": polish_iters}
     return scoring.PolishConfig(
         edge_limits=True,
         clear_apertures=True,
@@ -286,7 +362,7 @@ def _polish_cfg(
         center_min_air=CENTER_MIN_AIR_MM,
         opt_rings=rings,
         held_gaps=(),
-        **extra,
+        opt_iters=round_cycles,
     )
 
 
@@ -297,18 +373,27 @@ def polish_held_stop(
     score_total: Any,
     rings: int = 6,
     vignetting: float = OPT_VIGNETTING,
-    max_rounds: int = OPT_MAX_ROUNDS,
+    max_cycles: int = POLISH_MAX_CYCLES,
+    round_cycles: int = POLISH_ROUND_CYCLES,
     converge_tol: float = CONVERGE_TOL,
+    max_rounds: int | None = None,
     polish_iters: int | None = None,
 ) -> dict[str, Any]:
-    """Polish a broken lens round by round, with its stop held.
+    """Polish a broken lens in blocks of cycles, with its stop held.
 
     Same optimizer, limits and buildable test as the reference's stabilise
-    (``stabilise._candidate`` / ``_pick_buildable``): the EFL target, rings,
-    vignetting and round cap are the reference's. The stop is never
-    re-chosen, rescaled or re-read: it stays on the surface the breakage
-    left it on. The track and glass limits come from ``reference`` once, and
-    the conic set from ``broken`` once, so every round has the same limits.
+    (``stabilise._candidate``): the EFL target, rings and vignetting are the
+    reference's. The stop is never re-chosen, rescaled or re-read: it stays on
+    the surface the breakage left it on. The track and glass limits come from
+    ``reference`` once, and the conic set from ``broken`` once, so every round
+    has the same limits.
+
+    A cycle is one optimizer iteration (one ``LeastSquares`` callback in
+    ``scoring.optimize``). Rounds of ``round_cycles`` cycles run, at most
+    ``max_cycles`` in total (a last round is shortened to fit), and the total
+    is checked after every round. ``scoring.optimize`` runs with ``tol=1e-12``,
+    so the optimizer almost never stops on its own: the checkpoint rule, not
+    an early stop, decides convergence.
 
     Args:
         broken: The breakage, not modified.
@@ -317,18 +402,24 @@ def polish_held_stop(
             (None when it does not trace); the convergence test reads it.
         rings: Rays (rings) per wavefront evaluation.
         vignetting: Pupil fraction setting the clear apertures.
-        max_rounds: Round cap.
-        converge_tol: Rounds stop once one changes the total by less than
-            this, relative (``(new - prev) / max(|prev|, 1e-6)``), while a
-            buildable round exists.
-        polish_iters: Iterations per round (stabilise's default when None).
+        max_cycles: Most optimizer cycles in total.
+        round_cycles: Cycles per round.
+        converge_tol: Converged once two consecutive checkpoints differ by
+            less than this, ``abs(t_k - t_{k-1}) / max(abs(t_{k-1}),
+            REL_FLOOR)``, while a buildable polished round exists. The
+            ``abs`` matters: a round that lowers the total is not converged.
+        max_rounds: Deprecated alias: ``max_rounds * round_cycles`` cycles.
+        polish_iters: Deprecated alias of ``round_cycles``.
 
     Returns:
         ``cands`` (index 0 is ``broken``), ``totals`` (per candidate, or None),
-        ``picked`` (the kept candidate, or None when none is buildable),
-        ``converged`` and ``last_rel_change``.
+        ``converged``, ``last_rel_change`` (signed, floored) and ``cycles``
+        (cycles run).
     """
-    cfg = _polish_cfg(reference, vignetting, rings, polish_iters)
+    max_cycles, round_cycles = _alias_cycles(
+        max_cycles, round_cycles, max_rounds, polish_iters
+    )
+    cfg = _polish_cfg(reference, vignetting, rings, round_cycles)
     cfg.conic_surfaces = tuple(
         k
         for k, s in enumerate(broken.surfaces)
@@ -340,11 +431,14 @@ def polish_held_stop(
     totals: list[float | None] = [score_total(broken)]
     converged, last = False, None
     cur = broken
-    for _ in range(max_rounds):
+    cycles = 0
+    while cycles < max_cycles:
+        n = min(round_cycles, max_cycles - cycles)
         try:
-            cur = scoring.optimize(cur, target, cfg, limits)
+            cur = scoring.optimize(cur, target, replace(cfg, opt_iters=n), limits)
         except Exception:  # noqa: BLE001 - keep what the earlier rounds found
             break
+        cycles += n
         cands.append(
             _candidate(cur, target, cfg, limits.glass_t_min, rings, vignetting)
         )
@@ -353,15 +447,16 @@ def polish_held_stop(
         if prev is None or new is None:
             continue
         last = _rel_change(prev, new)
-        if _pick_buildable(cands) is not None and last < converge_tol:
+        buildable = any(c["buildable"] for c in cands[1:])
+        if buildable and abs(last) < converge_tol:
             converged = True
             break
     return {
         "cands": cands,
         "totals": totals,
-        "picked": _pick_buildable(cands),
         "converged": converged,
         "last_rel_change": last,
+        "cycles": cycles,
     }
 
 
@@ -378,15 +473,26 @@ def build_task_start(
     n_changes: int = 2,
     rings: int = 6,
     vignetting: float = OPT_VIGNETTING,
-    max_rounds: int = OPT_MAX_ROUNDS,
+    max_cycles: int = POLISH_MAX_CYCLES,
+    round_cycles: int = POLISH_ROUND_CYCLES,
     converge_tol: float = CONVERGE_TOL,
+    max_rounds: int | None = None,
     polish_iters: int | None = None,
 ) -> TaskStart:
     """Build one task's polished broken start, offline.
 
     Attempts ``0..max_redraws``: break the reference (``perturb`` with the
-    forced ``first_kind``), polish it to convergence with the stop held, and
-    accept it when it traces. A breakage that does not apply raises at once.
+    forced ``first_kind``), polish it with the stop held, and accept it only
+    when it is a polished, converged, buildable local minimum. An attempt is
+    rejected, and the next redraw (same kind) tried, when: it does not trace;
+    no polished round is buildable; the polish did not converge within
+    ``max_cycles``; the kept round's total is at the floor (``<= -1``) or not
+    finite; a measurement hung; or the polish lowered the total below the
+    unpolished breakage's. Each reason is recorded in ``attempts``.
+
+    The reference is measured once and must measure: pass the warmed one
+    (``Env.warm_reference``) as ``reference_measurement`` when a cache builder
+    has it.
 
     Args:
         reference: The task's reference (stabilised) design.
@@ -404,21 +510,37 @@ def build_task_start(
         n_changes: Breakages stacked (``EnvConfig.fix_changes``).
         rings: Rays (rings) per wavefront evaluation while polishing.
         vignetting: Pupil fraction setting the clear apertures.
-        max_rounds: Polish round cap.
+        max_cycles: Most optimizer cycles of one attempt's polish.
+        round_cycles: Cycles per polish round (the convergence checkpoint).
         converge_tol: See ``polish_held_stop``.
-        polish_iters: Iterations per polish round; stabilise's default if None.
+        max_rounds: Deprecated alias: ``max_rounds * round_cycles`` cycles.
+        polish_iters: Deprecated alias of ``round_cycles``.
 
     Returns:
         The ``TaskStart``.
 
     Raises:
         NotApplicable: ``first_kind`` does not apply to ``reference``.
-        TaskStartFailed: No attempt traced; it lists every attempt's reason.
+        ReferenceMeasureFailed: The reference does not measure (not ok, or a
+            hang); raised before any draw, no redraws.
+        TaskStartFailed: No attempt was accepted; it lists every attempt's
+            reason.
     """
+    max_cycles, round_cycles = _alias_cycles(
+        max_cycles, round_cycles, max_rounds, polish_iters
+    )
     cfg = score_config or scoring.ScoreConfig()
     efl = objective_efl(reference)
     limits = scoring.limits_from(reference, cfg)
-    ref_m = reference_measurement or scoring.measure(reference, efl, cfg, limits)
+    if reference_measurement is None:
+        try:
+            ref_m = scoring.measure(reference, efl, cfg, limits)
+        except scoring.MeasureHang:
+            raise ReferenceMeasureFailed(task_id, "hang") from None
+    else:
+        ref_m = reference_measurement
+    if not ref_m.ok:
+        raise ReferenceMeasureFailed(task_id, ref_m.issue)
     ref_sha = reference_sha256(reference)
 
     def measure_total(design: Design) -> tuple[scoring.Measurement, float | None]:
@@ -430,6 +552,10 @@ def build_task_start(
         return measure_total(design)[1]
 
     attempts: list[dict[str, Any]] = []
+
+    def reject(attempt: int, reason: str, log: list[dict[str, Any]]) -> None:
+        attempts.append({"attempt": attempt, "reason": reason, "perturbation": log})
+
     for attempt in range(max_redraws + 1):
         rng = _redraw_rng(task_id, seed, attempt)
         broken, log = perturb(reference, rng, n_changes, first_kind=first_kind)
@@ -441,32 +567,34 @@ def build_task_start(
                 score_total=total_of,
                 rings=rings,
                 vignetting=vignetting,
-                max_rounds=max_rounds,
+                max_cycles=max_cycles,
+                round_cycles=round_cycles,
                 converge_tol=converge_tol,
-                polish_iters=polish_iters,
             )
+        except scoring.MeasureHang:
+            reject(attempt, "hang", log)
+            continue
         except Exception as exc:  # noqa: BLE001 - an attempt that breaks is redrawn
-            attempts.append(
-                {
-                    "attempt": attempt,
-                    "reason": f"polish raised {type(exc).__name__}: {exc}",
-                    "perturbation": log,
-                }
-            )
+            reject(attempt, f"polish raised {type(exc).__name__}: {exc}", log)
             continue
         cands, totals = polish["cands"], polish["totals"]
         if len(cands) < 2:
-            attempts.append(
-                {
-                    "attempt": attempt,
-                    "reason": "polish ran no round",
-                    "perturbation": log,
-                }
-            )
+            reject(attempt, "polish ran no round", log)
             continue
-        picked = polish["picked"]
-        buildable = picked is not None
-        chosen = cands.index(picked) if buildable else len(cands) - 1
+        if not any(c["buildable"] for c in cands[1:]):
+            reject(attempt, "no buildable round", log)
+            continue
+        if not polish["converged"]:
+            reject(attempt, f"not converged within {max_cycles} cycles", log)
+            continue
+        chosen = pick_polished(cands, totals)
+        if chosen is None:
+            reject(attempt, "total not finite", log)
+            continue
+        first = totals[0]
+        if first is not None and math.isfinite(first) and totals[chosen] < first:
+            reject(attempt, "polish lowered the total", log)
+            continue
         kept = cands[chosen]["design"]
         # The start is what the model reads: the polished design as its own
         # table, so the entry's sha and the env's rebuild agree exactly.
@@ -477,17 +605,18 @@ def build_task_start(
         except Exception as exc:  # noqa: BLE001 - an untraceable lens is redrawn
             why = f"does not trace: {type(exc).__name__}"
         if why is not None:
-            attempts.append({"attempt": attempt, "reason": why, "perturbation": log})
+            reject(attempt, why, log)
             continue
-        m, total = measure_total(design)
+        try:
+            m, total = measure_total(design)
+        except scoring.MeasureHang:
+            reject(attempt, "hang", log)
+            continue
         if not m.ok or total is None or not math.isfinite(total):
-            attempts.append(
-                {
-                    "attempt": attempt,
-                    "reason": f"measurement failed: {m.issue}",
-                    "perturbation": log,
-                }
-            )
+            reject(attempt, f"measurement failed: {m.issue}", log)
+            continue
+        if total <= FLOOR_TOTAL:
+            reject(attempt, f"total {total:g} at the floor", log)
             continue
         raw = broken.stop_index or 0
         by_round = []
@@ -502,11 +631,11 @@ def build_task_start(
             redraws=attempt,
             start_total=total,
             measurement=m,
-            buildable=buildable,
+            buildable=True,
             by_round=by_round,
             broken_unpolished=unpolished,
             broken_unpolished_total=_finite(totals[0]),
-            converged=polish["converged"],
+            converged=True,
             last_rel_change=polish["last_rel_change"],
             chosen_round=chosen,
             first_kind=first_kind,
@@ -521,13 +650,18 @@ def build_task_start(
 __all__ = [
     "CONVERGE_TOL",
     "MAX_REDRAWS",
+    "POLISH_MAX_CYCLES",
+    "POLISH_ROUND_CYCLES",
+    "REL_FLOOR",
     "SCHEMA_VERSION",
     "NotApplicable",
+    "ReferenceMeasureFailed",
     "TaskStart",
     "TaskStartFailed",
     "build_task_start",
     "design_from_table",
     "design_sha256",
+    "pick_polished",
     "polish_held_stop",
     "reference_sha256",
 ]

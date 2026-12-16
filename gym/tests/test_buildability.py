@@ -398,8 +398,10 @@ def test_optimize_edge_ops_default_follows_the_config(doublet):
     assert seen == [False, True]
 
 
-def test_a_timeout_is_never_cached(tmp_path, monkeypatch):
-    """A timed-out measurement is neither memoized nor written to disk."""
+def test_a_hang_is_never_cached(tmp_path, monkeypatch):
+    """A hung measurement raises MeasureHang out of ``_measure``; nothing is
+    memoized or written to disk (brief 2026-12-15 F: was a cached-never
+    timeout Measurement)."""
     import optivibe_gym.env as env_module
 
     env = make_env(tmp_path)
@@ -409,12 +411,12 @@ def test_a_timeout_is_never_cached(tmp_path, monkeypatch):
 
     def slow(design, target_efl, cfg, limits=None):
         calls.append(1)
-        return sc.Measurement(design=design, ok=False, issue="timeout")
+        raise sc.MeasureHang("stuck")
 
     monkeypatch.setattr(env_module, "measure", slow)
-    first = env._measure(row.design, efl, limits_from(row.design, env.scfg))
-    env._measure(row.design, efl, limits_from(row.design, env.scfg))
-    assert first.issue == "timeout"
+    for _ in range(2):
+        with pytest.raises(sc.MeasureHang):
+            env._measure(row.design, efl, limits_from(row.design, env.scfg))
     assert len(calls) == 2
     assert not env._memo
     assert not list((tmp_path / "cache").glob("m-*.pkl"))
@@ -431,9 +433,12 @@ def test_a_failed_reference_scores_without_raising(doublet):
     assert out["ref_failed"] == 1.0
 
 
-def test_env_survives_a_timed_out_reference(tmp_path, monkeypatch):
-    """Reset and a step against a reference that timed out do not raise."""
+def test_env_refuses_a_reference_that_does_not_measure(tmp_path, monkeypatch):
+    """Reset against a reference that does not measure raises
+    ReferenceMeasureFailed in both modes instead of scoring every step -1
+    (brief 2026-12-15 E; was: reset and steps survived with ref_failed)."""
     import optivibe_gym.env as env_module
+    from optivibe_gym.task_start import ReferenceMeasureFailed
 
     env = make_env(tmp_path)
     row = env.tasks["TEST-doublet"]
@@ -441,27 +446,17 @@ def test_env_survives_a_timed_out_reference(tmp_path, monkeypatch):
 
     def fake(design, target_efl, cfg, limits=None):
         if design == row.design:
-            return sc.Measurement(design=design, ok=False, issue="timeout")
+            return sc.Measurement(design=design, ok=False, issue="trace_failed")
         return real(design, target_efl, cfg, limits)
 
     monkeypatch.setattr(env_module, "measure", fake)
-    env.reset("TEST-doublet", mode="design", seed=0)
-    s0, s1, s2 = row.design.surfaces
-    tweaked = dc.replace(
-        row.design, surfaces=[s0, dc.replace(s1, thickness=s1.thickness * 1.1), s2]
-    )
-    out = env.step(env._table_text(tweaked))
-    assert "malformed" not in out["score_breakdown"]
-    assert out["score_breakdown"]["total"] == -1.0
-    assert out["score_breakdown"]["ref_failed"] == 1.0
-    fix = make_env(tmp_path / "fix")
-    fix.reset("TEST-doublet", mode="fix", seed=0)
-    out = fix.step("SET T2 2.0")
-    assert out["score_breakdown"]["ref_failed"] == 1.0
+    for mode in ("design", "fix"):
+        with pytest.raises(ReferenceMeasureFailed):
+            env.reset("TEST-doublet", mode=mode, seed=0)
 
 
 def test_a_timeout_in_the_rim_trace_is_not_swallowed(doublet, monkeypatch):
-    """The alarm firing inside the rim trace ends the measurement as a timeout
+    """The alarm firing inside the rim trace ends the measurement as a hang
     (the rim trace must not mistake it for missing rim data)."""
     import optivibe_gym.raydata as raydata
 
@@ -469,8 +464,8 @@ def test_a_timeout_in_the_rim_trace_is_not_swallowed(doublet, monkeypatch):
         raise sc._Timeout
 
     monkeypatch.setattr(raydata, "rim_heights", alarm)
-    m = measure(doublet, objective_efl(doublet), CFG)
-    assert not m.ok and m.issue == "timeout"
+    with pytest.raises(sc.MeasureHang):
+        measure(doublet, objective_efl(doublet), CFG)
 
 
 def test_one_time_budget_covers_the_retry(doublet, monkeypatch):
@@ -552,8 +547,9 @@ def test_an_alarm_inside_an_except_exception_callee_still_times_out(
     doublet, monkeypatch
 ):
     """optiland's least-squares and the chief-ray trace wrap their work in
-    ``except Exception``; the real alarm must still end measure() as a timeout
-    within the budget, not be swallowed (the callee then goes on to fail)."""
+    ``except Exception``; the real alarm must still end measure() as a
+    MeasureHang within the budget, not be swallowed (the callee then goes on
+    to fail)."""
     import time
 
     def swallowing(design, target_efl, cfg, limits=None, edge_ops=None):
@@ -565,17 +561,16 @@ def test_an_alarm_inside_an_except_exception_callee_still_times_out(
     monkeypatch.setattr(sc, "optimize", swallowing)
     cfg = dc.replace(CFG, opt_timeout_s=0.3)
     t0 = time.monotonic()
-    m = measure(doublet, objective_efl(doublet), cfg)
-    assert not m.ok and m.issue == "timeout"
+    with pytest.raises(sc.MeasureHang):
+        measure(doublet, objective_efl(doublet), cfg)
     assert time.monotonic() - t0 < 2.0
 
 
 def test_env_info_is_strict_json_with_a_failed_reference(tmp_path, monkeypatch):
-    """A failed reference puts no inf in info (json.dumps would write
-    ``Infinity``)."""
-    import json
-
+    """A reference that does not measure no longer reaches ``info``: reset
+    raises (brief 2026-12-15 E; was: info stayed strict JSON with inf cut)."""
     import optivibe_gym.env as env_module
+    from optivibe_gym.task_start import ReferenceMeasureFailed
 
     env = make_env(tmp_path)
     row = env.tasks["TEST-doublet"]
@@ -583,13 +578,12 @@ def test_env_info_is_strict_json_with_a_failed_reference(tmp_path, monkeypatch):
 
     def fake(design, target_efl, cfg, limits=None):
         if design == row.design:
-            return sc.Measurement(design=design, ok=False, issue="timeout")
+            return sc.Measurement(design=design, ok=False, issue="trace_failed")
         return real(design, target_efl, cfg, limits)
 
     monkeypatch.setattr(env_module, "measure", fake)
-    env.reset("TEST-doublet", mode="design", seed=0)
-    assert env.info["ref_wfe_waves"] is None
-    json.dumps(env.info, allow_nan=False)
+    with pytest.raises(ReferenceMeasureFailed):
+        env.reset("TEST-doublet", mode="design", seed=0)
 
 
 def test_defined_drops_infinite_values():
@@ -598,8 +592,10 @@ def test_defined_drops_infinite_values():
     assert out == {"a": 1.0}
 
 
-def test_a_cached_timeout_on_disk_is_ignored(tmp_path, monkeypatch):
-    """A timeout pickle already under the key is re-measured, never trusted."""
+def test_a_cached_entry_on_disk_is_read_without_measuring(tmp_path, monkeypatch):
+    """The disk entry under the key is read back, not re-measured. (A hang
+    raises and is never written, so ``_measure`` no longer needs the old
+    guard against a cached timeout pickle; brief 2026-12-15 F.)"""
     import pickle
 
     import optivibe_gym.env as env_module
@@ -618,9 +614,9 @@ def test_a_cached_timeout_on_disk_is_ignored(tmp_path, monkeypatch):
     monkeypatch.setattr(env_module, "measure", counting)
     env._measure(row.design, efl, lim)  # writes the good entry
     (path,) = list((tmp_path / "cache").glob("m-*.pkl"))
-    with open(path, "wb") as fh:
-        pickle.dump(sc.Measurement(design=row.design, ok=False, issue="timeout"), fh)
+    with open(path, "rb") as fh:
+        assert pickle.load(fh).ok
     env._memo.clear()
     calls.clear()
     m = env._measure(row.design, efl, lim)
-    assert calls == [1] and m.ok
+    assert calls == [] and m.ok

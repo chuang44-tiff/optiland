@@ -27,6 +27,7 @@ from optivibe_gym.perturb import perturb, rng_for
 from optivibe_gym.raydata import surface_table
 from optivibe_gym.scoring import (
     Limits,
+    MeasureHang,  # noqa: F401 - re-exported: the trainer catches env.MeasureHang
     Measurement,
     ScoreConfig,
     _track,
@@ -46,6 +47,7 @@ from optivibe_gym.task_start import (
     SCHEMA_VERSION as TASK_START_SCHEMA,
 )
 from optivibe_gym.task_start import (
+    ReferenceMeasureFailed,
     design_from_table,
     design_sha256,
     reference_sha256,
@@ -326,12 +328,12 @@ class Env:
         if path is not None and path.exists():
             with open(path, "rb") as fh:
                 cached = pickle.load(fh)
-            if cached.issue != "timeout":  # a cached timeout is never trusted
+            if cached.issue != "timeout":  # a legacy cached timeout is never trusted
                 self._memo[key] = cached
                 return cached
+        # A hang raises MeasureHang out of here: it never returns, so it is
+        # never memoized or written to disk.
         m = measure(design, efl, cfg or self.scfg, limits)
-        if m.issue == "timeout":
-            return m  # a timeout reflects the load, not the design: never kept
         self._memo[key] = m
         if path and m.error is None:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -339,6 +341,33 @@ class Env:
             with open(tmp, "wb") as fh:
                 pickle.dump(m, fh)
             tmp.replace(path)
+        return m
+
+    def warm_reference(self, task_id: str) -> Measurement:
+        """Measure a task's reference through the cache, once, offline.
+
+        Goes through ``_measure``, so with a ``cache_dir`` the measurement is
+        written to ``m-<key>.pkl`` and every later Env on that directory (and
+        ``reset``) reads it without measuring. The cache builder passes the
+        returned measurement to ``build_task_start(reference_measurement=...)``.
+        The key is built from the same EFL, limits and ``measure_key`` as
+        ``reset``'s own reference measurement.
+
+        Args:
+            task_id: The task.
+
+        Returns:
+            The reference's ``Measurement`` (``ok`` is True).
+
+        Raises:
+            ReferenceMeasureFailed: The reference does not measure.
+            MeasureHang: The measurement ran past ``opt_timeout_s``.
+        """
+        row = self.tasks[task_id]
+        efl = objective_efl(row.design)
+        m = self._measure(row.design, efl, limits_from(row.design, self.scfg))
+        if not m.ok:
+            raise ReferenceMeasureFailed(task_id, m.issue)
         return m
 
     # ----- the contract -----
@@ -363,6 +392,8 @@ class Env:
         efl = objective_efl(row.design)
         limits = limits_from(row.design, self.scfg)
         ref = self._measure(row.design, efl, limits)
+        if not ref.ok:
+            raise ReferenceMeasureFailed(task_id, ref.issue)
         ref_total = score(ref, ref, efl, self.scfg)["total"]
         ep = _Episode(row, mode, seed, ref, ref_total, efl, limits)
         parts = [
