@@ -211,6 +211,20 @@ machinery built for it carries over (polish fixes, task-start cache, baseline fl
      chief ray AOI at the three fields, objective orientation and stop, immersion, element removal and insertion
      (cemented vs air), glass-area match, polish merit and limits, whether a "right" answer is really right.
   Findings go to the owner; fixes go through the gym session's brief/audit loop. Then the PNG gate, then training.
+- **Rule baselines, held-out evaluation, no training (owner 2026-12-16).** Same legal sites (every air gap; either
+  face of a singlet -> doublet; either outer face of a doublet -> triplet), same default start (weak element, about
+  10% of system power, neutral bending), same polish and tiered reward as the model. Each rule takes its top 3 picks
+  (= the model's 3 rounds).
+  - **Rule 2, Seidel:** largest Seidel total on the broken lens -> the surface contributing most to it -> the air gap
+    next to it (picks 2-3: next-worst surfaces).
+  - **Rule 3, AOI:** the surface with the steepest marginal or chief ray at any of the 3 fields -> a singlet next to it.
+  - **Glass for rules 2-3:** colour -> positive in FK/PK (cemented: opposite sign to the neighbour, negative in SF);
+    spherical/coma -> positive in LAK/LASF; Petzval -> negative in K/BK; astigmatism/distortion -> positive in BK/K.
+    Area -> the glass used most in that area across the TRAINING objectives (never the held-out ones).
+  - **Rule 4, location sweep:** N-BK7, weak positive start (the polish may flip it), at every legal site except those
+    that make a triplet; polish each, keep the best. Answers "is it just search over location?"; report its polish
+    count beside the model's 3. It cannot reach the location tier when the removed element sat in a triplet: report
+    rule 4's tiers on non-triplet removals separately.
 - **Publication evaluation (owner 2026-12-16, tentative).** Claude Code drives an end-to-end OptiVibe objective
   design with the 9B as a sidecar advisor ("where should I spend my element budget"). Three arms on the same held-out
   briefs and element budget: Claude alone; Claude + stock 9B advisor; Claude + trained 9B advisor. Several trials
