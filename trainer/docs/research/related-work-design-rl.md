@@ -91,6 +91,12 @@ Do **not** say "first RL for LLM lens design": OptiAgent is prior. Do **not** sa
 
 > With the optimizer held fixed, does a small language model trained by RL pick *where* to add an element and *which glass area* better than the optimizer alone, the untrained model, and simple Seidel, AOI and N-BK7-sweep rules, on held-out patent microscope objectives?
 
+**Owner's argument against from-scratch generation (2026-12-17).** A designer does not start from nothing. The standard chart of lens forms by aperture and field (the "bubble chart"; source to cite still to be checked, likely Smith's *Modern Lens Design*) already gives a starting form: a Cooke triplet, a double Gauss, a microscope objective type. From-scratch generators mostly rediscover these forms:
+- Yow et al.'s designs show negative lenses near the stop and low-AOI front surfaces;
+- Lux Lens's model only *picks* among candidate starting forms, and a rule beats it.
+
+So generating a start point is a weak test. The skilled, costly step is the next one: given a known form that falls short, decide *what to change*. That is the decision run 6 trains and measures, which is why our tasks start from real patent designs.
+
 Differences from Yow et al. that we can defend: (a) the policy is a language model reading the Seidel and AOI tables, so its choice can be read and used as advice beside a human or a larger agent; (b) it repairs real patent designs, held out by alias-merged patent, rather than building from nothing; (c) it is polychromatic, with glass chosen by Abbe-diagram area, which Yow et al. leave out; (d) the gain is measured against an optimizer-only arm and rule arms, so it can be attributed.
 
 The earlier list below (2026-12-10) still holds where it does not conflict with this. Phrase each as "we found no prior work that ...".
