@@ -11,7 +11,35 @@ papers. Each reference carries a **verification level**:
 
 ## 1. What is new in our work, and the closest prior work
 
-### Three closest prior works
+### Update 2026-12-17: we are not the first (owner's position)
+
+A second, fully local literature search (31 sources, 53 claims, 49 supported, 3 refuted, 1 unclear; report kept in the session scratchpad, not in git) found prior work on our *exact idea*: RL that adds elements to microscope objectives. The owner's position: **the idea is out there and we are not the first.** The paper claims a narrower, measured contribution (see "What we can claim" below, rewritten). The closest prior works are now these four:
+
+**Yow, Zhang, Nobis, Wong, Menke, Wolleschensky, Török, "Deep reinforcement learning-based lens design", Optics Express 34(12):22785-22807 (11 Jun 2026), DOI 10.1364/OE.599246.** Read by the local research reader (full text, quoted below). Our own fetch was blocked by the publisher's bot check, so someone must read the PDF before we cite details.
+- SAC agent with a hybrid action space that inserts "either a glass element or an air gap" with continuous parameters, up to 10 steps. "The RL agent was not constrained by any specific structural requirements during training"; there is no element-count penalty.
+- Data-free: grounded only in Snell's law, with no design database and no preset element sequence.
+- **No downstream optimizer.** The string "Zemax" never appears. "Each layout configuration is evaluated with the raytracing module which was implemented in Python", and the last surface's curvature is solved symbolically. So its outputs, unlike OptiAgent's and LensDesigner's, can be credited to the policy.
+- **Monochromatic only:** "the dispersion of glass (Abbe number) is not included". Refractive index is bounded by an N-SF4 / N-FK5 box, so there is no glass choice on the Abbe diagram.
+- Results: 100 designs at NA 0.25, mostly 2-3 lenses; about 20% fall inside TTL 45-60 mm with WD ≥ 10 mm. Baselines and numeric quality metrics not yet checked.
+- **Same group, earlier:** Yow et al., "Microscope objective lens design generation with reinforcement learning", SPIE Optical Design and Engineering IX, 17 Jun 2024, DOI 10.1117/12.3011969: "policy-gradient based RL ... appropriate starting points which expedite the convergence of the optimisation process". Title confirmed; the abstract is behind SPIE's bot check.
+- **Why it matters:** same lens class, RL, element insertion. It is our nearest neighbour and a reviewer will set it next to run 6.
+
+**Côté et al. 2022 (Transformer for microscope-objective lens sequences). Secondhand**, from the review by Nie et al. 2026 (J. Phys. Photonics 8:012005, Table 2 and Sec. 2.3.2). Exact title and DOI not yet verified.
+- Generates "multiple alternative lens sequences with differing numbers of elements and layout configurations from a single input", so it chooses element count and layout.
+- Trained on "34 low-magnification (10–20×), medium-NA (0.15–0.5) designs ... selected from 448 patent entries" (the Zhang & Gross 2019 dataset), plus 7,432 synthetic sequences with glass drawn from the Schott and Ohara catalogues.
+- **Why it matters:** real patent microscope objectives were used for a learned structural model in 2022. We cannot say "first to use patents".
+
+**Lux Lens 4B (Fickel and Zhou, project page and GitHub release, verified "Dec 11 2026"; https://yavinfickel.com/work/lux-lens, github.com/yav-fi/lux-lens-4b). Project page and README read 2026-12-17.**
+- Qwen3.5-4B (thinking off), rank-16 LoRA, GRPO, 64 updates, one seed (17), $51.61 of compute.
+- Task: pick 1 of 8 candidate air-spaced spherical doublets or triplets; Optiland 0.6.3 then refines the pick under fixed bounds (25 trials; glass, stop and element count fixed). Score: simulated manufacturing yield over 128 builds.
+- 96 confirmation briefs from 24 synthetic parents, frozen before scoring.
+- Yield: untouched Qwen 78.43%, nominal RL 82.19%, manufacturing-aware RL 83.97%, and **a deterministic physics heuristic 85.81%**, which beats the trained model.
+- No structural edits, no glass choice.
+- **Why it matters:** the only matched control with the optimizer held fixed that we found, and a hand-written rule won. Our R2/R3 rule baselines exist for exactly this reason.
+
+**Transdimensional MCMC** (CMU imaging group, SIGGRAPH Asia 2025, https://dl.acm.org/doi/abs/10.1145/3757377.3763850). Non-learned. Add-singlet, remove-singlet, cement and split moves, sampled uniformly (uniform did about as well as Smith's heuristic rules). Glass selection is listed as future work.
+
+### Earlier closest prior works (2026-12-10)
 
 **OptiAgent (Geng et al., arXiv:2602.23761, Feb 2026). Full text.**
 This is the only prior work we found that RL-trains an LLM for lens design.
@@ -30,6 +58,7 @@ This is from the same group as OptiAgent. It is an agent framework, not a traine
 - **Benchmark:** LensArena, 120 tasks in 3 difficulty tiers. A task succeeds when the final RMS spot falls below a per-task threshold.
 - **Results:** 87.5 / 83.3 / 80.0% success with Gemini-3.0-flash. In-context learning alone gets 37.5 / 36.3 / 26.7%, and the LensNet, QGSO and DeepLens baselines all score lower.
 - **Leakage:** the paper gives **no dedup or split protocol** between library and benchmark. It says only that about 70% of queries are out of distribution.
+- **Further LensArena caveats (local research, 2026-12-17, quotes from arXiv 2609.30450v1):** the success threshold "varies dynamically based on the specific problem difficulty"; Avg RMS is "averaged only over the subset of successful designs", so the non-LLM LensNet (3.89 µm at 50% success) is level with LensDesigner (3.7 µm at 87.5%) on the easy tier; the 70% out-of-distribution figure leaves about 30% of tasks in distribution with the agent's own retrieval library; Table 2 ablations use Gemini-2.5 while Table 1 uses Gemini-3.0-flash. We found no published critique of OptiAgent or LensDesigner, and no benchmark with a "retrieved seed + DLS, no LLM" arm.
 
 **SLIC (Xu et al., arXiv:2611.13452, NeurIPS 2026). Full text.**
 This is the closest *non-optics* template, and it is almost structurally identical to our setup.
@@ -42,7 +71,13 @@ This is the closest *non-optics* template, and it is almost structurally identic
 
 ### What we can claim, and in what words
 
-Do **not** say "first RL for LLM lens design": OptiAgent is prior. The differences we can defend are below. Phrase them as "we found no prior work that ...".
+Do **not** say "first RL for LLM lens design": OptiAgent is prior. Do **not** say "first RL that adds elements" (Yow 2024, 2026), "first to use patents" (Côté 2022) or "first fixed-optimizer control" (Lux Lens). The paper's claim is a measurement, not a first:
+
+> With the optimizer held fixed, does a small language model trained by RL pick *where* to add an element and *which glass area* better than the optimizer alone, the untrained model, and simple Seidel, AOI and N-BK7-sweep rules, on held-out patent microscope objectives?
+
+Differences from Yow et al. that we can defend: (a) the policy is a language model reading the Seidel and AOI tables, so its choice can be read and used as advice beside a human or a larger agent; (b) it repairs real patent designs, held out by alias-merged patent, rather than building from nothing; (c) it is polychromatic, with glass chosen by Abbe-diagram area, which Yow et al. leave out; (d) the gain is measured against an optimizer-only arm and rule arms, so it can be attributed.
+
+The earlier list below (2026-12-10) still holds where it does not conflict with this. Phrase each as "we found no prior work that ...".
 1. **Repair or improve a real, perturbed design, not synthesize one from a spec.** Our starting points are real patent prescriptions that have been broken.
    - OptiAgent's completion task masks numbers in textbook or synthetic designs and fills them in one shot.
    - SWE-smith (software) and SLIC (varied initial states) are the nearest analogues of "break a known-good artifact, then ask for a fix". We found no optics equivalent.
@@ -214,3 +249,12 @@ Downloaded PDFs (open access, arXiv), in `/home/linuxmachine/optivibe-training/p
 2509.16204-engdesign.pdf
 2302.01089-curriculum-deeplens.pdf
 ```
+| 30 | Deep reinforcement learning-based lens design | Yow, Zhang, Nobis, Wong, Menke, Wolleschensky, Török | 2026 | DOI 10.1364/OE.599246 | https://opg.optica.org/oe/fulltext.cfm?uri=oe-34-12-22785 | F* | Nearest neighbour: SAC inserts elements/air gaps, microscope objectives, no downstream optimizer, monochromatic. *Read by the local research reader; our fetch was bot-blocked |
+| 31 | Microscope objective lens design generation with reinforcement learning | Yow et al. | 2024 | DOI 10.1117/12.3011969 | https://doi.org/10.1117/12.3011969 | S | Same group's earlier RL start points for microscope objectives |
+| 32 | (Transformer generating microscope-objective lens sequences; title unverified) | Côté, Lalonde, Thibault | 2022 | not verified | via Nie et al. 2026, J. Phys. Photonics 8:012005 | S | Learned element count/layout; 34 designs from 448 patent entries |
+| 33 | Lux Lens 4B | Fickel, Zhou | 2026 | project page | https://yavinfickel.com/work/lux-lens | A | Fixed-optimizer control: physics heuristic 85.81% beats RL 83.97% |
+| 34 | Automated design of compound lenses with discrete-continuous optimization | CMU imaging group | 2025 | SIGGRAPH Asia 2025 | https://dl.acm.org/doi/abs/10.1145/3757377.3763850 | A | Transdimensional MCMC: add/remove/cement/split moves; glass is future work |
+| 35 | HyperLens: Behavior-Guided Exploration of Optical Design Spaces | (see paper) | 2026 | arXiv:2612.13732 | https://arxiv.org/html/2612.13732v1 | A | Seidel-guided quality-diversity search; glass fixed per run; no structural moves |
+| 36 | Does AI Understand Imaging? (ImagingBench), Lens System Design task | Chung et al. | 2026 | arXiv:2607.07189 | https://arxiv.org/abs/2607.07189 | A | Every agent fails lens design (best on-axis Strehl 0.023) |
+| 37 | Combined rule-based and generative AI in the automated design of optical systems | Zoric et al. | 2025 | Optics Continuum 4(9):2233 | https://opg.optica.org/viewmedia.cfm?uri=optcon-4-9-2233&seq=0&html=true | A | GPT-4 writes optimizer macros; glass replaced by hand-coded rules |
+| 38 | Automatic search for cemented doublets using the saddle point construction method | (see paper) | 2026 | JEOS 2026 | https://jeos.edpsciences.org/articles/jeos/full_html/2026/01/jeos20250093/jeos20250093.html | A | Non-learned automatic glass choice from a 34-glass Schott map |
