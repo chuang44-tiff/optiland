@@ -62,6 +62,16 @@ A second, fully local literature search (31 sources, 53 claims, 49 supported, 3 
 - 96 confirmation briefs from 24 synthetic parents, frozen before scoring.
 - Yield: untouched Qwen 78.43%, nominal RL 82.19%, manufacturing-aware RL 83.97%, and **a deterministic physics heuristic 85.81%**, which beats the trained model.
 - No structural edits, no glass choice.
+- **V3.1 scientific readout (read 2026-12-17; PDF in `~/optivibe-training/papers/`), confirmation-panel yield:**
+  - uniform random pick 69.23%;
+  - maximum air clearance 65.80%;
+  - untouched Qwen 78.43%;
+  - nominal RL 82.19%;
+  - manufacturing RL 83.97% (vs nominal +1.78 pp, CI [0.56, 3.08], p = 0.046, 16 of 24 parents positive);
+  - physics heuristic 85.81%;
+  - same-draw oracle 98.49%.
+- **Methods we should copy:** a frozen protocol and confirmation panel; paired, lineage-level tests with a parent bootstrap; checkpoint chosen on a separate calibration set (update 32; update 64 was worse); yield split into validity × feasibility × quality; a "Claim strength" section separating supported, suggestive and unsupported. It states outright that superiority over the heuristic is unsupported.
+- **No "optimizer on a default start" arm:** the question our A0 asks is not asked here.
 - **Why it matters:** the only matched control with the optimizer held fixed that we found, and a hand-written rule won. Our R2/R3 rule baselines exist for exactly this reason.
 
 **Transdimensional MCMC** (CMU imaging group, SIGGRAPH Asia 2025, https://dl.acm.org/doi/abs/10.1145/3757377.3763850). Non-learned. Add-singlet, remove-singlet, cement and split moves, sampled uniformly (uniform did about as well as Smith's heuristic rules). Glass selection is listed as future work.
