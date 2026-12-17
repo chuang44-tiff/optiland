@@ -127,6 +127,8 @@ So generating a start point is a weak test. The skilled, costly step is the next
 
 **Approach (owner 2026-12-17): leverage the language model's pretrained knowledge and adapt it with LoRA.** Yow et al. and Côté et al. train networks from random weights and learn optics from scratch. Lux Lens and OptiAgent start from pretrained 4B models, but use them to pick or write whole starting designs. LensDesigner changes no weights. We keep a pretrained 9B's optics knowledge and train a small LoRA adapter, by RL in the gym, on the structural decision. A1 (untrained 9B) measures what pretraining alone gives; A2 − A1 measures what the LoRA adds.
 
+**Aim (owner 2026-12-17):** a lab or company builds a gym around its own designs and trains its own small model for one specific task, on its own GPUs, to supplement a frontier model. The frontier model drives the design; the small model is a specialist advisor. Demonstrated by arms C1-C3 (Claude Code alone, plus untrained 9B, plus trained 9B).
+
 Our loop is the designer's loop: read the Seidel and AOI tables, make one structural change, let the fixed optimizer polish, read again. The measure is the gain over the optimizer alone (arm A0).
 
 Differences from Yow et al. that we can defend: (a) the policy is a language model reading the Seidel and AOI tables, so its choice can be read and used as advice beside a human or a larger agent; (b) it repairs real patent designs, held out by alias-merged patent, rather than building from nothing; (c) it is polychromatic, with glass chosen by Abbe-diagram area, which Yow et al. leave out; (d) the gain is measured against an optimizer-only arm and rule arms, so it can be attributed.
