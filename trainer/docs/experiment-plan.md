@@ -211,24 +211,56 @@ machinery built for it carries over (polish fixes, task-start cache, baseline fl
      chief ray AOI at the three fields, objective orientation and stop, immersion, element removal and insertion
      (cemented vs air), glass-area match, polish merit and limits, whether a "right" answer is really right.
   Findings go to the owner; fixes go through the gym session's brief/audit loop. Then the PNG gate, then training.
-- **Rule baselines, held-out evaluation, no training (owner 2026-12-16).** Same legal sites (every air gap; either
-  face of a singlet -> doublet; either outer face of a doublet -> triplet), same default start (weak element, about
-  10% of system power, neutral bending), same polish and tiered reward as the model. Each rule takes its top 3 picks
-  (= the model's 3 rounds).
-  - **Rule 2, Seidel:** largest Seidel total on the broken lens -> the surface contributing most to it -> the air gap
-    next to it (picks 2-3: next-worst surfaces).
-  - **Rule 3, AOI:** the surface with the steepest marginal or chief ray at any of the 3 fields -> a singlet next to it.
-  - **Glass for rules 2-3:** colour -> positive in FK/PK (cemented: opposite sign to the neighbour, negative in SF);
-    spherical/coma -> positive in LAK/LASF; Petzval -> negative in K/BK; astigmatism/distortion -> positive in BK/K.
-    Area -> the glass used most in that area across the TRAINING objectives (never the held-out ones).
-  - **Rule 4, location sweep:** N-BK7, weak positive start (the polish may flip it), at EVERY legal site: each air
-    gap, each singlet face (-> doublet) and each doublet outer face (-> triplet). Nothing is ever cemented onto a
-    triplet (a 4-element cement is not a legal move for the model either). Polish each, keep the best. Answers "is it
-    just search over location?"; report its polish count beside the model's 3.
+- **Rule baselines and every evaluation arm:** see "Run 6 evaluation arms" below (owner 2026-12-16).
 - **Publication evaluation (owner 2026-12-16, tentative).** Claude Code drives an end-to-end OptiVibe objective
   design with the 9B as a sidecar advisor ("where should I spend my element budget"). Three arms on the same held-out
   briefs and element budget: Claude alone; Claude + stock 9B advisor; Claude + trained 9B advisor. Several trials
   per brief. Claude drives only at inference; nothing it writes becomes training data.
+
+### Run 6 evaluation arms (owner 2026-12-16)
+
+All arms run on the same held-out objectives, with the same legal sites (every air gap -> singlet; either face of
+a singlet -> doublet; either outer face of a doublet -> triplet; never onto a triplet), the same default start (weak
+element, about 10% of system power, neutral bending), the same polish and the same tiered reward. The test set is
+never used to choose a training checkpoint.
+
+**A. Run-6 evaluation (the core result)**
+
+| # | Arm | Where it puts the element | Glass | Tries per lens | Trained? | Cost | What it answers |
+|---|---|---|---|---|---|---|---|
+| A0 | Optimizer only | Nothing added; broken lens polished | n/a | 1 polish | n/a | cheap (already computed) | The zero line: reward is gap closed beyond this |
+| A1 | Untrained Qwen 9B | Own pick from the brief + Seidel table + AOI table | own nd/vd | 3 rounds | no | GPU, short | The base model before training |
+| A2 | Trained Qwen 9B (run 6) | Same inputs and prompt as A1 | own nd/vd | 3 rounds | yes (RL) | GPU | The result |
+| R2 | Seidel rule | Hot surface = largest contributor to the largest Seidel total; site by the rule below | glass table | top 3 surfaces | no | CPU, 3 polishes | Does the model read the Seidel table better than a designer's first-order reflex? |
+| R3 | AOI rule | Hot surface = steepest marginal or chief ray at axis, 0.7 or 1.0 field; site by the rule below | glass table | top 3 surfaces | no | CPU, 3 polishes | Does the model beat "split the hardest-working surface"? |
+| R4 | N-BK7 location sweep | Every legal site | N-BK7, weak positive start (polish may flip it) | every site (about 30-60 polishes) | no | CPU, slow | Is the model just a location search? Report its polish count against the model's 3 |
+
+**Site rule for R2 and R3 (approved 12-16).** From the hot surface:
+- dominant aberration is axial or lateral colour -> cement onto the element that owns the hot surface (singlet ->
+  doublet, doublet -> triplet; if it is already a triplet, a singlet in the adjacent gap);
+- anything else (spherical, coma, Petzval, astigmatism, distortion) -> a singlet in the air gap the hot surface faces.
+Picks 2 and 3: the next-worst surfaces through the same steps, skipping sites already used.
+
+**Glass table for R2 and R3.** Each area resolves to the glass used most in that area across the TRAINING objectives.
+
+| Dominant aberration | Power sign | SCHOTT area |
+|---|---|---|
+| Axial or lateral colour | positive; a cemented element takes the opposite sign to its neighbour | FK/PK; SF if negative |
+| Spherical or coma | positive | LAK/LASF |
+| Petzval | negative | K/BK |
+| Astigmatism or distortion | positive | BK/K |
+
+**B. Two-step build-up test (evaluation only).** Remove 2 elements; add one, polish, re-read the tables, add another.
+Runs for A1, A2, R2, R3. R4: optional (about 30-60 polishes per step), owner's call pending. Scored after each step:
+gap closed against the two-removed lens polished with no edits; whether the pick matches either missing location;
+the glass area of the one it matches.
+
+**C. Publication comparison (tentative).** Claude Code drives OptiVibe end to end on the same held-out briefs and
+element budget, several trials per brief: C1 Claude alone; C2 Claude + untrained 9B sidecar; C3 Claude + trained 9B
+sidecar. Claude drives only at inference; nothing it writes becomes training data.
+
+**Reported for every arm:** gap-closed distribution; tier counts (none / low / location / location + glass);
+location hit rate; glass-area hit rate; polishes and wall-clock; seeds.
 
 ### Run 6 data and schedule (owner 2026-12-15) -- camera plan, superseded; kept for the later bigger run
 
