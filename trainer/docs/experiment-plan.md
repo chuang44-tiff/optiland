@@ -184,7 +184,10 @@ machinery built for it carries over (polish fixes, task-start cache, baseline fl
   0.005 nd of a boundary belongs to every area it touches, and it matches if any of them matches. The SCHOTT data
   only scores the reward; it is never shown to the model.
 - **Order (owner):** the gym session finishes its current work first (polish fixes, camera re-stabilise, the
-  50-cycle stabilise rule), then pivots; the objective work is a small subset of it. Training waits.
+  stabilise settle rule), then pivots; the objective work is a small subset of it. Training waits.
+- **Polish cap (owner 12-16):** stabilise and task-start polishes both run the settle rule (10-cycle rounds, stop
+  when a round improves < 1e-3 relative, 15-min hang guard) with a 500-cycle cap (was 50 for task starts, 160 for
+  stabilise). Converged starts still stop early; the in-episode optimizer is unchanged (gym 86625900).
 - **Schedule:** balanced by patent (every patent once per round), lenses cycled within a patent, the removed
   element drawn at random. Steps: decided from the patent count once the set is frozen.
 - Still behind the standing PNG gate: GT sheets of the 85 objectives and seed sheets with the removed element marked.
