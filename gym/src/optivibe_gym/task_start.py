@@ -737,7 +737,8 @@ def build_task_start(
             continue
         cands, totals = polish["cands"], polish["totals"]
         if len(cands) < 2:
-            reject(attempt, "polish ran no round", log)
+            note = " (stop: error)" if polish.get("stop") == "error" else ""
+            reject(attempt, f"polish ran no round{note}", log)
             continue
         if not any(c["buildable"] for c in cands[1:]):
             # A stalled polish takes the cap path (same reason, same redraw);

@@ -293,9 +293,20 @@ def test_backstop_flags_the_row_and_keeps_it(monkeypatch):
     )
     assert rep["kept"], rep
     assert rep["stop"] == "time" and rep["cycles"] == 30
-    assert "polish: time backstop reached, best so far kept" in rep["flags"]
+    assert "polish: time backstop reached" in rep["flags"]
     opt = rep["row"]["stabilised"]["optimize"]
     assert not {"stop", "polish_s", "wall_s", "s_per_cycle"} & set(opt)
+
+
+def test_a_timed_row_with_no_pick_has_the_plain_flag_and_is_dropped(monkeypatch):
+    """Amendment 3, item 2: the flag does not claim a pick was kept."""
+    r = Rounds(monkeypatch, FROZEN, bump=100.0)
+    rep = run(
+        singlet(), max_rounds=None, max_cycles=500, lens_max_s=50.0, clock=r.clock
+    )
+    assert rep["stop"] == "time" and rep["kept"] is False, rep
+    assert "polish: time backstop reached" in rep["flags"]
+    assert not any("best so far kept" in f for f in rep["flags"])
 
 
 # ===== 6. timing fields ====================================================
@@ -676,6 +687,45 @@ def test_design_key_none_for_a_row_that_does_not_build():
     r["spec"]["field"] = None
     assert design_key(r) is None
     assert design_key({"id": "X"}) is None
+
+
+def test_design_key_none_for_a_row_without_an_id():
+    """Amendment 3, item 1: no id, no key (the loader needs one)."""
+    r = copy.deepcopy(DOUBLET)
+    del r["id"]
+    assert design_key(r) is None
+    assert design_key(copy.deepcopy(DOUBLET)) is not None
+
+
+def test_a_row_without_an_id_never_knocks_out_its_valid_twin(monkeypatch, tmp_path):
+    """Amendment 3, item 1: both rows reach the workers; the valid one is kept
+    and written out."""
+    bad = copy.deepcopy(DOUBLET)
+    del bad["id"]
+    good = copy.deepcopy(DOUBLET)
+    seen = []
+
+    def work(args):
+        row = args[0]
+        seen.append(row.get("id"))
+        if "id" not in row:
+            return {"id": "?", "kept": False, "reason": "load failed", "wall_s": 0.0}
+        return {
+            "id": row["id"],
+            "kept": True,
+            "reason": "ok",
+            "row": {**row, "stabilised": {"x": 1}},
+            "wall_s": 1.0,
+            "cycles": 1,
+            "stop": "settled",
+        }
+
+    monkeypatch.setattr(stabilise, "_work", work)
+    reps = stabilise_dir(dup_dir(tmp_path, [bad, good]), tmp_path / "out")
+    assert sorted(seen, key=str) == [None, good["id"]]
+    assert not any("duplicate_of" in r for r in reps)
+    written = "".join(p.read_text() for p in (tmp_path / "out").rglob("*.jsonl"))
+    assert good["id"] in written
 
 
 def test_the_design_repr_holds_neither_id_nor_patent_but_a_flag_that_does_is_cleared():
@@ -1181,6 +1231,24 @@ def test_task_start_error_reasons(monkeypatch, ref):
         assert err.value.attempts[0]["reason"] == text
 
 
+def test_task_start_a_first_call_error_keeps_its_cause(monkeypatch, ref):
+    """Amendment 3, item 3: the first optimizer call raises; the attempt's
+    reason names the stop, not just a polish that ran no round."""
+    Plan(monkeypatch, FROZEN)
+    raise_on_call(monkeypatch, 1)
+    p = run_polish(ref, totals_const(), max_cycles=500)
+    assert p["stop"] == "error" and len(p["cands"]) == 1
+    q = dict(p, stop="cap")
+    for polish, text in (
+        (p, "polish ran no round (stop: error)"),
+        (q, "polish ran no round"),
+    ):
+        w = World(monkeypatch, ref, [polish], [])
+        with pytest.raises(TaskStartFailed) as err:
+            w.build(max_redraws=0)
+        assert err.value.attempts[0]["reason"] == text
+
+
 # ===== 8. test gaps ============================================================
 
 BACK_TO_BAD = (
@@ -1202,10 +1270,12 @@ def test_stabilise_one_good_round_then_five_bad_ones_does_not_stall(monkeypatch)
 def test_task_start_one_good_round_then_five_bad_ones_does_not_stall(monkeypatch, ref):
     """Item 8: the same with a falling total."""
     Plan(monkeypatch, BACK_TO_BAD)
-    totals = [0.9, 1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.8, 0.8, 0.8]
+    totals = [0.9, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.8, 0.8]
     out = run_polish(ref, totals, max_cycles=500)
     assert out["stop"] == "settled" and out["converged"] is True
     assert len(out["cands"]) == 9 and out["cands"][7]["buildable"]
+    # The later round wins (a first-good-round picker returns 1).
+    assert ts_mod.pick_polished(out["cands"], out["totals"]) == 7
 
 
 E0 = 0.4  # a rim 0.099 mm short of the 0.5 mm limit (0.499 with the slack)

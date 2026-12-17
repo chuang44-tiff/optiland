@@ -2649,7 +2649,7 @@ def _stabilise_row(
         elif loop["stop"] == "error":
             flags.append(f"polish: optimizer error {loop['error']}")
         elif loop["stop"] == "time":
-            flags.append("polish: time backstop reached, best so far kept")
+            flags.append("polish: time backstop reached")
         elif loop["stop"] == "stalled":
             flags.append(f"polish: no progress in {STAB_STALL_ROUNDS} rounds")
         elif not loop["settled"]:
@@ -2939,10 +2939,15 @@ def design_key(row: dict[str, Any]) -> str | None:
 
     # Identity is cleared on a row copy before loading, so loader-made text
     # (flags and the like) is never touched.
+    # A row without an id, or one whose original form does not load, has no
+    # key, so it can never become the canonical row of a group.
+    if "id" not in row:
+        return None
     anon = {**row, "id": _KEY_ID}
     if "family_id" in anon:
         anon["family_id"] = _KEY_ID
     try:
+        row_to_design(row)
         design = row_to_design(anon).design
     except Exception:  # noqa: BLE001 - a row that does not build has no key
         return None
