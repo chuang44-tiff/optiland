@@ -510,14 +510,14 @@ def polish_held_stop(
     Returns:
         ``cands`` (index 0 is ``broken``), ``totals`` (per candidate, or None),
         ``converged``, ``last_rel_change`` (signed, floored), ``cycles``
-        (cycles run), ``stop`` (``settled``, ``stalled``, ``cap`` or ``hang``)
-        and ``stall_rounds``. While no polished round is buildable,
+        (cycles run), ``stop`` (``settled``, ``stalled``, ``cap``, ``hang`` or
+        ``error``) and ``stall_rounds``. While no polished round is buildable,
         ``POLISH_STALL_ROUNDS`` rounds in a row without progress
         (``_total_progress``: the total rose; ``stabilise._limits_progress``)
         end the loop as ``stalled``; once one is buildable only the converge
         rule applies. A round whose optimizer raises a hang ends the loop as
-        ``hang``; any other exception ends it as ``cap`` (no other stop name
-        exists).
+        ``hang``; any other exception ends it as ``error`` (the earlier rounds'
+        candidates are kept).
     """
     max_cycles, round_cycles = _alias_cycles(
         max_cycles, round_cycles, max_rounds, polish_iters
@@ -555,6 +555,7 @@ def polish_held_stop(
             stop = "hang"
             break
         except Exception:  # noqa: BLE001 - keep what the earlier rounds found
+            stop = "error"
             break
         cycles += n
         cands.append(
@@ -751,7 +752,9 @@ def build_task_start(
             )
             continue
         if not polish["converged"]:
-            reject(attempt, f"not converged within {max_cycles} cycles", log)
+            # An optimizer error is not a cap hit: say so.
+            tail = " (stop: error)" if polish.get("stop") == "error" else ""
+            reject(attempt, f"not converged within {max_cycles} cycles{tail}", log)
             continue
         chosen = pick_polished(cands, totals)
         if chosen is None:

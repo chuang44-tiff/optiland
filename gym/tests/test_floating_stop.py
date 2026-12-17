@@ -530,6 +530,8 @@ def test_stabilise_dir_gives_each_row_its_own_reread_entry(tmp_path, monkeypatch
     src.mkdir(parents=True)
     a, b = tri_row(), tri_row()
     a["id"], b["id"] = "A", "B"
+    # The rows must be different designs: identical ones are deduplicated.
+    b["surfaces"][1]["radius"] = "22.02"
     (src / "x.jsonl").write_text(json.dumps(a) + "\n" + json.dumps(b) + "\n")
     path = tmp_path / "rr.json"
     entry = {"A": {"stop_kind": "at_surface", "surface": "2"}, "agreed": True}

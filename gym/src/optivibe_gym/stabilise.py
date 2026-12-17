@@ -41,6 +41,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
 import warnings
 from dataclasses import replace
@@ -685,6 +686,19 @@ STAB_HANG_S = 900.0
 # per-lens wall-clock cap checked between rounds, keeping the best so far.
 STAB_STALL_ROUNDS = 5
 STAB_LENS_MAX_S = 6 * 3600
+
+# The timing fields every report row carries, with the values of a row that
+# never polished.
+TIMING_DEFAULTS: dict[str, Any] = {
+    "wall_s": 0.0,
+    "polish_s": 0.0,
+    "cycles": 0,
+    "s_per_cycle": None,
+    "stop": None,
+}
+# Per call (per thread): the polish timing of the row being stabilised, set as
+# soon as the polish returns, so an exception later in the row keeps it.
+_CALL = threading.local()
 STALL_SHORTFALL_MM = 1e-4
 # Cycles a round of the old ``max_rounds`` setting stood for.
 OLD_ROUND_CYCLES = 20
@@ -1032,9 +1046,14 @@ def _optimize_to_buildable(
         and ``{"settled": bool, "cycles": int, "hang": int | None, "stop": str,
         "stall_rounds": int}``: cycles counted as requested,
         ``hang`` the index the hung round would have had, ``stop`` one of
-        ``settled``, ``stalled``, ``cap``, ``hang``, ``time``. A round that
-        raises any other exception ends the loop as ``cap`` (there is no other
-        stop name).
+        ``settled``, ``stalled``, ``cap``, ``hang``, ``time``, ``error``.
+        A round that raises any other exception ends the loop as ``error``
+        (``info["error"]``, present only then, is the exception type name); the earlier
+        rounds' candidates are kept. After every completed round the clock is
+        read first: elapsed time at or over the backstop is ``time`` whatever
+        else would also stop that round (the ``settled`` flag is still set
+        when the settle rule fired). Settling needs a buildable candidate
+        among the polished ones (``cands[1:]``), as the stall rule does.
         A hang (``scoring.MeasureHang`` or the time limit's own timeout, each
         round under ``scoring.time_limit(STAB_HANG_S)``) only ends the loop; it
         is never scored. Which surfaces vary their conic is decided once, by
@@ -1074,6 +1093,7 @@ def _optimize_to_buildable(
     settled = False
     hang: int | None = None
     stop = "cap"
+    error: str | None = None
     stalled = 0
     mins = (lim["edge_min_glass"], lim["edge_min_air"], lim["center_min_air"])
     while cycles < max_cycles:
@@ -1085,7 +1105,9 @@ def _optimize_to_buildable(
             hang = len(cands)
             stop = "hang"
             break
-        except Exception:  # noqa: BLE001 - keep what the earlier rounds found
+        except Exception as exc:  # noqa: BLE001 - keep what the earlier rounds found
+            error = type(exc).__name__
+            stop = "error"
             break
         cycles += n
         if not varied:
@@ -1096,16 +1118,21 @@ def _optimize_to_buildable(
         cands.append(
             _candidate(cur, target, cfg, limits.glass_t_min, rings, v, **tol_kw)
         )
-        # Until one candidate is buildable, a round is not convergence: the rim
-        # is still being fixed.
-        if _pick_buildable(cands) is not None and _settled(
-            cands[-2]["wfe"], cands[-1]["wfe"]
-        ):
+        # Until a polished round (not the start) is buildable, a round is not
+        # convergence: the rim is still being fixed. One expression serves the
+        # settle and the stall branch.
+        polished_ok = any(c["buildable"] for c in cands[1:])
+        hit_settled = polished_ok and _settled(cands[-2]["wfe"], cands[-1]["wfe"])
+        if hit_settled:
             settled = True
+        # Time first: whatever else stops this round, the lens is a time row.
+        if clock() - t_start >= backstop:
+            stop = "time"
+            break
+        if hit_settled:
             stop = "settled"
             break
-        # Stall rule: only while no round after the start is buildable.
-        if not any(c["buildable"] for c in cands[1:]):
+        if not polished_ok:
             if _round_progress(
                 cands[-2], cands[-1], limits.glass_t_min, *mins, **tol_kw
             ):
@@ -1115,9 +1142,6 @@ def _optimize_to_buildable(
                 if stalled >= STAB_STALL_ROUNDS:
                     stop = "stalled"
                     break
-        if cycles < max_cycles and clock() - t_start >= backstop:
-            stop = "time"
-            break
     return (
         cands,
         limits,
@@ -1128,6 +1152,7 @@ def _optimize_to_buildable(
             "hang": hang,
             "stop": stop,
             "stall_rounds": STAB_STALL_ROUNDS,
+            **({"error": error} if error else {}),
         },
     )
 
@@ -2587,6 +2612,7 @@ def _stabilise_row(
     final = refocus(with_stop(start_design, stop), rings, vignetting=vignetting)
     wfe = _wfe_total(final, rings, vignetting)
     opt_info: dict[str, Any] | None = None
+    timing: dict[str, Any] = {}
     if optimize:
         from optivibe_gym.to_optiland import objective_efl
 
@@ -2617,8 +2643,11 @@ def _stabilise_row(
             "s_per_cycle": polish_s / loop["cycles"] if loop["cycles"] else None,
             "stop": loop["stop"],
         }
+        _CALL.timing = timing
         if loop["hang"] is not None:
             flags.append(f"polish: hang in round {loop['hang']}")
+        elif loop["stop"] == "error":
+            flags.append(f"polish: optimizer error {loop['error']}")
         elif loop["stop"] == "time":
             flags.append("polish: time backstop reached, best so far kept")
         elif loop["stop"] == "stalled":
@@ -2700,6 +2729,8 @@ def _stabilise_row(
         "last_thickness_after": round(last_after, 6),
         "flags": flags,
     }
+    # Timing first: both quality gates below return this report.
+    report.update(timing)
     report["stop_gap"] = stop_gap
     report["stop_distance_mm"] = stop_distance
     report.update(placed["extra"])
@@ -2777,7 +2808,6 @@ def _stabilise_row(
     if opt_info is not None:
         out["stabilised"]["optimize"] = opt_info
         report["optimize"] = opt_info
-        report.update(timing)
     report.update(kept=True, reason="ok", row=out)
     return report
 
@@ -2822,10 +2852,12 @@ def stabilise_row(
         The row's report (see ``_stabilise_row``) plus ``wall_s`` (the whole
         call), ``polish_s`` (time inside the polish loop, 0.0 when none ran),
         ``cycles``, ``s_per_cycle`` (None when no cycle ran) and ``stop`` (None
-        when no polish ran, else ``settled``, ``stalled``, ``cap``, ``hang`` or
-        ``time``).
+        when no polish ran, else ``settled``, ``stalled``, ``cap``, ``hang``,
+        ``time`` or ``error``). The polish timing is on every report of a row
+        that polished, kept or dropped at any gate.
     """
     t0 = clock()
+    _CALL.timing = None
     rep = _stabilise_row(
         row,
         rings,
@@ -2842,10 +2874,8 @@ def stabilise_row(
         clock,
     )
     rep["wall_s"] = clock() - t0
-    rep.setdefault("polish_s", 0.0)
-    rep.setdefault("cycles", 0)
-    rep.setdefault("s_per_cycle", None)
-    rep.setdefault("stop", None)
+    for key, val in TIMING_DEFAULTS.items():
+        rep.setdefault(key, val)
     return rep
 
 
@@ -2857,6 +2887,7 @@ def _work(
     if len(args) > 9 and args[9] != STAB_MAX_CYCLES:
         kw["max_cycles"] = args[9]
     t0 = time.monotonic()
+    _CALL.timing = None
     try:
         return stabilise_row(
             row,
@@ -2872,6 +2903,9 @@ def _work(
     except Exception as exc:  # noqa: BLE001 - one bad row must not stop the run
         rid = args[0].get("id", "?")
         return {
+            **TIMING_DEFAULTS,
+            # An exception after the polish keeps the real polish timing.
+            **(getattr(_CALL, "timing", None) or {}),
             "id": rid,
             "kept": False,
             "reason": f"error: {type(exc).__name__}: {exc}",
@@ -2884,13 +2918,16 @@ def _patent_number(rid: str) -> str:
     return rid.split("-ex")[0]
 
 
+_KEY_ID = "KEY-ex1"  # the fixed identity every row has while its key is made
+
+
 def design_key(row: dict[str, Any]) -> str | None:
     """sha256 dedup key of a row's printed design; None if the row does not build.
 
     The key is ``task_start.reference_sha256`` of ``row_to_design(row).design``
-    with the row id and the patent number cleared wherever the design's text
-    holds them (the design's own ``repr`` holds neither; its flags could), so
-    two rows that differ only in id or patent number get the same key.
+    where the row is first copied with its ``id`` and ``family_id`` set to a
+    fixed placeholder, so two rows that differ only in id, patent number or
+    family get the same key and the loader's own text is left as it is.
 
     Args:
         row: The parsed JSON row, as printed (nothing re-marked or rescaled).
@@ -2900,22 +2937,15 @@ def design_key(row: dict[str, Any]) -> str | None:
     """
     from optivibe_gym.task_start import reference_sha256
 
+    # Identity is cleared on a row copy before loading, so loader-made text
+    # (flags and the like) is never touched.
+    anon = {**row, "id": _KEY_ID}
+    if "family_id" in anon:
+        anon["family_id"] = _KEY_ID
     try:
-        design = row_to_design(row).design
+        design = row_to_design(anon).design
     except Exception:  # noqa: BLE001 - a row that does not build has no key
         return None
-    rid = str(row.get("id", ""))
-    names = [n for n in (rid, _patent_number(rid)) if n]
-    if any(n in repr(design) for n in names):
-        # Longest first: the id contains the patent number.
-        names.sort(key=len, reverse=True)
-
-        def clear(text: str) -> str:
-            for n in names:
-                text = text.replace(n, "")
-            return text
-
-        design = replace(design, flags=[clear(f) for f in design.flags])
     return reference_sha256(design)
 
 
@@ -2958,10 +2988,26 @@ def _dedup(
     return dup
 
 
+def _progress_line(k: int, total: int, rep: dict[str, Any]) -> str:
+    """``[k/N] <id> KEEP|DROP <wall_s>s <cycles>cyc <stop> <reason>``.
+
+    A wall time of exactly 0 (a duplicate) prints as ``0s``; the stop prints
+    ``-`` when there is none.
+    """
+    wall = rep.get("wall_s") or 0.0
+    return (
+        f"[{k}/{total}] {rep.get('id', '?')} "
+        f"{'KEEP' if rep.get('kept') else 'DROP'} "
+        f"{'0s' if wall == 0 else f'{wall:.1f}s'} {rep.get('cycles') or 0}cyc "
+        f"{rep.get('stop') or '-'} {rep.get('reason', '')}"
+    )
+
+
 def _gather_in_order(
     results: Any,
     total: int,
     out: Any = None,
+    printed: int = 0,
 ) -> list[dict[str, Any]]:
     """Collect ``(index, report)`` pairs in any order; print a line per report.
 
@@ -2969,26 +3015,21 @@ def _gather_in_order(
     flushed, as each report arrives.
 
     Args:
-        results: Iterable of ``(index, report)``, in completion order.
-        total: How many reports to expect (the ``N`` of the line).
+        results: Iterable of ``(index, report)``, in completion order. The
+            indices need not be dense (a duplicate's place is empty).
+        total: How many reports there are in all (the ``N`` of the line).
         out: Stream for the lines (default ``sys.stdout``).
+        printed: Lines already printed for this ``N`` (``k`` goes on from it).
 
     Returns:
         The reports in index order.
     """
     stream = sys.stdout if out is None else out
     got: dict[int, dict[str, Any]] = {}
-    for k, (i, rep) in enumerate(results, start=1):
+    for k, (i, rep) in enumerate(results, start=printed + 1):
         got[i] = rep
-        print(
-            f"[{k}/{total}] {rep.get('id', '?')} "
-            f"{'KEEP' if rep.get('kept') else 'DROP'} "
-            f"{rep.get('wall_s') or 0.0:.1f}s {rep.get('cycles') or 0}cyc "
-            f"{rep.get('stop') or '-'} {rep.get('reason', '')}",
-            file=stream,
-            flush=True,
-        )
-    return [got[i] for i in range(total)]
+        print(_progress_line(k, total, rep), file=stream, flush=True)
+    return [got[i] for i in sorted(got)]
 
 
 def _work_indexed(item: tuple[int, tuple[Any, ...]]) -> tuple[int, dict[str, Any]]:
@@ -3045,7 +3086,7 @@ def stabilise_dir(
 
     Returns:
         The per-row reports in input order, without the rows themselves; a
-        duplicate's report has ``duplicate_of`` and ``wall_s`` 0.
+        duplicate's report has ``duplicate_of`` and the default timing fields.
     """
     data_dir, out_dir = Path(data_dir), Path(out_dir)
     if optimize and out_dir.exists() and any(out_dir.iterdir()):
@@ -3077,6 +3118,18 @@ def stabilise_dir(
     dup = _dedup(work, alias_map)
     print(f"dedup: {len(dup)} duplicate rows skipped", flush=True)
     todo = [i for i in range(len(work)) if i not in dup]
+    dup_reports = {
+        i: {
+            **TIMING_DEFAULTS,
+            "id": work[i][1].get("id", "?"),
+            "kept": False,
+            "reason": f"duplicate of {dup[i]}",
+            "duplicate_of": dup[i],
+        }
+        for i in sorted(dup)
+    }
+    for k, i in enumerate(dup_reports, start=1):
+        print(_progress_line(k, len(work), dup_reports[i]), flush=True)
     args = [
         (
             work[i][1],
@@ -3101,24 +3154,26 @@ def stabilise_dir(
 
         with mp.get_context("spawn").Pool(jobs) as pool:
             done = _gather_in_order(
-                pool.imap_unordered(_work_indexed, enumerate(args), chunksize=1),
-                len(args),
+                (
+                    (todo[k], r)
+                    for k, r in pool.imap_unordered(
+                        _work_indexed, enumerate(args), chunksize=1
+                    )
+                ),
+                len(work),
+                printed=len(dup),
             )
     else:
-        done = _gather_in_order(((k, _work(a)) for k, a in enumerate(args)), len(args))
+        done = _gather_in_order(
+            ((todo[k], _work(a)) for k, a in enumerate(args)),
+            len(work),
+            printed=len(dup),
+        )
     reports: list[dict[str, Any]] = []
     fresh = iter(done)
-    for i, (_, row) in enumerate(work):
+    for i in range(len(work)):
         if i in dup:
-            reports.append(
-                {
-                    "id": row.get("id", "?"),
-                    "kept": False,
-                    "reason": f"duplicate of {dup[i]}",
-                    "duplicate_of": dup[i],
-                    "wall_s": 0,
-                }
-            )
+            reports.append(dup_reports[i])
         else:
             reports.append(next(fresh))
 

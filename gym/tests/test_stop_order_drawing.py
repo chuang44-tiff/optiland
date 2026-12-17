@@ -398,6 +398,8 @@ def test_stabilise_dir_gives_each_row_its_own_vision_entry(tmp_path, monkeypatch
     src.mkdir(parents=True)
     a, b = tri_row(), tri_row()
     a["id"], b["id"] = "A", "B"
+    # The rows must be different designs: identical ones are deduplicated.
+    b["surfaces"][1]["radius"] = "22.02"
     (src / "x.jsonl").write_text(json.dumps(a) + "\n" + json.dumps(b) + "\n")
     entry = {
         "A": {"stop_kind": "between", "between": ["2", "3"]},

@@ -266,12 +266,16 @@ def test_backstop_stops_after_the_current_round_and_keeps_the_candidates(monkeyp
     assert info["stop"] != "time" and r.calls > 3
 
 
-def test_backstop_is_read_between_rounds_and_cap_wins_a_tie(monkeypatch):
+def test_backstop_is_read_between_rounds_and_time_wins_a_tie(monkeypatch):
     """The first round is always run; a backstop of 0 stops after it. At the
-    cap the stop is ``cap`` even when the time is also up."""
+    cap the stop is ``time`` when the time is also up (amendment 2, item 3:
+    this test used to expect ``cap`` there)."""
     r, cands, info = loop(monkeypatch, FROZEN, max_s=0.0, bump=1.0)
     assert r.calls == 1 and info["stop"] == "time" and len(cands) == 2
     r, cands, info = loop(monkeypatch, FROZEN, max_s=0.0, bump=1.0, max_cycles=10)
+    assert r.calls == 1 and info["stop"] == "time"
+    # Under the backstop the cap is still ``cap``.
+    r, cands, info = loop(monkeypatch, FROZEN, max_s=99.0, bump=1.0, max_cycles=10)
     assert r.calls == 1 and info["stop"] == "cap"
 
 
@@ -722,11 +726,19 @@ def test_two_rows_identical_but_for_id_stabilise_once(monkeypatch, tmp_path, cap
         "reason": "duplicate of US1-ex1",
         "duplicate_of": "US1-ex1",
         "wall_s": 0,
+        "polish_s": 0.0,
+        "cycles": 0,
+        "s_per_cycle": None,
+        "stop": None,
     }
     assert reps[1]["kept"] is True
     out = capsys.readouterr().out
     assert "dedup: 1 duplicate rows skipped" in out
-    assert len([x for x in out.splitlines() if x.startswith("[")]) == 1
+    # Amendment 2, item 5: the duplicate gets its line too (was 1 line).
+    assert [x for x in out.splitlines() if x.startswith("[")] == [
+        "[1/2] US2-ex1 DROP 0s 0cyc - duplicate of US1-ex1",
+        "[2/2] US1-ex1 KEEP 1.5s 20cyc settled ok",
+    ]
     f = tmp_path / "out" / "singlet-doublet" / "singlet-doublet.jsonl"
     assert [json.loads(x)["id"] for x in f.read_text().splitlines()] == ["US1-ex1"]
     assert (
@@ -856,3 +868,390 @@ def test_cli_aliases_option(monkeypatch, tmp_path):
     monkeypatch.setattr(stabilise, "stabilise_dir", fake_dir)
     stabilise.main([str(tmp_path), str(tmp_path / "o"), "--aliases", "A.json"])
     assert seen["aliases"] == "A.json"
+
+
+# ===== amendment 2 =========================================================
+
+TIMING_KEYS = {"wall_s", "polish_s", "cycles", "s_per_cycle", "stop"}
+
+
+def real_work(monkeypatch, r, gate, max_s):
+    """``_work`` that runs the real ``stabilise_row`` (optimize) on the fake
+    rounds and the fake clock, so a real report reaches the directory summary."""
+
+    def work(args):
+        return stabilise_row(
+            args[0],
+            rings=4,
+            gate=gate,
+            optimize=True,
+            max_cycles=160,
+            lens_max_s=max_s,
+            clock=r.clock,
+        )
+
+    monkeypatch.setattr(stabilise, "_work", work)
+
+
+TIMED_OUT = [{"wfe": 3.0, "edge": BAD_EDGE}] + [
+    {"wfe": 3.0 - 0.5 * i, "edge": OK_EDGE} for i in range(1, 30)
+]
+
+
+def assert_time_row(rep, tmp_path, capsys):
+    """The report, summary and printed lines of a timed-out, rejected lens."""
+    assert rep["kept"] is False
+    assert rep["stop"] == "time" and rep["cycles"] == 30
+    assert rep["polish_s"] == 300.0 and rep["s_per_cycle"] == 10.0
+    summ = json.loads((tmp_path / "out" / "stabilise_summary.json").read_text())
+    assert summ["time_backstop_ids"] == [rep["id"]]
+    out = capsys.readouterr().out
+    assert f"time backstop (1): {rep['id']}" in out
+    assert any(
+        x.startswith("[1/1] ") and " 30cyc time " in x for x in out.splitlines()
+    ), out
+
+
+def test_a_timed_out_lens_rejected_by_the_wave_gate_keeps_its_timing(
+    monkeypatch, tmp_path, capsys
+):
+    """Item 1: polish hits the backstop, the pick is over the gate."""
+    r = Rounds(monkeypatch, TIMED_OUT, bump=100.0)
+    real_work(monkeypatch, r, gate=0.5, max_s=250.0)
+    (rep,) = stabilise_dir(write_dir(tmp_path / "in", [singlet()]), tmp_path / "out")
+    assert rep["reason"].startswith("gate:")
+    assert_time_row(rep, tmp_path, capsys)
+
+
+def test_a_timed_out_lens_rejected_by_the_mtf_gate_keeps_its_timing(
+    monkeypatch, tmp_path, capsys
+):
+    """Item 1: the same through the camera MTF gate."""
+    r = Rounds(monkeypatch, TIMED_OUT, bump=100.0)
+    monkeypatch.setattr(
+        stabilise,
+        "camera_mtf",
+        lambda *a, **k: {"ok": False, "axis_mtf10": 0.0, "field07_mtf10": 0.0},
+    )
+    real_work(monkeypatch, r, gate=1e9, max_s=250.0)
+    row = singlet(lens_class="camera")
+    (rep,) = stabilise_dir(write_dir(tmp_path / "in", [row]), tmp_path / "out")
+    assert rep["reason"].startswith("camera MTF gate:")
+    assert_time_row(rep, tmp_path, capsys)
+
+
+def test_settle_needs_a_buildable_polished_round_not_just_the_start(monkeypatch):
+    """Item 2, the audit's replay: buildable start at 1 wave, unbuildable round 1
+    at 1 wave, buildable round 2 at 0.2. Round 2 runs and is the pick."""
+    plan = [
+        {"wfe": 1.0, "edge": OK_EDGE},
+        {"wfe": 1.0, "edge": BAD_EDGE},
+        {"wfe": 0.2, "edge": OK_EDGE},
+        {"wfe": 0.2, "edge": OK_EDGE},
+    ]
+    r, cands, info = loop(monkeypatch, plan)
+    assert r.calls == 3 and info["stop"] == "settled" and info["settled"] is True
+    assert _pick_buildable(cands) is cands[2]
+    # The start stays eligible for the pick when the polish never beats it.
+    plan = [{"wfe": 0.1, "edge": OK_EDGE}] + [{"wfe": 1.0, "edge": OK_EDGE}] * 2
+    r, cands, info = loop(monkeypatch, plan)
+    assert _pick_buildable(cands) is cands[0] and info["stop"] == "settled"
+
+
+def test_time_stop_at_exactly_the_backstop(monkeypatch):
+    """Item 3: 100 s a round, backstop 200 s: elapsed == backstop is ``time``."""
+    plan = [{"wfe": 1.0, "edge": BAD_EDGE}] + [
+        {"wfe": 2.0 - 0.3 * i, "edge": OK_EDGE} for i in range(1, 30)
+    ]
+    r, _, info = loop(monkeypatch, plan, bump=100.0, max_s=200.0)
+    assert r.calls == 2 and info["stop"] == "time"
+    r, _, info = loop(monkeypatch, plan, bump=100.0, max_s=200.5)
+    assert r.calls == 3 and info["stop"] == "time"
+
+
+def test_time_wins_when_it_coincides_with_a_settle(monkeypatch):
+    """Item 3: ``stop == "time"``, and ``settled`` is still the settle rule's."""
+    plan = [{"wfe": 1.0, "edge": BAD_EDGE}, {"wfe": 1.0, "edge": OK_EDGE}]
+    r, cands, info = loop(monkeypatch, plan, bump=1.0, max_s=0.0)
+    assert r.calls == 1 and info["stop"] == "time" and info["settled"] is True
+    assert _pick_buildable(cands) is cands[1]
+
+
+def test_time_wins_when_it_coincides_with_a_stall(monkeypatch):
+    """Item 3: the 5th frozen round is also past the backstop."""
+    r, _, info = loop(monkeypatch, FROZEN, bump=100.0, max_s=500.0, max_cycles=500)
+    assert r.calls == 5 and info["stop"] == "time"
+    r, _, info = loop(monkeypatch, FROZEN, bump=100.0, max_s=501.0, max_cycles=500)
+    assert r.calls == 5 and info["stop"] == "stalled"
+
+
+def test_time_wins_on_the_final_capped_round(monkeypatch):
+    """Item 3: 16 rounds fill the 160-cycle cap; the clock is read on the last."""
+    plan = [{"wfe": 0.9 ** (i // 4), "edge": BAD_EDGE} for i in range(40)]
+    r, _, info = loop(monkeypatch, plan, bump=10.0, max_s=160.0)
+    assert r.calls == 16 and info["stop"] == "time" and info["cycles"] == 160
+
+
+# ----- 4. one timing schema on every row ------------------------------------
+
+
+def test_an_error_row_has_the_whole_timing_schema(monkeypatch):
+    """Item 4: defaults 0.0, 0, None, None next to the real wall time."""
+
+    def boom(*a, **k):
+        raise ValueError("nope")
+
+    monkeypatch.setattr(stabilise, "stabilise_row", boom)
+    rep = stabilise._work((TRIPLET, 4, 2.0, [], None, False, None, None, None, 160))
+    assert set(rep) >= TIMING_KEYS and rep["wall_s"] >= 0.0
+    assert (rep["polish_s"], rep["cycles"]) == (0.0, 0)
+    assert rep["s_per_cycle"] is None and rep["stop"] is None
+
+
+def test_a_stale_record_does_not_leak_into_the_next_error_row(monkeypatch):
+    """Item 4: the per-call record is reset by every ``_work`` call."""
+    stabilise._CALL.timing = {"polish_s": 9.0, "cycles": 99, "stop": "time"}
+
+    def boom(*a, **k):
+        raise ValueError("nope")
+
+    monkeypatch.setattr(stabilise, "stabilise_row", boom)
+    rep = stabilise._work((TRIPLET, 4, 2.0, [], None, False, None, None, None, 160))
+    assert (rep["polish_s"], rep["cycles"], rep["stop"]) == (0.0, 0, None)
+
+
+def test_a_raise_after_the_polish_keeps_the_real_timing_and_stop(monkeypatch):
+    """Item 4: the write-back raises after a timed polish; the error row still
+    has that polish's seconds, cycles and stop."""
+    Rounds(monkeypatch, [{"wfe": 1.0, "edge": OK_EDGE}], sleep=0.01)
+
+    def boom(*a, **k):
+        raise RuntimeError("write-back")
+
+    monkeypatch.setattr(stabilise, "_write_back", boom)
+    rep = stabilise._work((singlet(), 4, 1e9, [], None, True, None, None, None, 160))
+    assert rep["kept"] is False and rep["reason"].startswith("error: RuntimeError")
+    assert set(rep) >= TIMING_KEYS
+    assert rep["stop"] == "settled" and rep["cycles"] == 10
+    assert rep["polish_s"] > 0.0
+    assert rep["s_per_cycle"] * rep["cycles"] == pytest.approx(rep["polish_s"])
+    assert rep["wall_s"] >= rep["polish_s"]
+
+
+def test_a_duplicate_row_has_the_whole_timing_schema(monkeypatch, tmp_path):
+    """Item 4: the duplicate report carries every timing key."""
+    a, b = tiny_rows(1)[0], copy.deepcopy(tiny_rows(1)[0])
+    b["id"] = "US9-ex1"
+    fake_work(monkeypatch)
+    reps = stabilise_dir(dup_dir(tmp_path, [a, b]), tmp_path / "out")
+    dup = next(r for r in reps if "duplicate_of" in r)
+    assert set(dup) >= TIMING_KEYS
+    assert (dup["wall_s"], dup["polish_s"], dup["cycles"]) == (0.0, 0.0, 0)
+    assert dup["s_per_cycle"] is None and dup["stop"] is None
+
+
+# ----- 5. progress lines for duplicates -------------------------------------
+
+
+def test_duplicates_print_a_line_and_completed_rows_keep_their_places(
+    monkeypatch, tmp_path, capsys
+):
+    """Item 5: three rows, the middle one a duplicate, through a pool that
+    completes backwards: one worker call per distinct row, three lines [k/3],
+    reports in input order."""
+    rows = tiny_rows(3)
+    rows[1] = {**copy.deepcopy(rows[0]), "id": "US9-ex1"}
+    seen = []
+    fake_work(monkeypatch, record=seen)
+    monkeypatch.setattr("multiprocessing.get_context", lambda name: FakeCtx())
+    reps = stabilise_dir(dup_dir(tmp_path, rows), tmp_path / "out", jobs=2)
+    assert sorted(seen) == sorted([rows[0]["id"], rows[2]["id"]])
+    assert [r["id"] for r in reps] == [r["id"] for r in rows]
+    assert reps[1]["duplicate_of"] == rows[0]["id"]
+    lines = [x for x in capsys.readouterr().out.splitlines() if x.startswith("[")]
+    assert [x[:5] for x in lines] == ["[1/3]", "[2/3]", "[3/3]"]
+    assert lines[0] == f"[1/3] US9-ex1 DROP 0s 0cyc - duplicate of {rows[0]['id']}"
+
+
+def test_two_identical_rows_give_two_lines_and_one_worker_call(
+    monkeypatch, tmp_path, capsys
+):
+    """Item 5, the brief's exact case."""
+    a = copy.deepcopy(DOUBLET)
+    b = {**copy.deepcopy(DOUBLET), "id": "TEST-doublet-2"}
+    seen = []
+    fake_work(monkeypatch, record=seen)
+    stabilise_dir(dup_dir(tmp_path, [a, b]), tmp_path / "out")
+    lines = [x for x in capsys.readouterr().out.splitlines() if x.startswith("[")]
+    assert len(lines) == 2 and len(seen) == 1
+    assert sum(" DROP 0s 0cyc - duplicate of " in x for x in lines) == 1
+
+
+# ----- 6. identity-free key ---------------------------------------------------
+
+
+def test_design_key_leaves_loader_text_alone_when_the_id_is_its_substring():
+    """Item 6, the audit's collision: the loader's own flag ``stop: PLACEHOLDER
+    at first lens surface`` holds the id ``PLACEHOLDER-ex1``'s text; the key
+    must not depend on that."""
+    base = copy.deepcopy(DOUBLET)
+    for sf in base["surfaces"]:
+        sf.pop("is_stop", None)
+    base["stop"] = {"stated": False}
+    a = {**copy.deepcopy(base), "id": "PLACEHOLDER-ex1"}
+    b = {**copy.deepcopy(base), "id": "US123-ex1"}
+    flags = row_to_design(b).design.flags
+    assert "stop: PLACEHOLDER at first lens surface" in flags
+    assert design_key(a) == design_key(b)
+    assert design_key(a) == design_key({**base, "id": "US123-ex2"})
+
+
+# ----- 7. optimizer errors are not cap hits -----------------------------------
+
+
+def raise_on_call(monkeypatch, n):
+    """Make the ``n``-th ``scoring.optimize`` call (the fakes' own) raise."""
+    real = scoring.optimize
+    calls = {"n": 0}
+
+    def maybe(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == n:
+            raise ValueError("solver blew up")
+        return real(*a, **k)
+
+    monkeypatch.setattr(scoring, "optimize", maybe)
+
+
+def test_a_stabilise_optimizer_error_is_stop_error_with_the_earlier_rounds(
+    monkeypatch,
+):
+    """Item 7: round 2 raises after round 1 was buildable: ``error``, not
+    ``cap``; round 1 is kept and picked; the flag names the exception type."""
+    plan = [{"wfe": 2.0, "edge": BAD_EDGE}, {"wfe": 1.0, "edge": OK_EDGE}]
+    Rounds(monkeypatch, plan)
+    raise_on_call(monkeypatch, 2)
+    rep = run(singlet(), max_rounds=None, max_cycles=500)
+    assert rep["kept"], rep
+    assert rep["stop"] == "error" and rep["cycles"] == 10
+    assert "polish: optimizer error ValueError" in rep["flags"]
+    assert not any("not settled" in f for f in rep["flags"])
+    assert rep["row"]["stabilised"]["optimize"]["chosen_round"] == 1
+
+
+def test_a_stabilise_loop_reports_the_error_in_its_info(monkeypatch):
+    """Item 7, at the loop: ``stop == "error"``, the type in ``info["error"]``."""
+    r = Rounds(monkeypatch, [{"wfe": 2.0, "edge": BAD_EDGE}] * 3)
+    raise_on_call(monkeypatch, 2)
+    start = row_to_design(singlet()).design
+    cands, _, _, info = _optimize_to_buildable(
+        start, 40.0, 4, 0.7, 500, False, clock=r.clock
+    )
+    assert info["stop"] == "error" and info["error"] == "ValueError"
+    assert len(cands) == 2 and info["cycles"] == 10
+
+
+def test_a_task_start_optimizer_error_is_stop_error(monkeypatch, ref):
+    """Item 7: round 2 raises after an unbuildable round 1."""
+    Plan(monkeypatch, FROZEN)
+    raise_on_call(monkeypatch, 2)
+    out = run_polish(ref, totals_const(), max_cycles=500)
+    assert out["stop"] == "error" and len(out["cands"]) == 2 and out["cycles"] == 10
+
+
+def test_task_start_error_reasons(monkeypatch, ref):
+    """Item 7: ``no buildable round (stop: error)``; with a buildable round the
+    existing not-converged reason gets the same tail."""
+
+    def polish(buildable):
+        p = good_polish(ref)
+        p["cands"] = [cand(ref), cand(ref, buildable=buildable)]
+        p["totals"] = [0.5, 0.6]
+        p["converged"] = False
+        p["stop"] = "error"
+        return p
+
+    for buildable, text in (
+        (False, "no buildable round (stop: error)"),
+        (True, f"not converged within {ts_mod.POLISH_MAX_CYCLES} cycles (stop: error)"),
+    ):
+        w = World(monkeypatch, ref, [polish(buildable)], [])
+        with pytest.raises(TaskStartFailed) as err:
+            w.build(max_redraws=0)
+        assert err.value.attempts[0]["reason"] == text
+
+
+# ===== 8. test gaps ============================================================
+
+BACK_TO_BAD = (
+    [{"wfe": 2.0, "edge": BAD_EDGE}]
+    + [{"wfe": 1.0, "edge": OK_EDGE}]
+    + [{"wfe": 1.0 + 0.2 * i, "edge": BAD_EDGE} for i in range(1, 6)]
+    + [{"wfe": 0.2, "edge": OK_EDGE}] * 3
+)
+
+
+def test_stabilise_one_good_round_then_five_bad_ones_does_not_stall(monkeypatch):
+    """Item 8: back to unbuildable with worsening WFE: no stall; the later
+    better round runs and is picked."""
+    r, cands, info = loop(monkeypatch, BACK_TO_BAD, max_cycles=500)
+    assert info["stop"] == "settled" and r.calls == 8
+    assert _pick_buildable(cands) is cands[7]
+
+
+def test_task_start_one_good_round_then_five_bad_ones_does_not_stall(monkeypatch, ref):
+    """Item 8: the same with a falling total."""
+    Plan(monkeypatch, BACK_TO_BAD)
+    totals = [0.9, 1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.8, 0.8, 0.8]
+    out = run_polish(ref, totals, max_cycles=500)
+    assert out["stop"] == "settled" and out["converged"] is True
+    assert len(out["cands"]) == 9 and out["cands"][7]["buildable"]
+
+
+E0 = 0.4  # a rim 0.099 mm short of the 0.5 mm limit (0.499 with the slack)
+
+
+def shortfall_pair():
+    """Two candidates one limit apart; the ``(above, below)`` improvements."""
+    out = []
+    for gain in (1.5e-4, 0.5e-4):
+        edges = {
+            "min_edge_glass": E0 + gain,
+            "min_edge_air": math.nan,
+            "min_center_glass": 5.0,
+            "min_center_air": math.nan,
+        }
+        c0 = {"wfe": 1.0, "efl_rel": 0.0, "edges": {**edges, "min_edge_glass": E0}}
+        c1 = {"wfe": 1.0, "efl_rel": 0.0, "edges": edges}
+        d = _shortfall(c0, 0.3, 0.5) - _shortfall(c1, 0.3, 0.5)
+        n0 = len(stabilise.failed_limits(c0, 0.3, 0.5))
+        n1 = len(stabilise.failed_limits(c1, 0.3, 0.5))
+        out.append((d, n0, n1))
+    return out
+
+
+def test_the_shortfall_arm_alone_has_a_strict_threshold_in_stabilise(monkeypatch):
+    """Item 8: same failed count, WFE frozen; 1.5e-4 of rim gain is progress
+    (stalls at round 3 + 5 = 8), 0.5e-4 is not (stalls at 5)."""
+    (d_hi, a0, a1), (d_lo, b0, b1) = shortfall_pair()
+    assert d_hi > stabilise.STALL_SHORTFALL_MM > d_lo and a0 == a1 == b0 == b1 == 1
+    still = {"wfe": 1.0, "edge": E0}
+    r, _, info = loop(
+        monkeypatch, [still] * 3 + [{**still, "edge": E0 + 1.5e-4}], max_cycles=500
+    )
+    assert info["stop"] == "stalled" and r.calls == 8
+    r, _, info = loop(
+        monkeypatch, [still] * 3 + [{**still, "edge": E0 + 0.5e-4}], max_cycles=500
+    )
+    assert info["stop"] == "stalled" and r.calls == 5
+
+
+def test_the_shortfall_arm_alone_has_a_strict_threshold_in_task_start(monkeypatch, ref):
+    """Item 8: the same pair on the task-start loop (flat totals)."""
+    still = {"wfe": 1.0, "edge": E0}
+    p = Plan(monkeypatch, [still] * 3 + [{**still, "edge": E0 + 1.5e-4}])
+    out = run_polish(ref, totals_const(), max_cycles=500)
+    assert out["stop"] == "stalled" and len(p.budgets) == 8
+    p = Plan(monkeypatch, [still] * 3 + [{**still, "edge": E0 + 0.5e-4}])
+    out = run_polish(ref, totals_const(), max_cycles=500)
+    assert out["stop"] == "stalled" and len(p.budgets) == 5
