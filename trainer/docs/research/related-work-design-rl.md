@@ -109,6 +109,13 @@ Do **not** say "first RL for LLM lens design": OptiAgent is prior. Do **not** sa
 
 So generating a start point is a weak test. The skilled, costly step is the next one: given a known form that falls short, decide *what to change*. That is the decision run 6 trains and measures, which is why our tasks start from real patent designs.
 
+**Thesis (owner 2026-12-17): the model works *with* the optimizer, not instead of it.** A human designer does not compete with DLS. They make the discrete decisions DLS cannot make (add an element here, use this glass area), then let DLS polish. The prior learned work either replaces the optimizer or only picks its starting point:
+- Yow et al. build without one;
+- Côté et al. generate starting points;
+- Lux Lens picks a start from 8 candidates (a learned version of the chart) and never asks whether the pick beats the optimizer working on a default start.
+
+Our loop is the designer's loop: read the Seidel and AOI tables, make one structural change, let the fixed optimizer polish, read again. The measure is the gain over the optimizer alone (arm A0).
+
 Differences from Yow et al. that we can defend: (a) the policy is a language model reading the Seidel and AOI tables, so its choice can be read and used as advice beside a human or a larger agent; (b) it repairs real patent designs, held out by alias-merged patent, rather than building from nothing; (c) it is polychromatic, with glass chosen by Abbe-diagram area, which Yow et al. leave out; (d) the gain is measured against an optimizer-only arm and rule arms, so it can be attributed.
 
 The earlier list below (2026-12-10) still holds where it does not conflict with this. Phrase each as "we found no prior work that ...".
