@@ -191,6 +191,22 @@ machinery built for it carries over (polish fixes, task-start cache, baseline fl
 - **Schedule:** balanced by patent (every patent once per round), lenses cycled within a patent, the removed
   element drawn at random. Steps: decided from the patent count once the set is frozen.
 - Still behind the standing PNG gate: GT sheets of the 85 objectives and seed sheets with the removed element marked.
+- **One element per answer, everywhere (owner 2026-12-16).** The prompt says exactly one element, and the SAME
+  wording is used in training, in the two-step test and in the Claude sidecar. The gym enforces it: an answer that
+  adds more than one element is rejected and scores as a failed try. The prompt never says an element was removed
+  ("add one element to improve this design", not "restore the missing one"), so it fits a build-up as well as a
+  repair, and the model reads the tables instead of hunting for a gap.
+- **Two-step test, run-6 evaluation only, no training change (owner 2026-12-16).** Purpose: check that the add-one
+  skill builds a lens up by repeated calls, where in-progress lenses look further from finished than the training
+  starts. Held-out objectives only. Remove TWO elements; the model adds one, the optimizer polishes, the model sees the
+  new tables and adds another. Report after each step: gap closed (vs the two-removed lens polished with no edits),
+  and whether each pick matches EITHER missing location, and the glass area of the one it matches. Same prompt, same
+  3 rounds per step. If repeated calls fail, run 6b trains on 2-missing starts with still one element added per
+  answer (location matches either missing element; reward = share of the gap closed).
+- **Publication evaluation (owner 2026-12-16, tentative).** Claude Code drives an end-to-end OptiVibe objective
+  design with the 9B as a sidecar advisor ("where should I spend my element budget"). Three arms on the same held-out
+  briefs and element budget: Claude alone; Claude + stock 9B advisor; Claude + trained 9B advisor. Several trials
+  per brief. Claude drives only at inference; nothing it writes becomes training data.
 
 ### Run 6 data and schedule (owner 2026-12-15) -- camera plan, superseded; kept for the later bigger run
 
