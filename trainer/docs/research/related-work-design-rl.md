@@ -41,9 +41,20 @@ A second, fully local literature search (31 sources, 53 claims, 49 supported, 3 
   - we run baselines; they have none;
   - our policy is a language model.
 
-**Côté, Zhang, Menke et al., "Inferring the solution space of microscope objective lenses using deep learning", Optics Express 30(5):6531-6545 (2022).** Title verified from Yow et al.'s reference [8]; the paper itself not read. Also has Zeiss co-authors (Zhang, Menke).
-- Per the review by Nie et al. 2026 (secondhand): it generates "multiple alternative lens sequences with differing numbers of elements and layout configurations from a single input", trained on "34 low-magnification (10–20×), medium-NA (0.15–0.5) designs ... selected from 448 patent entries" plus 7,432 synthetic sequences.
-- **Why it matters:** a learned structural model trained on real patent microscope objectives in 2022, so we cannot claim "first to use patents".
+**Côté, Zhang, Menke, Lalonde, Thibault, "Inferring the solution space of microscope objective lenses using deep learning", Optics Express 30(5):6531-6545 (published 14 Feb 2022), DOI 10.1364/OE.451327. Full text read 2026-12-17** (the owner's PDF). Université Laval with Carl Zeiss AG; Zhang and Menke are also co-authors of Yow et al.
+- **Data:** the microscope-objective database of Zhang & Gross, "Systematic design of microscope objectives" parts I-III, Adv. Opt. Technol. 8(5) (2019): 448 patent entries, 0.5-250×, NA 0.025-1.70. They use **34** of them: 10-20×, NA 0.15-0.5, infinite conjugate, spherical surfaces only. Example patents shown include US6128139, which is **also in our objective set** (gym/docs/stabilise.md, the US6128139-ex2 reference).
+- **Model:** a transformer encoder (deep-learning "lens design extrapolation"). The input is the spec (EPD and HFOV at unit EFL) **plus the lens sequence**; the output is K = 8 full lenses per input (curvatures, thicknesses, glass). **The model does not choose the element count or layout: the sequence is an input.** They enumerate all 7,432 sequences of up to 6 components (singlet, cemented doublet or cemented triplet; 5-10 glass elements; every stop position). The review's "differing numbers of elements" means this enumeration. (Correction to the secondhand note.)
+- **Polychromatic, with continuous glass:** C, d, F and g lines; each glass is a 4-vector of PCA-transformed indices, penalised by its distance to the nearest of 698 Schott and Ohara glasses. A paraxial image solve sets the back distance, and the last curvature is solved.
+- **Training:** unsupervised loss (geometric RMS spot at fields 0 / 0.7 / 1, ray failures, element shape, glass distance, a WD target, TTL ≤ 6 EFL), plus a supervised loss that reproduces the 34 references, plus three structure losses. Structure is measured by the slopes of the paraxial marginal ray (51 samples), so the K branches cover retrofocus, Lister and double-Gauss families. 500k steps, 22 h on one A100; 1 s to infer all 59,456 designs.
+- **Results** (nominal 20×/0.40, HFOV 3.57°, EFL 10 mm): per-branch distributions of on-axis RMS spot (many above the Airy disk; the best near it), WD, and the spot-versus-WD trade-off. The designs are presented as **starting points**. There is no downstream optimizer in the paper, no held-out-patent test in the main text, and no baseline against a designer or optimizer. Ablations are in the supplement (not read). Data not public.
+- **Why it matters:**
+  - It is the "chart" argument in learned form: a map of known objective families (retrofocus, Lister, double Gauss) that hands the designer a starting point.
+  - It used real patent objectives, was polychromatic and handled glass, so we claim none of those as new.
+- **Where we differ:**
+  - we change one thing in an existing design; Côté et al. generate a whole design from spec plus sequence;
+  - our model picks *where* to add an element; their sequence is given;
+  - our glass is a discrete choice of Abbe area, theirs continuous near a catalog glass;
+  - we run optimizer-only and rule baselines on held-out patents; they have none.
 
 **Lux Lens 4B (Fickel and Zhou, project page and GitHub release, verified "Dec 11 2026"; https://yavinfickel.com/work/lux-lens, github.com/yav-fi/lux-lens-4b). Project page and README read 2026-12-17.**
 - Qwen3.5-4B (thinking off), rank-16 LoRA, GRPO, 64 updates, one seed (17), $51.61 of compute.
@@ -93,6 +104,7 @@ Do **not** say "first RL for LLM lens design": OptiAgent is prior. Do **not** sa
 
 **Owner's argument against from-scratch generation (2026-12-17).** A designer does not start from nothing. The standard chart of lens forms by aperture and field (the "bubble chart"; source to cite still to be checked, likely Smith's *Modern Lens Design*) already gives a starting form: a Cooke triplet, a double Gauss, a microscope objective type. From-scratch generators mostly rediscover these forms:
 - Yow et al.'s designs show negative lenses near the stop and low-AOI front surfaces;
+- Côté et al. 2022 explicitly map the known objective families (retrofocus, Lister, double Gauss) and offer them as starting points;
 - Lux Lens's model only *picks* among candidate starting forms, and a rule beats it.
 
 So generating a start point is a weak test. The skilled, costly step is the next one: given a known form that falls short, decide *what to change*. That is the decision run 6 trains and measures, which is why our tasks start from real patent designs.
@@ -273,7 +285,8 @@ Downloaded PDFs (open access, arXiv), in `/home/linuxmachine/optivibe-training/p
 ```
 | 30 | Deep reinforcement learning-based lens design | Yow, Zhang, Nobis, Wong, Menke, Wolleschensky, Török | 2026 | DOI 10.1364/OE.599246 | https://opg.optica.org/oe/fulltext.cfm?uri=oe-34-12-22785 | F | Nearest neighbour: SAC appends elements/air gaps, NA 0.25, no Zemax/DLS (last curvature solved), monochromatic, no baselines |
 | 31 | Microscope objective lens design generation with reinforcement learning | Yow et al. | 2024 | DOI 10.1117/12.3011969 | https://doi.org/10.1117/12.3011969 | S | Same group's earlier RL start points for microscope objectives |
-| 32 | Inferring the solution space of microscope objective lenses using deep learning | Côté, Zhang, Menke, et al. | 2022 | Optics Express 30(5):6531 | (DOI not looked up) | S | Learned element count/layout; 34 designs from 448 patent entries (title from Yow ref [8]) |
+| 32 | Inferring the solution space of microscope objective lenses using deep learning | Côté, Zhang, Menke, Lalonde, Thibault | 2022 | DOI 10.1364/OE.451327 | https://doi.org/10.1364/OE.451327 | F | Transformer: spec + given lens sequence → 8 designs; 34 objectives from 448 patents (Zhang & Gross 2019); polychromatic, continuous glass |
+| 39 | Systematic design of microscope objectives, parts I-III | Zhang, Gross | 2019 | Adv. Opt. Technol. 8(5):313-402 | (not looked up) | S | 448-patent microscope-objective database; possible cross-check for our 85 objectives |
 | 33 | Lux Lens 4B | Fickel, Zhou | 2026 | project page | https://yavinfickel.com/work/lux-lens | A | Fixed-optimizer control: physics heuristic 85.81% beats RL 83.97% |
 | 34 | Automated design of compound lenses with discrete-continuous optimization | CMU imaging group | 2025 | SIGGRAPH Asia 2025 | https://dl.acm.org/doi/abs/10.1145/3757377.3763850 | A | Transdimensional MCMC: add/remove/cement/split moves; glass is future work |
 | 35 | HyperLens: Behavior-Guided Exploration of Optical Design Spaces | (see paper) | 2026 | arXiv:2612.13732 | https://arxiv.org/html/2612.13732v1 | A | Seidel-guided quality-diversity search; glass fixed per run; no structural moves |
