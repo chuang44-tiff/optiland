@@ -203,6 +203,14 @@ machinery built for it carries over (polish fixes, task-start cache, baseline fl
   and whether each pick matches EITHER missing location, and the glass area of the one it matches. Same prompt, same
   3 rounds per step. If repeated calls fail, run 6b trains on 2-missing starts with still one element added per
   answer (location matches either missing element; reward = share of the gap closed).
+- **Audit gate before run 6 (owner 2026-12-16).** After the objectives work lands and before any GPU time:
+  1. **agy deep audit of the gym and trainer code**, out of family. Scope: breakage and add-one move, location and
+     glass matching, tiered reward and clip, Seidel/AOI tables, task-start build and cache, hang drop, schedule,
+     held-out split and aliases. agy runs in a scratch dir; `git status --porcelain` before and after.
+  2. **Fable reviewer as an optical engineer, on the gym.** Does the physics hold: Seidel sums and signs, marginal and
+     chief ray AOI at the three fields, objective orientation and stop, immersion, element removal and insertion
+     (cemented vs air), glass-area match, polish merit and limits, whether a "right" answer is really right.
+  Findings go to the owner; fixes go through the gym session's brief/audit loop. Then the PNG gate, then training.
 - **Publication evaluation (owner 2026-12-16, tentative).** Claude Code drives an end-to-end OptiVibe objective
   design with the 9B as a sidecar advisor ("where should I spend my element budget"). Three arms on the same held-out
   briefs and element budget: Claude alone; Claude + stock 9B advisor; Claude + trained 9B advisor. Several trials
