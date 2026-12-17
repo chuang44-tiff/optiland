@@ -39,6 +39,9 @@ import json
 import math
 import os
 import re
+import shutil
+import sys
+import time
 import warnings
 from dataclasses import replace
 from pathlib import Path
@@ -58,6 +61,8 @@ from optivibe_gym.patent_loader import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from optivibe_gym.design import Design
 
 GATE_WAVES = 2.0
@@ -675,6 +680,12 @@ STAB_MAX_CYCLES = 160
 STAB_SETTLE_TOL = 1e-3
 STAB_REL_FLOOR = 0.05
 STAB_HANG_S = 900.0
+# Owner 2026-12-17: while nothing is buildable, a lens that makes no progress
+# for this many rounds in a row stops (``_round_progress``); the backstop is a
+# per-lens wall-clock cap checked between rounds, keeping the best so far.
+STAB_STALL_ROUNDS = 5
+STAB_LENS_MAX_S = 6 * 3600
+STALL_SHORTFALL_MM = 1e-4
 # Cycles a round of the old ``max_rounds`` setting stood for.
 OLD_ROUND_CYCLES = 20
 EFL_TOLERANCE = 1e-3
@@ -741,6 +752,53 @@ def _violation(
             continue  # no gap of this kind
         edge = edges[f"min_edge_{kind}"]
         if not math.isfinite(edge):  # nan or +-inf: the rim is unknown
+            return math.inf
+        floor = edge_min_glass if kind == "glass" else edge_min_air
+        total += max(0.0, floor - tol - edge)
+    centre = edges["min_center_glass"]
+    if not math.isnan(centre):
+        total += max(0.0, t_min - centre)
+    air = edges["min_center_air"]
+    if not math.isnan(air):
+        total += max(0.0, center_min_air - tol - air)
+    return total
+
+
+def _shortfall(
+    cand: dict[str, Any],
+    t_min: float,
+    edge_min_glass: float = 0.0,
+    edge_min_air: float = 0.0,
+    center_min_air: float = 0.0,
+    tol: float = EDGE_TOLERANCE_MM,
+) -> float:
+    """``_violation`` without the WFE test: how far the limits are from met.
+
+    Sums the same EFL, edge-glass, edge-air, centre-glass and centre-air terms
+    as ``_violation`` but does not return inf because the WFE is not finite (a
+    lens that does not trace can still have its rims move).
+
+    Args:
+        cand: The candidate (``efl_rel``, ``edges``; ``wfe`` is not read).
+        t_min: Thinnest glass centre.
+        edge_min_glass: Least glass rim thickness.
+        edge_min_air: Least internal air rim thickness.
+        center_min_air: Least internal air centre thickness.
+        tol: Slack on the rim and air-centre limits.
+
+    Returns:
+        The summed shortfall; inf only when ``efl_rel`` or an edge of a kind
+        the lens has is not finite.
+    """
+    if not math.isfinite(cand["efl_rel"]):
+        return math.inf
+    total = max(0.0, abs(cand["efl_rel"]) - EFL_TOLERANCE)
+    edges = cand["edges"]
+    for kind in ("glass", "air"):
+        if math.isnan(edges[f"min_center_{kind}"]):
+            continue  # no gap of this kind
+        edge = edges[f"min_edge_{kind}"]
+        if not math.isfinite(edge):
             return math.inf
         floor = edge_min_glass if kind == "glass" else edge_min_air
         total += max(0.0, floor - tol - edge)
@@ -853,6 +911,82 @@ def _settled(prev: float, new: float) -> bool:
     return abs(new - prev) / max(prev, STAB_REL_FLOOR) < STAB_SETTLE_TOL
 
 
+def _limits_progress(
+    prev: dict[str, Any],
+    new: dict[str, Any],
+    t_min: float,
+    edge_min_glass: float = 0.0,
+    edge_min_air: float = 0.0,
+    center_min_air: float = 0.0,
+    tol: float = EDGE_TOLERANCE_MM,
+) -> bool:
+    """Whether the buildable limits got closer between two rounds.
+
+    True when the shortfall (``_shortfall``) shrank by more than
+    ``STALL_SHORTFALL_MM``, or fewer limits fail (``failed_limits``). It does not
+    read the wavefront error, so rims that move under an untraceable lens count.
+
+    Args:
+        prev: The earlier round's candidate.
+        new: The later round's candidate.
+        t_min: Thinnest glass centre.
+        edge_min_glass: Least glass rim thickness.
+        edge_min_air: Least internal air rim thickness.
+        center_min_air: Least internal air centre thickness.
+        tol: Slack on the rim and air-centre limits.
+
+    Returns:
+        True when either limit arm shows progress.
+    """
+    mins = (edge_min_glass, edge_min_air, center_min_air)
+    p_sf = _shortfall(prev, t_min, *mins, tol=tol)
+    n_sf = _shortfall(new, t_min, *mins, tol=tol)
+    if p_sf - n_sf > STALL_SHORTFALL_MM:  # inf - finite is progress; inf - inf is nan
+        return True
+    return len(failed_limits(new, t_min, *mins, tol=tol)) < len(
+        failed_limits(prev, t_min, *mins, tol=tol)
+    )
+
+
+def _round_progress(
+    prev: dict[str, Any],
+    new: dict[str, Any],
+    t_min: float,
+    edge_min_glass: float = 0.0,
+    edge_min_air: float = 0.0,
+    center_min_air: float = 0.0,
+    tol: float = EDGE_TOLERANCE_MM,
+) -> bool:
+    """Whether a polish round made progress over the round before it.
+
+    Progress is any of: the wavefront error improved (the new one is finite and
+    the previous was not, or it fell by more than ``STAB_SETTLE_TOL`` of
+    ``max(prev, STAB_REL_FLOOR)``); the shortfall shrank by more than
+    ``STALL_SHORTFALL_MM``; fewer limits fail (``_limits_progress``).
+
+    Args:
+        prev: The earlier round's candidate.
+        new: The later round's candidate.
+        t_min: Thinnest glass centre.
+        edge_min_glass: Least glass rim thickness.
+        edge_min_air: Least internal air rim thickness.
+        center_min_air: Least internal air centre thickness.
+        tol: Slack on the rim and air-centre limits.
+
+    Returns:
+        True when the round counts as progress.
+    """
+    p_wfe, n_wfe = prev["wfe"], new["wfe"]
+    if math.isfinite(n_wfe) and (
+        not math.isfinite(p_wfe)
+        or (p_wfe - n_wfe) / max(p_wfe, STAB_REL_FLOOR) > STAB_SETTLE_TOL
+    ):
+        return True
+    return _limits_progress(
+        prev, new, t_min, edge_min_glass, edge_min_air, center_min_air, tol
+    )
+
+
 def _optimize_to_buildable(
     start: Design,
     target: float,
@@ -862,6 +996,8 @@ def _optimize_to_buildable(
     has_asph: bool,
     held_gaps: tuple[int, ...] = (),
     limit_scale: float = 1.0,
+    max_s: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> tuple[list[dict[str, Any]], Any, list[str], dict[str, Any]]:
     """Chain polish rounds from ``start``; every round is a candidate.
 
@@ -870,7 +1006,11 @@ def _optimize_to_buildable(
     has settled (a buildable candidate exists and two consecutive rounds'
     wavefront errors differ by under ``STAB_SETTLE_TOL``, see ``_settled``),
     at ``max_cycles``, or when a round hangs. While nothing is buildable it
-    keeps going until the cap. A worse round does not end it.
+    keeps going, but ``STAB_STALL_ROUNDS`` rounds in a row without progress
+    (``_round_progress``) end it (``stop == "stalled"``); once any round after
+    the start is buildable the stall count no longer matters. A worse round does
+    not end it. After each round the checks run in this order: settled, stalled,
+    time (``max_s`` seconds of ``clock`` since the call began), cap.
 
     Args:
         start: The design to polish.
@@ -882,12 +1022,19 @@ def _optimize_to_buildable(
         held_gaps: Indices (into ``start.surfaces``) of the surfaces whose
             thickness the polish keeps at its start.
         limit_scale: The buildable limits are divided by this (``table_limits``).
+        max_s: Per-lens time backstop in seconds; None means
+            ``STAB_LENS_MAX_S`` (read at call time).
+        clock: Monotonic clock in seconds (tests pass a fake).
 
     Returns:
         The candidates (index 0 is ``start``), the limits that applied, the
         variable kinds the polish problem installed (empty when no round ran),
-        and ``{"settled": bool, "cycles": int, "hang": int | None}``: cycles
-        counted as requested, ``hang`` the index the hung round would have had.
+        and ``{"settled": bool, "cycles": int, "hang": int | None, "stop": str,
+        "stall_rounds": int}``: cycles counted as requested,
+        ``hang`` the index the hung round would have had, ``stop`` one of
+        ``settled``, ``stalled``, ``cap``, ``hang``, ``time``. A round that
+        raises any other exception ends the loop as ``cap`` (there is no other
+        stop name).
         A hang (``scoring.MeasureHang`` or the time limit's own timeout, each
         round under ``scoring.time_limit(STAB_HANG_S)``) only ends the loop; it
         is never scored. Which surfaces vary their conic is decided once, by
@@ -895,6 +1042,8 @@ def _optimize_to_buildable(
     """
     from optivibe_gym import scoring
 
+    t_start = clock()
+    backstop = STAB_LENS_MAX_S if max_s is None else max_s
     lim = table_limits(limit_scale)
     cfg = scoring.PolishConfig(
         edge_limits=True,
@@ -924,6 +1073,9 @@ def _optimize_to_buildable(
     cycles = 0
     settled = False
     hang: int | None = None
+    stop = "cap"
+    stalled = 0
+    mins = (lim["edge_min_glass"], lim["edge_min_air"], lim["center_min_air"])
     while cycles < max_cycles:
         n = min(STAB_ROUND_CYCLES, max_cycles - cycles)
         try:
@@ -931,6 +1083,7 @@ def _optimize_to_buildable(
                 cur = scoring.optimize(cur, target, replace(cfg, opt_iters=n), limits)
         except (scoring.MeasureHang, scoring._Timeout):
             hang = len(cands)
+            stop = "hang"
             break
         except Exception:  # noqa: BLE001 - keep what the earlier rounds found
             break
@@ -949,8 +1102,34 @@ def _optimize_to_buildable(
             cands[-2]["wfe"], cands[-1]["wfe"]
         ):
             settled = True
+            stop = "settled"
             break
-    return cands, limits, varied, {"settled": settled, "cycles": cycles, "hang": hang}
+        # Stall rule: only while no round after the start is buildable.
+        if not any(c["buildable"] for c in cands[1:]):
+            if _round_progress(
+                cands[-2], cands[-1], limits.glass_t_min, *mins, **tol_kw
+            ):
+                stalled = 0
+            else:
+                stalled += 1
+                if stalled >= STAB_STALL_ROUNDS:
+                    stop = "stalled"
+                    break
+        if cycles < max_cycles and clock() - t_start >= backstop:
+            stop = "time"
+            break
+    return (
+        cands,
+        limits,
+        varied,
+        {
+            "settled": settled,
+            "cycles": cycles,
+            "hang": hang,
+            "stop": stop,
+            "stall_rounds": STAB_STALL_ROUNDS,
+        },
+    )
 
 
 def stop_fraction(design: Design, stop: int) -> float | None:
@@ -2188,7 +2367,7 @@ def scan_stop_fraction(
     return trials[best["requested"]], scan
 
 
-def stabilise_row(
+def _stabilise_row(
     row: dict[str, Any],
     rings: int = 6,
     gate: float = GATE_WAVES,
@@ -2200,8 +2379,10 @@ def stabilise_row(
     hold_front_gap: bool = False,
     stop_vision: dict[str, Any] | None = None,
     max_cycles: int = STAB_MAX_CYCLES,
+    lens_max_s: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
-    """Stabilise one row.
+    """Stabilise one row (the body of ``stabilise_row``, without its timing).
 
     Args:
         row: The parsed JSON row.
@@ -2415,11 +2596,33 @@ def stabilise_row(
         cycle_cap = (
             OLD_ROUND_CYCLES * max_rounds if max_rounds is not None else max_cycles
         )
+        t_polish = clock()
         cands, limits, varied, loop = _optimize_to_buildable(
-            final, target, rings, vignetting, cycle_cap, has_asph, held, limit_scale
+            final,
+            target,
+            rings,
+            vignetting,
+            cycle_cap,
+            has_asph,
+            held,
+            limit_scale,
+            lens_max_s,
+            clock,
         )
+        # Timing fields go in the report only, never in the written row.
+        polish_s = clock() - t_polish
+        timing = {
+            "polish_s": polish_s,
+            "cycles": loop["cycles"],
+            "s_per_cycle": polish_s / loop["cycles"] if loop["cycles"] else None,
+            "stop": loop["stop"],
+        }
         if loop["hang"] is not None:
             flags.append(f"polish: hang in round {loop['hang']}")
+        elif loop["stop"] == "time":
+            flags.append("polish: time backstop reached, best so far kept")
+        elif loop["stop"] == "stalled":
+            flags.append(f"polish: no progress in {STAB_STALL_ROUNDS} rounds")
         elif not loop["settled"]:
             flags.append(f"polish: not settled within {cycle_cap} cycles")
         by_round = [_round_detail(c, stop) for c in cands]
@@ -2436,6 +2639,7 @@ def stabilise_row(
                 "settled": loop["settled"],
                 "cycles": loop["cycles"],
                 "hang": loop["hang"] is not None,
+                **timing,
                 "limit_scale": limit_scale,
                 **({**scan_record, "stop_fraction_final": None} if scan_record else {}),
                 "by_round": by_round,
@@ -2573,8 +2777,76 @@ def stabilise_row(
     if opt_info is not None:
         out["stabilised"]["optimize"] = opt_info
         report["optimize"] = opt_info
+        report.update(timing)
     report.update(kept=True, reason="ok", row=out)
     return report
+
+
+def stabilise_row(
+    row: dict[str, Any],
+    rings: int = 6,
+    gate: float = GATE_WAVES,
+    notes: list[str] | None = None,
+    vignetting: float | None = None,
+    optimize: bool = False,
+    max_rounds: int | None = None,
+    stop_reread: dict[str, Any] | None = None,
+    hold_front_gap: bool = False,
+    stop_vision: dict[str, Any] | None = None,
+    max_cycles: int = STAB_MAX_CYCLES,
+    lens_max_s: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """Stabilise one row, and time it.
+
+    Every argument but the last two is the one ``_stabilise_row`` documents
+    (the same meaning, the same defaults).
+
+    Args:
+        row: The parsed JSON row.
+        rings: Rays (rings) per wavefront evaluation.
+        gate: Highest RMS wavefront error kept, in waves.
+        notes: The row's entries from the class's ``notes.jsonl``.
+        vignetting: Pupil fraction of the clear apertures; None traces unclipped.
+        optimize: Also optimize the lens to buildable.
+        max_rounds: Deprecated: ``max_cycles = 20 * max_rounds``.
+        stop_reread: The agreed stop re-read entry (optimize mode).
+        hold_front_gap: Keep the stop's gap to the first lens (comparison run).
+        stop_vision: The agreed patent-drawing stop entry (optimize mode).
+        max_cycles: Most polish cycles in optimize mode.
+        lens_max_s: Per-lens time backstop in seconds, checked between polish
+            rounds; None means ``STAB_LENS_MAX_S`` (6 hours).
+        clock: Monotonic clock (tests pass a fake).
+
+    Returns:
+        The row's report (see ``_stabilise_row``) plus ``wall_s`` (the whole
+        call), ``polish_s`` (time inside the polish loop, 0.0 when none ran),
+        ``cycles``, ``s_per_cycle`` (None when no cycle ran) and ``stop`` (None
+        when no polish ran, else ``settled``, ``stalled``, ``cap``, ``hang`` or
+        ``time``).
+    """
+    t0 = clock()
+    rep = _stabilise_row(
+        row,
+        rings,
+        gate,
+        notes,
+        vignetting,
+        optimize,
+        max_rounds,
+        stop_reread,
+        hold_front_gap,
+        stop_vision,
+        max_cycles,
+        lens_max_s,
+        clock,
+    )
+    rep["wall_s"] = clock() - t0
+    rep.setdefault("polish_s", 0.0)
+    rep.setdefault("cycles", 0)
+    rep.setdefault("s_per_cycle", None)
+    rep.setdefault("stop", None)
+    return rep
 
 
 def _work(
@@ -2584,6 +2856,7 @@ def _work(
     kw: dict[str, Any] = {} if vision is None else {"stop_vision": vision}
     if len(args) > 9 and args[9] != STAB_MAX_CYCLES:
         kw["max_cycles"] = args[9]
+    t0 = time.monotonic()
     try:
         return stabilise_row(
             row,
@@ -2602,7 +2875,126 @@ def _work(
             "id": rid,
             "kept": False,
             "reason": f"error: {type(exc).__name__}: {exc}",
+            "wall_s": time.monotonic() - t0,
         }
+
+
+def _patent_number(rid: str) -> str:
+    """The patent number of a row id: the part before ``-ex``."""
+    return rid.split("-ex")[0]
+
+
+def design_key(row: dict[str, Any]) -> str | None:
+    """sha256 dedup key of a row's printed design; None if the row does not build.
+
+    The key is ``task_start.reference_sha256`` of ``row_to_design(row).design``
+    with the row id and the patent number cleared wherever the design's text
+    holds them (the design's own ``repr`` holds neither; its flags could), so
+    two rows that differ only in id or patent number get the same key.
+
+    Args:
+        row: The parsed JSON row, as printed (nothing re-marked or rescaled).
+
+    Returns:
+        64 hex characters, or None when the row does not load.
+    """
+    from optivibe_gym.task_start import reference_sha256
+
+    try:
+        design = row_to_design(row).design
+    except Exception:  # noqa: BLE001 - a row that does not build has no key
+        return None
+    rid = str(row.get("id", ""))
+    names = [n for n in (rid, _patent_number(rid)) if n]
+    if any(n in repr(design) for n in names):
+        # Longest first: the id contains the patent number.
+        names.sort(key=len, reverse=True)
+
+        def clear(text: str) -> str:
+            for n in names:
+                text = text.replace(n, "")
+            return text
+
+        design = replace(design, flags=[clear(f) for f in design.flags])
+    return reference_sha256(design)
+
+
+def _dedup(
+    work: list[tuple[Path, dict[str, Any]]],
+    aliases: dict[str, str] | None = None,
+) -> dict[int, str]:
+    """Which rows of ``work`` are duplicates of another, and of whom.
+
+    Rows with the same ``design_key`` form a group; one canonical row stays:
+    with ``aliases`` (publication number -> granted number) the rows whose
+    patent number is an alias target are preferred, then the smallest id.
+    Rows without a key (they do not build) are never duplicates.
+
+    Args:
+        work: ``(path, row)`` pairs in input order.
+        aliases: The ``patent_aliases.json`` mapping, or None.
+
+    Returns:
+        ``{index in work: id of the canonical row}`` for every duplicate.
+    """
+    granted = set((aliases or {}).values())
+    groups: dict[str, list[int]] = {}
+    for i, (_, row) in enumerate(work):
+        key = design_key(row)
+        if key is not None:
+            groups.setdefault(key, []).append(i)
+    dup: dict[int, str] = {}
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        ids = {i: str(work[i][1].get("id", "?")) for i in members}
+        canon = min(
+            members,
+            key=lambda i: (_patent_number(ids[i]) not in granted, ids[i]),
+        )
+        for i in members:
+            if i != canon:
+                dup[i] = ids[canon]
+    return dup
+
+
+def _gather_in_order(
+    results: Any,
+    total: int,
+    out: Any = None,
+) -> list[dict[str, Any]]:
+    """Collect ``(index, report)`` pairs in any order; print a line per report.
+
+    The line is ``[k/N] <id> KEEP|DROP <wall_s>s <cycles>cyc <stop> <reason>``,
+    flushed, as each report arrives.
+
+    Args:
+        results: Iterable of ``(index, report)``, in completion order.
+        total: How many reports to expect (the ``N`` of the line).
+        out: Stream for the lines (default ``sys.stdout``).
+
+    Returns:
+        The reports in index order.
+    """
+    stream = sys.stdout if out is None else out
+    got: dict[int, dict[str, Any]] = {}
+    for k, (i, rep) in enumerate(results, start=1):
+        got[i] = rep
+        print(
+            f"[{k}/{total}] {rep.get('id', '?')} "
+            f"{'KEEP' if rep.get('kept') else 'DROP'} "
+            f"{rep.get('wall_s') or 0.0:.1f}s {rep.get('cycles') or 0}cyc "
+            f"{rep.get('stop') or '-'} {rep.get('reason', '')}",
+            file=stream,
+            flush=True,
+        )
+    return [got[i] for i in range(total)]
+
+
+def _work_indexed(item: tuple[int, tuple[Any, ...]]) -> tuple[int, dict[str, Any]]:
+    """``_work`` that carries its input index (for ``imap_unordered``)."""
+    i, args = item
+    return i, _work(args)
 
 
 def stabilise_dir(
@@ -2617,8 +3009,15 @@ def stabilise_dir(
     stop_reread: str | Path | None = None,
     stop_vision: str | Path | None = None,
     max_cycles: int = STAB_MAX_CYCLES,
+    aliases: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     """Stabilise every class file under ``data_dir`` into ``out_dir``.
+
+    Rows whose printed design is the same (``design_key``) are stabilised once
+    (the canonical row, see ``_dedup``); the others get a ``duplicate of``
+    report and no output row. A line per finished lens is printed. A summary
+    ``stabilise_summary.json`` (counts, the ids stopped by the time backstop)
+    is written beside ``stabilise_report.json``, which stays a list.
 
     Args:
         data_dir: Dataset root (one folder per class, ``<class>.jsonl`` inside).
@@ -2640,9 +3039,13 @@ def stabilise_dir(
         stop_vision: Path of the JSON of the patent-drawing stop readings
             (``stop_reread.py`` format plus ``source``); its agreed entries
             place the stop after the stated sources (optimize mode only).
+        aliases: Path of a ``patent_aliases.json`` (publication number ->
+            granted number); a duplicate group keeps the granted row. The
+            file is copied verbatim to ``<out_dir>/patent_aliases.json``.
 
     Returns:
-        The per-row reports, without the rows themselves.
+        The per-row reports in input order, without the rows themselves; a
+        duplicate's report has ``duplicate_of`` and ``wall_s`` 0.
     """
     data_dir, out_dir = Path(data_dir), Path(out_dir)
     if optimize and out_dir.exists() and any(out_dir.iterdir()):
@@ -2667,28 +3070,57 @@ def stabilise_dir(
     if stop_vision is not None:
         with open(stop_vision, encoding="utf-8") as fh:
             vision = json.load(fh)
+    alias_map: dict[str, str] | None = None
+    if aliases is not None:
+        with open(aliases, encoding="utf-8") as fh:
+            alias_map = json.load(fh)
+    dup = _dedup(work, alias_map)
+    print(f"dedup: {len(dup)} duplicate rows skipped", flush=True)
+    todo = [i for i in range(len(work)) if i not in dup]
     args = [
         (
-            row,
+            work[i][1],
             rings,
             gate,
-            notes.get(row.get("id", ""), []),
+            notes.get(work[i][1].get("id", ""), []),
             vignetting,
             optimize,
             max_rounds,
-            {row["id"]: vision[row["id"]]} if row.get("id") in vision else None,
-            {row["id"]: reread[row["id"]]} if row.get("id") in reread else None,
+            {work[i][1]["id"]: vision[work[i][1]["id"]]}
+            if work[i][1].get("id") in vision
+            else None,
+            {work[i][1]["id"]: reread[work[i][1]["id"]]}
+            if work[i][1].get("id") in reread
+            else None,
             max_cycles,
         )
-        for _, row in work
+        for i in todo
     ]
     if jobs > 1:
         import multiprocessing as mp
 
         with mp.get_context("spawn").Pool(jobs) as pool:
-            reports = pool.map(_work, args, chunksize=1)
+            done = _gather_in_order(
+                pool.imap_unordered(_work_indexed, enumerate(args), chunksize=1),
+                len(args),
+            )
     else:
-        reports = [_work(a) for a in args]
+        done = _gather_in_order(((k, _work(a)) for k, a in enumerate(args)), len(args))
+    reports: list[dict[str, Any]] = []
+    fresh = iter(done)
+    for i, (_, row) in enumerate(work):
+        if i in dup:
+            reports.append(
+                {
+                    "id": row.get("id", "?"),
+                    "kept": False,
+                    "reason": f"duplicate of {dup[i]}",
+                    "duplicate_of": dup[i],
+                    "wall_s": 0,
+                }
+            )
+        else:
+            reports.append(next(fresh))
 
     by_file: dict[Path, list[dict[str, Any]]] = {}
     for (path, _), rep in zip(work, reports, strict=True):
@@ -2701,8 +3133,22 @@ def stabilise_dir(
         with open(target, "w", encoding="utf-8") as fh:
             for r in rows:
                 fh.write(json.dumps(r) + "\n")
+    out_dir.mkdir(parents=True, exist_ok=True)
     with open(out_dir / "stabilise_report.json", "w", encoding="utf-8") as fh:
         json.dump(reports, fh, indent=1)
+    time_ids = [r["id"] for r in reports if r.get("stop") == "time"]
+    summary = {
+        "rows": len(reports),
+        "kept": sum(bool(r.get("kept")) for r in reports),
+        "duplicates_skipped": len(dup),
+        "time_backstop_ids": time_ids,
+    }
+    with open(out_dir / "stabilise_summary.json", "w", encoding="utf-8") as fh:
+        json.dump(summary, fh, indent=1)
+    if time_ids:
+        print(f"time backstop ({len(time_ids)}): {', '.join(time_ids)}", flush=True)
+    if aliases is not None:
+        shutil.copyfile(aliases, out_dir / "patent_aliases.json")
     return reports
 
 
@@ -2754,6 +3200,13 @@ def main(argv: list[str] | None = None) -> None:
         "each entry with a source: 'drawn stop' or 'chief ray'); its agreed "
         "entries place the stop after the table, the re-read and the text",
     )
+    ap.add_argument(
+        "--aliases",
+        metavar="FILE",
+        default=None,
+        help="patent_aliases.json (publication -> granted number): a duplicate "
+        "design keeps the granted row; the file is copied to the output dir",
+    )
     a = ap.parse_args(argv)
     for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         os.environ.setdefault(var, "1")
@@ -2766,6 +3219,8 @@ def main(argv: list[str] | None = None) -> None:
         extra["stop_reread"] = a.stop_reread
     if a.stop_vision:
         extra["stop_vision"] = a.stop_vision
+    if a.aliases:
+        extra["aliases"] = a.aliases
     reports = stabilise_dir(
         a.data_dir, a.out_dir, a.jobs, a.gate, a.rings, a.vignetting, **extra
     )

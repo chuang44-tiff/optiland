@@ -162,9 +162,11 @@ def test_the_relative_floor_of_005_is_applied(monkeypatch):
 
 def test_it_never_settles_while_nothing_is_buildable(monkeypatch):
     """Equal WFE pairs while unbuildable keep going; it settles once one exists."""
-    s, cands, info = loop(monkeypatch, [1.0], buildable=[False] * 6 + [True])
-    assert s.calls == 6 and info["settled"]  # round 6 is the first buildable
-    assert [c["buildable"] for c in cands] == [False] * 6 + [True]
+    # Brief 2026-12-17: 5 unbuildable rounds in a row without progress stop the
+    # loop, so the first buildable round comes at round 4 here (was 6).
+    s, cands, info = loop(monkeypatch, [1.0], buildable=[False] * 4 + [True])
+    assert s.calls == 4 and info["settled"]  # round 4 is the first buildable
+    assert [c["buildable"] for c in cands] == [False] * 4 + [True]
 
 
 def test_the_cap_is_160_cycles_of_10_and_a_short_last_round(monkeypatch):
@@ -173,7 +175,13 @@ def test_the_cap_is_160_cycles_of_10_and_a_short_last_round(monkeypatch):
     s, cands, info = loop(
         monkeypatch, [1.0 / (k + 1) for k in range(40)], buildable=[False]
     )
-    assert s.calls == 16 and info == {"settled": False, "cycles": 160, "hang": None}
+    assert s.calls == 16 and info == {
+        "settled": False,
+        "cycles": 160,
+        "hang": None,
+        "stop": "cap",
+        "stall_rounds": 5,
+    }
     assert s.iters == [10] * 16
     s, cands, info = loop(monkeypatch, [1.0, 0.5, 0.2, 0.1], [False], max_cycles=25)
     assert s.iters == [10, 10, 5] and info["cycles"] == 25

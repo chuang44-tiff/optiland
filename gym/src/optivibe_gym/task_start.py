@@ -45,6 +45,7 @@ from optivibe_gym.perturb import STRUCTURAL, NotApplicable, perturb, rng_for
 from optivibe_gym.stabilise import (
     OPT_VIGNETTING,
     _candidate,
+    _limits_progress,
     _round_detail,
     table_limits,
 )
@@ -64,6 +65,10 @@ CONVERGE_TOL = 1e-3
 MAX_REDRAWS = 8
 POLISH_ROUND_CYCLES = 10
 POLISH_MAX_CYCLES = 500
+# While no polished round is buildable, this many rounds in a row without
+# progress (``_total_progress`` or ``stabilise._limits_progress``) end the
+# polish (owner 2026-12-17).
+POLISH_STALL_ROUNDS = 5
 REL_FLOOR = 0.05
 FLOOR_TOTAL = -1.0
 
@@ -431,6 +436,28 @@ def _polish_cfg(
     )
 
 
+def _total_progress(prev: float | None, new: float | None, tol: float) -> bool:
+    """Whether the score total rose between two rounds (this loop's arm 1).
+
+    The same comparison as ``_rel_change`` but one-sided: the total is better
+    when higher, so ``(new - prev) / max(abs(prev), REL_FLOOR) > tol``.
+
+    Args:
+        prev: The earlier round's total, or None when it did not measure.
+        new: The later round's total, or None.
+        tol: The converge tolerance.
+
+    Returns:
+        True when ``new`` is finite and ``prev`` is not, or ``new`` is more
+        than ``tol`` (relative, floored) above ``prev``.
+    """
+    if new is None or not math.isfinite(new):
+        return False
+    if prev is None or not math.isfinite(prev):
+        return True
+    return _rel_change(prev, new) > tol
+
+
 def polish_held_stop(
     broken: Design,
     reference: Design,
@@ -482,8 +509,15 @@ def polish_held_stop(
 
     Returns:
         ``cands`` (index 0 is ``broken``), ``totals`` (per candidate, or None),
-        ``converged``, ``last_rel_change`` (signed, floored) and ``cycles``
-        (cycles run).
+        ``converged``, ``last_rel_change`` (signed, floored), ``cycles``
+        (cycles run), ``stop`` (``settled``, ``stalled``, ``cap`` or ``hang``)
+        and ``stall_rounds``. While no polished round is buildable,
+        ``POLISH_STALL_ROUNDS`` rounds in a row without progress
+        (``_total_progress``: the total rose; ``stabilise._limits_progress``)
+        end the loop as ``stalled``; once one is buildable only the converge
+        rule applies. A round whose optimizer raises a hang ends the loop as
+        ``hang``; any other exception ends it as ``cap`` (no other stop name
+        exists).
     """
     max_cycles, round_cycles = _alias_cycles(
         max_cycles, round_cycles, max_rounds, polish_iters
@@ -508,12 +542,18 @@ def polish_held_stop(
     ]
     totals: list[float | None] = [score_total(broken)]
     converged, last = False, None
+    stop = "cap"
+    stalled = 0
+    mins = (cfg.edge_min_glass, cfg.edge_min_air, cfg.center_min_air)
     cur = broken
     cycles = 0
     while cycles < max_cycles:
         n = min(round_cycles, max_cycles - cycles)
         try:
             cur = scoring.optimize(cur, target, replace(cfg, opt_iters=n), limits)
+        except scoring.MeasureHang:
+            stop = "hang"
+            break
         except Exception:  # noqa: BLE001 - keep what the earlier rounds found
             break
         cycles += n
@@ -523,20 +563,36 @@ def polish_held_stop(
             )
         )
         totals.append(score_total(cur))
-        prev, new = totals[-2], totals[-1]
-        if prev is None or new is None:
-            continue
-        last = _rel_change(prev, new)
         buildable = any(c["buildable"] for c in cands[1:])
-        if buildable and abs(last) < converge_tol:
-            converged = True
-            break
+        prev, new = totals[-2], totals[-1]
+        if prev is not None and new is not None:
+            last = _rel_change(prev, new)
+            if buildable and abs(last) < converge_tol:
+                converged = True
+                stop = "settled"
+                break
+        # Stall rule: only while no polished round is buildable (a round whose
+        # total is None still counts: its candidate is compared all the same).
+        if not buildable:
+            if _total_progress(totals[-2], totals[-1], converge_tol) or (
+                _limits_progress(
+                    cands[-2], cands[-1], limits.glass_t_min, *mins, **tol_kw
+                )
+            ):
+                stalled = 0
+            else:
+                stalled += 1
+                if stalled >= POLISH_STALL_ROUNDS:
+                    stop = "stalled"
+                    break
     return {
         "cands": cands,
         "totals": totals,
         "converged": converged,
         "last_rel_change": last,
         "cycles": cycles,
+        "stop": stop,
+        "stall_rounds": POLISH_STALL_ROUNDS,
     }
 
 
@@ -683,7 +739,16 @@ def build_task_start(
             reject(attempt, "polish ran no round", log)
             continue
         if not any(c["buildable"] for c in cands[1:]):
-            reject(attempt, "no buildable round", log)
+            # A stalled polish takes the cap path (same reason, same redraw);
+            # only the stop text tells them apart.
+            stop = polish.get("stop")
+            reject(
+                attempt,
+                "no buildable round"
+                if stop is None
+                else f"no buildable round (stop: {stop})",
+                log,
+            )
             continue
         if not polish["converged"]:
             reject(attempt, f"not converged within {max_cycles} cycles", log)
@@ -766,6 +831,7 @@ __all__ = [
     "MAX_REDRAWS",
     "POLISH_MAX_CYCLES",
     "POLISH_ROUND_CYCLES",
+    "POLISH_STALL_ROUNDS",
     "REL_FLOOR",
     "SCHEMA_VERSION",
     "NotApplicable",

@@ -265,7 +265,20 @@ class CountingOptimize:
         monkeypatch.setattr(
             ts_mod,
             "_candidate",
-            lambda d, *a, **k: {"design": d, "buildable": buildable, "wfe": 1.0},
+            lambda d, *a, **k: {
+                "design": d,
+                "buildable": buildable,
+                "wfe": 1.0,
+                # The measurements a real candidate carries (the stall rule
+                # reads them while nothing is buildable).
+                "efl_rel": 0.0,
+                "edges": {
+                    "min_edge_glass": 1.0,
+                    "min_edge_air": float("nan"),
+                    "min_center_glass": 3.0,
+                    "min_center_air": float("nan"),
+                },
+            },
         )
 
 
