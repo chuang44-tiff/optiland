@@ -129,6 +129,8 @@ So generating a start point is a weak test. The skilled, costly step is the next
 
 **Aim (owner 2026-12-17):** a lab or company builds a gym around its own designs and trains its own small model for one specific task, on its own GPUs, to supplement a frontier model. The frontier model drives the design; the small model is a specialist advisor. Demonstrated by arms C1-C3 (Claude Code alone, plus untrained 9B, plus trained 9B).
 
+**Contribution (owner 2026-12-17): an end-to-end patent-to-seed workflow,** a tool for later research in its own right. It runs: find patents → transcribe (agy/Gemini Flash; no Claude-written data) → PNG check by a person → convert to the gym schema with alias-merged families → stabilise (re-optimize so the reference is a local optimum) → cached break-and-repair task starts. No prior work publishes such a path. Yow uses no designs; Côté's 34 come from the Zhang & Gross database and are not released; the LLM agents use synthetic designs. What can be released (code, transcriptions, stabilised references) is still to be decided.
+
 Our loop is the designer's loop: read the Seidel and AOI tables, make one structural change, let the fixed optimizer polish, read again. The measure is the gain over the optimizer alone (arm A0).
 
 Differences from Yow et al. that we can defend: (a) the policy is a language model reading the Seidel and AOI tables, so its choice can be read and used as advice beside a human or a larger agent; (b) it repairs real patent designs, held out by alias-merged patent, rather than building from nothing; (c) it is polychromatic, with glass chosen by Abbe-diagram area, which Yow et al. leave out; (d) the gain is measured against an optimizer-only arm and rule arms, so it can be attributed.
