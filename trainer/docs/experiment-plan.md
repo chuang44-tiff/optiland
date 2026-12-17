@@ -221,10 +221,10 @@ machinery built for it carries over (polish fixes, task-start cache, baseline fl
   - **Glass for rules 2-3:** colour -> positive in FK/PK (cemented: opposite sign to the neighbour, negative in SF);
     spherical/coma -> positive in LAK/LASF; Petzval -> negative in K/BK; astigmatism/distortion -> positive in BK/K.
     Area -> the glass used most in that area across the TRAINING objectives (never the held-out ones).
-  - **Rule 4, location sweep:** N-BK7, weak positive start (the polish may flip it), at every legal site except those
-    that make a triplet; polish each, keep the best. Answers "is it just search over location?"; report its polish
-    count beside the model's 3. It cannot reach the location tier when the removed element sat in a triplet: report
-    rule 4's tiers on non-triplet removals separately.
+  - **Rule 4, location sweep:** N-BK7, weak positive start (the polish may flip it), at EVERY legal site: each air
+    gap, each singlet face (-> doublet) and each doublet outer face (-> triplet). Nothing is ever cemented onto a
+    triplet (a 4-element cement is not a legal move for the model either). Polish each, keep the best. Answers "is it
+    just search over location?"; report its polish count beside the model's 3.
 - **Publication evaluation (owner 2026-12-16, tentative).** Claude Code drives an end-to-end OptiVibe objective
   design with the 9B as a sidecar advisor ("where should I spend my element budget"). Three arms on the same held-out
   briefs and element budget: Claude alone; Claude + stock 9B advisor; Claude + trained 9B advisor. Several trials
