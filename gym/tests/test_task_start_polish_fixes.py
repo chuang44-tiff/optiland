@@ -276,21 +276,25 @@ def run_polish(ref, totals, **kw):
 
 
 def test_defaults_are_the_owner_numbers():
-    """10 cycles a round, 50 in total, 0.1 percent, floor 0.05, hang guard 15 min."""
-    assert (ts_mod.POLISH_ROUND_CYCLES, ts_mod.POLISH_MAX_CYCLES) == (10, 50)
+    """10 cycles a round, 500 in total, 0.1 percent, floor 0.05, hang guard 15 min."""
+    assert (ts_mod.POLISH_ROUND_CYCLES, ts_mod.POLISH_MAX_CYCLES) == (10, 500)
     assert ts_mod.CONVERGE_TOL == 1e-3
     assert ts_mod.REL_FLOOR == 0.05
     assert ScoreConfig().opt_timeout_s == 900.0
 
 
-def test_the_polish_never_runs_more_than_50_cycles(monkeypatch, ref):
-    """A total that never settles stops at exactly 50 cycles in 5 rounds."""
+def test_the_polish_never_runs_more_than_the_cap(monkeypatch, ref):
+    """A total that never settles stops at exactly POLISH_MAX_CYCLES (500)
+    cycles in 50 rounds of POLISH_ROUND_CYCLES (10); reads the constants."""
+    cap, rnd = ts_mod.POLISH_MAX_CYCLES, ts_mod.POLISH_ROUND_CYCLES
+    rounds = cap // rnd
     opt = CountingOptimize(monkeypatch)
-    out = run_polish(ref, [1.0 * 1.5**k for k in range(60)])
-    assert opt.budgets == [10, 10, 10, 10, 10]
-    assert out["cycles"] == 50
+    out = run_polish(ref, [1.0 * 1.05**k for k in range(rounds + 10)])
+    assert opt.budgets == [rnd] * rounds
+    assert rounds == 50
+    assert out["cycles"] == cap
     assert out["converged"] is False
-    assert len(out["cands"]) == 6
+    assert len(out["cands"]) == rounds + 1
 
 
 def test_the_cap_is_a_keyword_and_the_last_round_is_shortened(monkeypatch, ref):
@@ -317,7 +321,7 @@ def test_a_decreasing_total_is_not_converged(monkeypatch, ref):
     """The change is |.|: a round that LOWERS the total by a lot is not
     converged (signed, -0.5 < tol would say it was)."""
     opt = CountingOptimize(monkeypatch)
-    out = run_polish(ref, [1.0, 0.5, 0.25, 0.12, 0.06, 0.03])
+    out = run_polish(ref, [1.0, 0.5, 0.25, 0.12, 0.06, 0.03], max_cycles=50)
     assert out["converged"] is False
     assert opt.budgets == [10] * 5
     assert out["last_rel_change"] < 0
@@ -338,7 +342,7 @@ def test_the_floor_makes_a_total_near_zero_converge(monkeypatch, ref):
 def test_convergence_needs_a_buildable_polished_round(monkeypatch, ref):
     """Settled totals with no buildable round are not converged."""
     opt = CountingOptimize(monkeypatch, buildable=False)
-    out = run_polish(ref, [1.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+    out = run_polish(ref, [1.0, 1.0, 1.0, 1.0, 1.0, 1.0], max_cycles=50)
     assert out["converged"] is False
     assert opt.budgets == [10] * 5
 
