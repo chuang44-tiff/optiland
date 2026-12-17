@@ -15,19 +15,35 @@ papers. Each reference carries a **verification level**:
 
 A second, fully local literature search (31 sources, 53 claims, 49 supported, 3 refuted, 1 unclear; report kept in the session scratchpad, not in git) found prior work on our *exact idea*: RL that adds elements to microscope objectives. The owner's position: **the idea is out there and we are not the first.** The paper claims a narrower, measured contribution (see "What we can claim" below, rewritten). The closest prior works are now these four:
 
-**Yow, Zhang, Nobis, Wong, Menke, Wolleschensky, Török, "Deep reinforcement learning-based lens design", Optics Express 34(12):22785-22807 (11 Jun 2026), DOI 10.1364/OE.599246.** Read by the local research reader (full text, quoted below). Our own fetch was blocked by the publisher's bot check, so someone must read the PDF before we cite details.
-- SAC agent with a hybrid action space that inserts "either a glass element or an air gap" with continuous parameters, up to 10 steps. "The RL agent was not constrained by any specific structural requirements during training"; there is no element-count penalty.
-- Data-free: grounded only in Snell's law, with no design database and no preset element sequence.
-- **No downstream optimizer.** The string "Zemax" never appears. "Each layout configuration is evaluated with the raytracing module which was implemented in Python", and the last surface's curvature is solved symbolically. So its outputs, unlike OptiAgent's and LensDesigner's, can be credited to the policy.
-- **Monochromatic only:** "the dispersion of glass (Abbe number) is not included". Refractive index is bounded by an N-SF4 / N-FK5 box, so there is no glass choice on the Abbe diagram.
-- Results: 100 designs at NA 0.25, mostly 2-3 lenses; about 20% fall inside TTL 45-60 mm with WD ≥ 10 mm. Baselines and numeric quality metrics not yet checked.
-- **Same group, earlier:** Yow et al., "Microscope objective lens design generation with reinforcement learning", SPIE Optical Design and Engineering IX, 17 Jun 2024, DOI 10.1117/12.3011969: "policy-gradient based RL ... appropriate starting points which expedite the convergence of the optimisation process". Title confirmed; the abstract is behind SPIE's bot check.
-- **Why it matters:** same lens class, RL, element insertion. It is our nearest neighbour and a reviewer will set it next to run 6.
+**Yow, Zhang, Nobis, Wong, Menke, Wolleschensky, Török, "Deep reinforcement learning-based lens design", Optics Express 34(12):22785-22807 (published 11 Jun 2026), DOI 10.1364/OE.599246. Full text read 2026-12-17** (the owner's PDF). NTU Singapore with Carl Zeiss AG and Zeiss Microscopy.
+- **Task:** build a refractive lens from nothing for object at infinity, NA 0.25, field 2°, aperture stop radius 5 mm fixed at the front. Spherical surfaces only. "In this work we only consider monochromatic aberrations and so the dispersion of glass (Abbe number) is not included." "Mechanical limits and manufacturing constraints are currently not considered."
+- **State:** element vectors [c1, c2, t, nd], back focal distance from a marginal-ray trace, and the vignetting fractions plus RMS transverse ray aberration (TVA) for an on-axis and an off-axis bundle. No Seidel or AOI data.
+- **Action:** SAC with a hybrid action: a discrete choice of glass element or air gap, plus continuous curvatures (±0.1 mm⁻¹), thickness (2-10 mm glass, 0-5 mm air) and nd in [1.48749, 1.75513] (the N-FK5 to N-SF4 range). Elements are **appended in sequence**, up to Tmax = 10 steps, so this is a build-up, not insertion into an existing design. Nothing is said about cemented elements.
+- **Not fully optimizer-free:** "the curvature of the final glass surface is symbolically solved with a Python-based solver" to meet the NA. There is no Zemax and no DLS.
+- **Reward:** −10 for a trace failure; +5 for at least 2 lenses and no vignetting (−5 otherwise); then 0.5·tva_on + 0.5·tva_off, with tva = 5/e^(b·TVA) + 5; and +10 when TVA_on + TVA_off < V_thres (50, 25, 15 µm). A later "progressive" version adds more reward as the sum falls, reaching < 10 µm; at 5 µm training failed. NA is deliberately left out of the reward.
+- **Compute:** one RTX 4090 and a 64-core CPU; 20k-160k episodes, 5.7-54.8 h of training. Network 512-256-128-64.
+- **Evaluation:** 100 designs per model; the reported figures are counts by element number (mostly 3-4 lenses at < 10 µm), training and inference time, and TVA. **There are no baselines**: no optimizer-only arm, no human or patent design, no random policy. Quality is geometric TVA only, with no Strehl, MTF or wavefront. Mean TVA sum 7.3-8.7 µm at the 10 µm threshold, against an Airy radius of about 1.3 µm at NA 0.25, so the designs are not diffraction limited.
+- **Inference time rises with the threshold:** 0.5 min per design at 50 µm, 16 min at 15 µm, 49-56 min at 10 µm. This reads as sampling until a design passes, and no per-attempt success rate is given (our reading, not stated).
+- About 20% of the 160k-episode designs meet TTL 45-60 mm with WD ≥ 10 mm (a "typical microscope objective"). Structure is analysed by cosine similarity of marginal-ray slope profiles, following Côté 2022; the designs put negative lenses near the stop and low-AOI front surfaces, without being told to.
+- **Outside the training conditions** (NA 0.30-0.45, field 3-5°): designs still come out, with TVA sums of 28-43 µm.
+- Data "not publicly available". The authors list as future work: polychromatic design, more element types, multi-objective reward.
+- **Claims to be "the first hybrid model-free RL approach implemented for automatic generation of refractive lens designs".**
+- **Lineage, all checked in its reference list:**
+  - [20] Yow, Zhang, Menke et al., "Microscope objective lens design generation with reinforcement learning", Proc. SPIE 13019, 130191H (2024). An RL agent "using three plane glasses" at NA 0.25 / 2°, 10 designs, usually a biconvex plus a positive meniscus; also tried at NA 0.35 and 0.45.
+  - [14] Yow et al., "Artificial intelligence in optical lens design", Artif. Intell. Rev. 57(8):193 (2024): the review our search cited as [17].
+  - [19] Onyszkiewicz et al., "Exploration of observation space extensions for RL in automated optics design", SPIE 13375 (2025). Not read.
+  - [17] Yang, Cheng, Wang, "Designing freeform imaging systems based on RL", Opt. Express 28(20) (2020). Not read.
+- **Why it matters:** same lens class, RL, element addition, and Zeiss microscopy co-authors. It is our nearest neighbour.
+- **Where we differ:**
+  - we repair real patents; they build from nothing;
+  - we are polychromatic, with glass by Abbe area; they are monochromatic with nd only;
+  - our state includes Seidel and AOI; theirs has neither;
+  - we run baselines; they have none;
+  - our policy is a language model.
 
-**Côté et al. 2022 (Transformer for microscope-objective lens sequences). Secondhand**, from the review by Nie et al. 2026 (J. Phys. Photonics 8:012005, Table 2 and Sec. 2.3.2). Exact title and DOI not yet verified.
-- Generates "multiple alternative lens sequences with differing numbers of elements and layout configurations from a single input", so it chooses element count and layout.
-- Trained on "34 low-magnification (10–20×), medium-NA (0.15–0.5) designs ... selected from 448 patent entries" (the Zhang & Gross 2019 dataset), plus 7,432 synthetic sequences with glass drawn from the Schott and Ohara catalogues.
-- **Why it matters:** real patent microscope objectives were used for a learned structural model in 2022. We cannot say "first to use patents".
+**Côté, Zhang, Menke et al., "Inferring the solution space of microscope objective lenses using deep learning", Optics Express 30(5):6531-6545 (2022).** Title verified from Yow et al.'s reference [8]; the paper itself not read. Also has Zeiss co-authors (Zhang, Menke).
+- Per the review by Nie et al. 2026 (secondhand): it generates "multiple alternative lens sequences with differing numbers of elements and layout configurations from a single input", trained on "34 low-magnification (10–20×), medium-NA (0.15–0.5) designs ... selected from 448 patent entries" plus 7,432 synthetic sequences.
+- **Why it matters:** a learned structural model trained on real patent microscope objectives in 2022, so we cannot claim "first to use patents".
 
 **Lux Lens 4B (Fickel and Zhou, project page and GitHub release, verified "Dec 11 2026"; https://yavinfickel.com/work/lux-lens, github.com/yav-fi/lux-lens-4b). Project page and README read 2026-12-17.**
 - Qwen3.5-4B (thinking off), rank-16 LoRA, GRPO, 64 updates, one seed (17), $51.61 of compute.
@@ -249,9 +265,9 @@ Downloaded PDFs (open access, arXiv), in `/home/linuxmachine/optivibe-training/p
 2509.16204-engdesign.pdf
 2302.01089-curriculum-deeplens.pdf
 ```
-| 30 | Deep reinforcement learning-based lens design | Yow, Zhang, Nobis, Wong, Menke, Wolleschensky, Török | 2026 | DOI 10.1364/OE.599246 | https://opg.optica.org/oe/fulltext.cfm?uri=oe-34-12-22785 | F* | Nearest neighbour: SAC inserts elements/air gaps, microscope objectives, no downstream optimizer, monochromatic. *Read by the local research reader; our fetch was bot-blocked |
+| 30 | Deep reinforcement learning-based lens design | Yow, Zhang, Nobis, Wong, Menke, Wolleschensky, Török | 2026 | DOI 10.1364/OE.599246 | https://opg.optica.org/oe/fulltext.cfm?uri=oe-34-12-22785 | F | Nearest neighbour: SAC appends elements/air gaps, NA 0.25, no Zemax/DLS (last curvature solved), monochromatic, no baselines |
 | 31 | Microscope objective lens design generation with reinforcement learning | Yow et al. | 2024 | DOI 10.1117/12.3011969 | https://doi.org/10.1117/12.3011969 | S | Same group's earlier RL start points for microscope objectives |
-| 32 | (Transformer generating microscope-objective lens sequences; title unverified) | Côté, Lalonde, Thibault | 2022 | not verified | via Nie et al. 2026, J. Phys. Photonics 8:012005 | S | Learned element count/layout; 34 designs from 448 patent entries |
+| 32 | Inferring the solution space of microscope objective lenses using deep learning | Côté, Zhang, Menke, et al. | 2022 | Optics Express 30(5):6531 | (DOI not looked up) | S | Learned element count/layout; 34 designs from 448 patent entries (title from Yow ref [8]) |
 | 33 | Lux Lens 4B | Fickel, Zhou | 2026 | project page | https://yavinfickel.com/work/lux-lens | A | Fixed-optimizer control: physics heuristic 85.81% beats RL 83.97% |
 | 34 | Automated design of compound lenses with discrete-continuous optimization | CMU imaging group | 2025 | SIGGRAPH Asia 2025 | https://dl.acm.org/doi/abs/10.1145/3757377.3763850 | A | Transdimensional MCMC: add/remove/cement/split moves; glass is future work |
 | 35 | HyperLens: Behavior-Guided Exploration of Optical Design Spaces | (see paper) | 2026 | arXiv:2612.13732 | https://arxiv.org/html/2612.13732v1 | A | Seidel-guided quality-diversity search; glass fixed per run; no structural moves |
