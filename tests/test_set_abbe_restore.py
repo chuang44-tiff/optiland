@@ -17,6 +17,7 @@ import optiland.backend as be
 from optiland import materials
 from optiland.coordinate_system import CoordinateSystem
 from optiland.geometries import (
+    GridSagGeometry,
     Plane,
     PlaneGrating,
     SagErrorGeometry,
@@ -375,6 +376,51 @@ def test_set_conic_on_plane_grating_raises_without_stray_k(set_test_backend):
     assert_allclose(geometry.grating_period, 2.0, rtol=0, atol=0)
     assert_allclose(geometry.groove_orientation_angle, 0.5, rtol=0, atol=0)
     assert_allclose(geometry.sag(1.0, 1.0), 0.0, rtol=0, atol=0)
+
+
+def test_set_conic_on_grid_sag_raises_without_stray_k(set_test_backend):
+    lens = build_model(materials.IdealMaterial(n=1.5))
+    lens.surfaces[3].geometry = GridSagGeometry(
+        CoordinateSystem(z=0.0),
+        [-1.0, 0.0, 1.0],
+        [-1.0, 0.0, 1.0],
+        [[0.1, 0.2, 0.1], [0.2, 0.4, 0.2], [0.1, 0.2, 0.1]],
+    )
+    geometry = lens.surfaces[3].geometry
+
+    with pytest.raises(AttributeError, match="GridSagGeometry"):
+        lens.updater.set_conic(0.5, 3)
+    assert lens.surfaces[3].geometry is geometry
+    assert "k" not in vars(geometry)
+    assert_allclose(geometry.sag(0.0, 0.0), 0.4, rtol=0, atol=0)
+
+
+def test_flip_after_conversion_restores_at_moved_surface(set_test_backend):
+    lens = CookeTriplet()
+    original = lens.surfaces[1].material_post
+    v0 = measured_vd(lens, 1)
+    snapshot = dispersion_snapshot(lens, 1)
+
+    lens.updater.set_abbe(v0 + 2.0, 1)
+    converted = lens.surfaces[1].material_post
+    assert isinstance(converted, materials.ModelMaterial)
+
+    # Flip moves surface 1's material to surface 5; the identity-keyed
+    # stash must still restore it there.
+    lens.updater.flip()
+    assert lens.surfaces[5].material_post is converted
+
+    lens.updater.set_abbe(v0, 5)
+    assert lens.surfaces[5].material_post is original
+    # Dispersion restored bit-exactly at the moved surface. (f2() is not
+    # flip-invariant, so it is not compared across the flip.)
+    for wavelength, before in zip(WAVELENGTHS, snapshot, strict=False):
+        assert_allclose(
+            lens.surfaces[5].material_post.n(wavelength),
+            before,
+            rtol=0,
+            atol=0,
+        )
 
 
 def test_restore_after_serialization_round_trip(set_test_backend):

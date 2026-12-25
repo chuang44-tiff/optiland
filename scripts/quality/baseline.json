@@ -17,6 +17,18 @@
    "metric": "SLF001",
    "limit": 1,
    "reason": "Moved unchanged from surfaces/surface_group.py, which drops by one: _host_value_scope asks the material whether the epoch memoizes k."
+  },
+  {
+   "path": "optiland/optic/optic_updater.py",
+   "metric": "lines",
+   "limit": 766,
+   "reason": "S0's set_abbe restore mechanism (identity-keyed stash, in-place ModelMaterial path, set_conic leaf probe) lands in this one class because OpticUpdater is the single writer for materials and geometry writes. The file was already over its cap at baseline (619 lines; 567 for the class). Splitting the stash into a private module was rejected because the stash must live on the updater instance (fresh on Optic.reset(), never serialized) and lint-imports keeps the layering there."
+  },
+  {
+   "path": "optiland/optic/optic_updater.py::OpticUpdater",
+   "metric": "lines",
+   "limit": 713,
+   "reason": "S0's set_abbe restore mechanism (identity-keyed stash, in-place ModelMaterial path, set_conic leaf probe) lands in this one class because OpticUpdater is the single writer for materials and geometry writes. The file was already over its cap at baseline (619 lines; 567 for the class). Splitting the stash into a private module was rejected because the stash must live on the updater instance (fresh on Optic.reset(), never serialized) and lint-imports keeps the layering there."
   }
  ],
  "counts": {

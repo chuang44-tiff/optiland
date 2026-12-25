@@ -112,8 +112,8 @@ class OpticUpdater:
 
     @staticmethod
     def _detached_float(value: ScalarOrArray) -> float:
-        """``value`` as a Python float, detached from any autograd graph.
-        Raises ``TypeError`` for non-scalar input, as ``float()`` does."""
+        """``value`` as a float, detached from any autograd graph.
+        First element of a detached array; step 0 raises first on both backends."""
         if hasattr(value, "detach"):
             value = value.detach()
         return float(be.to_numpy(value).reshape(-1)[0])
