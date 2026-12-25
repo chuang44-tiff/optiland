@@ -1,27 +1,24 @@
 """Private focus-only pack producer for the buildability screen (F2).
 
-Portions derived from optivibe-mcp, Apache-2.0,
+Derived from optivibe-mcp, Apache-2.0,
 ``packages/optivibe-harness/src/optivibe_harness/tools/_wfd_acquire.py`` and
 ``packages/optivibe-harness/src/optivibe_harness/tools/_wfd_gauge.py``,
 commit ``a59540b60a79a656f12c323f6389cfc7e4037a36``.
-
 Modifications from the source:
 
 - Re-targeted to optiland: rows use ``Tolerance.apply_value``/``reset``
   and focus uses ``OpticUpdater.set_thickness(-2)``; no engine.
-- Chief-ray OPD from ``optiland.wavefront.Wavefront`` on the ported weighted
+- Chief-ray OPD from ``optiland.wavefront.Wavefront`` on ported weighted
   Gauss-Legendre pupil nodes (6 rings x 24 arms), projected with the ported
-  Standard/Noll basis. No surface sag, ``ZernikeFit``, ``ZernikeOPD``, or
-  zero-default basis.
-- The nominal criterion is the raw-sample worst-field polychromatic RMS
-  (no Zernike involved). The pack is validated with the F1 ``load_pack``.
-- Refusals raise ``AnalyticTolerancingError`` code ``gauge-input`` instead
-  of refusal dicts. Focus steps use ``h = 0.02 * abs(bfl0)`` with the
-  ``-y/u`` paraxial convention; non-global-z systems refuse rather than
-  fall back to a direct image-z assignment.
+  Standard/Noll basis. No surface sag, ``ZernikeFit``, or zero-default basis.
+- Nominal criterion is the raw-sample worst-field polychromatic RMS (no
+  Zernike). The pack is validated with the F1 ``load_pack``.
+- Refusals raise ``AnalyticTolerancingError``. Focus steps use
+  ``h = 0.02 * abs(bfl0)`` with the ``-y/u`` convention; non-global-z systems
+  refuse, never falling back to a direct image-z write. Panel validation
+  (legacy entries, non-default laws) is in ``_buildability_panel``.
 - Numeric paths use ``optiland.backend as be``. No module-level state, no
-  result stores, no ``id(optic)`` cache, no global registry mutation, and
-  no drawing, solving, or scoring behavior.
+  result stores, no ``id(optic)`` cache, no global registry mutation.
 """
 
 from __future__ import annotations
@@ -45,6 +42,7 @@ from optiland.tolerancing._buildability_pack import (
     _row_width_class,
     load_pack,
 )
+from optiland.tolerancing._buildability_panel import validate_panel
 from optiland.tolerancing._term import AnalyticTolerancingError
 from optiland.utils import resolve_fields, resolve_wavelengths
 from optiland.wavefront import Wavefront
@@ -538,14 +536,17 @@ def produce_pack(
     Captures nominal coefficients, each row at its required bounds, and the
     focus column at ``±h`` with ``h = 0.02 * abs(bfl0)``. Every write is
     restored in ``finally`` and fingerprint-verified; the final optic state
-    must be bit-identical to the initial state, or the run is refused. The
-    document is validated with the F1 ``load_pack`` before returning.
-    Never calls ``AnalyticTolerancing.run()`` or ``build_terms()``.
+    must be bit-identical to the initial state. The document is validated with
+    the F1 ``load_pack``. Never calls ``AnalyticTolerancing.run()``.
 
+    The panel is validated first (see ``_buildability_panel``): legacy entries
+    refuse ``gauge-input``; non-default laws refuse ``sampling-mismatch``,
+    before any acquisition or write.
     """
     tolerances = list(tolerances)
     if not tolerances:
         _refuse("produce_pack needs at least one tolerance row")
+    validate_panel(tolerances)
     keys = [_row_key(i, tol) for i, tol in enumerate(tolerances)]
     if len(set(keys)) != len(keys):
         _refuse("two tolerance rows share one identity key")

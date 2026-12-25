@@ -19,7 +19,20 @@ from optiland.tolerancing._buildability_pack_producer import (
 )
 from optiland.tolerancing._term import AnalyticTolerancingError
 from optiland.tolerancing.core import Tolerancing
+from optiland.tolerancing.distributions import (
+    Distribution,
+    TruncatedNormal,
+    Uniform,
+)
+from optiland.tolerancing.perturbation import ScalarSampler
 from tests.utils import assert_allclose
+
+
+class _CustomDistribution(Distribution):
+    """A custom Distribution subclass that must be refused."""
+
+    def sample(self, rng, minus, plus):
+        return float(minus)
 
 
 def _two_rows(optic):
@@ -36,6 +49,16 @@ def _expect_refusal(fn, match: str):
         fn()
     assert excinfo.value.code == "gauge-input"
     assert str(excinfo.value).startswith("gauge-input: ")
+    assert match in str(excinfo.value)
+    return excinfo.value
+
+
+def _expect_sampling_mismatch(fn, match: str):
+    """Assert ``fn()`` refuses with ``AnalyticTolerancingError`` code sampling-mismatch."""
+    with pytest.raises(AnalyticTolerancingError) as excinfo:
+        fn()
+    assert excinfo.value.code == "sampling-mismatch"
+    assert str(excinfo.value).startswith("sampling-mismatch: ")
     assert match in str(excinfo.value)
     return excinfo.value
 
@@ -346,3 +369,120 @@ def test_edmund_49_847_produces(set_test_backend):
     )
     assert result.restoration["bit_identical"] is True
     assert load_pack(result.doc).sha256 == result.pack.sha256
+
+
+# ---------------------------------------------------------------------------
+# 8. Panel validation: gauge-input for legacy entries, sampling-mismatch for
+#    non-default laws. Validation happens before any acquisition or write.
+# ---------------------------------------------------------------------------
+
+
+def test_legacy_perturbation_refuses_gauge_input(set_test_backend):
+    """A real legacy ``Perturbation`` refuses ``produce_pack`` with gauge-input.
+
+    Mutation that makes it red: letting an ``AttributeError`` escape when the
+    producer accesses ``.minus``/``.plus`` on a ``Perturbation``, or silently
+    omitting the legacy row from the panel.
+    """
+    optic = CookeTriplet()
+    panel = Tolerancing(optic)
+    panel.add_tolerance("radius", limit=0.1, surface_number=1)
+    # A real legacy Perturbation added through add_perturbation.
+    panel.add_perturbation("thickness", ScalarSampler(0.01), surface_number=1)
+    _expect_refusal(lambda: produce_pack(optic, panel.perturbations), "legacy")
+
+
+def test_unsupported_panel_entry_refuses_gauge_input(set_test_backend):
+    """Any non-Tolerance panel entry refuses with gauge-input, identifying the row.
+
+    Mutation that makes it red: silently skipping non-Tolerance entries or
+    letting them reach the capture loop and crash with AttributeError.
+    """
+    optic = CookeTriplet()
+    rows = _two_rows(optic)
+    rows.insert(0, object())  # an unsupported entry at index 0
+    exc = _expect_refusal(lambda: produce_pack(optic, rows), "row 0")
+    assert "object" in str(exc) or "not a Tolerance" in str(exc)
+
+
+@pytest.mark.parametrize(
+    "distribution",
+    [
+        "uniform",
+        "parabolic",
+        "end_point",
+        _CustomDistribution(),
+        TruncatedNormal(num_sigma=3.0),
+    ],
+    ids=["uniform", "parabolic", "end_point", "custom", "num_sigma_3"],
+)
+def test_non_default_sampling_law_refuses_sampling_mismatch(
+    set_test_backend, distribution
+):
+    """Non-default sampling laws refuse with sampling-mismatch before any write.
+
+    Mutation that makes it red: silently honoring another law (drawing from the
+    fixed truncated-normal law regardless of the declared distribution), or
+    rescaling another law to match the default.
+    """
+    optic = CookeTriplet()
+    panel = Tolerancing(optic)
+    row = panel.add_tolerance(
+        "radius", limit=0.1, surface_number=1, distribution=distribution
+    )
+    # Fingerprint the optic before the refused call: no write may have occurred.
+    from optiland.tolerancing._buildability_pack_producer import _fingerprint
+
+    before = _fingerprint(optic)
+    _expect_sampling_mismatch(
+        lambda: produce_pack(optic, [row]),
+        "TruncatedNormal" if distribution == "normal" else "sampling law",
+    )
+    assert _fingerprint(optic) == before, "optic was modified before refusal"
+
+
+def test_default_and_explicit_truncated_normal_rows_produce(set_test_backend):
+    """Default 'normal' rows and an explicit TruncatedNormal() row produce fine.
+
+    Mutation that makes it red: refusing the default law, or refusing an
+    explicit ``TruncatedNormal(num_sigma=2.0)`` instance.
+    """
+    optic = CookeTriplet()
+    panel = Tolerancing(optic)
+    row_default = panel.add_tolerance("radius", limit=0.1, surface_number=1)
+    row_explicit = panel.add_tolerance(
+        "thickness",
+        limit=0.05,
+        surface_number=1,
+        distribution=TruncatedNormal(),
+    )
+    result = produce_pack(optic, [row_default, row_explicit])
+    assert result.pack.K == 2
+    assert result.restoration["bit_identical"] is True
+
+
+def test_validation_does_not_mutate_optic_or_registry(set_test_backend):
+    """Panel validation leaves the optic fingerprint and registry state unchanged.
+
+    Mutation that makes it red: mutating the panel, the optic, or any registry
+    during validation (e.g. normalizing distributions in place).
+    """
+    from optiland.optimization.operand.operand import operand_registry
+    from optiland.tolerancing.registry import tolerance_registry
+    from optiland.tolerancing._buildability_pack_producer import _fingerprint
+
+    optic = CookeTriplet()
+    rows = _two_rows(optic)
+    before_fp = _fingerprint(optic)
+    before_operands = set(operand_registry)
+    before_tolerances = set(tolerance_registry.names())
+    # A refused call must not change anything.
+    rows[0].distribution = Uniform()
+    _expect_sampling_mismatch(lambda: produce_pack(optic, rows), "sampling law")
+    assert _fingerprint(optic) == before_fp
+    assert set(operand_registry) == before_operands
+    assert set(tolerance_registry.names()) == before_tolerances
+    # Restore and confirm a valid panel still produces.
+    rows[0].distribution = TruncatedNormal()
+    result = produce_pack(optic, rows)
+    assert result.restoration["bit_identical"] is True

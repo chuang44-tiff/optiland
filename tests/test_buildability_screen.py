@@ -19,6 +19,8 @@ from optiland.samples.objectives import CookeTriplet
 from optiland.tolerancing._buildability_model import FocusResult
 from optiland.tolerancing._buildability_screen import BuildabilityScreen
 from optiland.tolerancing._term import AnalyticTolerancingError
+from optiland.tolerancing.distributions import TruncatedNormal, Uniform
+from optiland.tolerancing.perturbation import ScalarSampler
 from optiland.tolerancing.registry import tolerance_registry
 from tests.utils import assert_allclose
 
@@ -376,3 +378,81 @@ def test_no_package_export(set_test_backend):
 
     assert not hasattr(optiland, "BuildabilityScreen")
     assert not hasattr(optiland, "ScreenCriterion")
+
+
+# ---------------------------------------------------------------------------
+# 8. Producer-level panel refusals surface through BuildabilityScreen.run().
+# ---------------------------------------------------------------------------
+
+
+def test_run_with_legacy_perturbation_refuses_gauge_input(set_test_backend):
+    """``run()`` with a legacy ``Perturbation`` row refuses with gauge-input.
+
+    Mutation that makes it red: letting an ``AttributeError`` escape from the
+    producer when it accesses ``.minus``/``.plus`` on a ``Perturbation``.
+    """
+    optic = CookeTriplet()
+    screen = BuildabilityScreen(optic)
+    screen.add_tolerance("radius", limit=0.1, surface_number=1)
+    screen.add_perturbation("thickness", ScalarSampler(0.01), surface_number=1)
+    _expect_refusal(screen.run, "gauge-input", "legacy")
+
+
+def test_run_with_non_default_distribution_refuses_sampling_mismatch(
+    set_test_backend,
+):
+    """``run()`` with a non-default distribution refuses with sampling-mismatch.
+
+    Mutation that makes it red: silently honoring the declared non-default law
+    instead of refusing at the producer door.
+    """
+    optic = CookeTriplet()
+    screen = BuildabilityScreen(optic)
+    screen.add_tolerance(
+        "radius", limit=0.1, surface_number=1, distribution="uniform"
+    )
+    _expect_refusal(screen.run, "sampling-mismatch", "sampling law")
+
+
+def test_run_with_explicit_default_law_produces(set_test_backend):
+    """An explicit ``TruncatedNormal(num_sigma=2.0)`` row is accepted by run().
+
+    Mutation that makes it red: refusing the explicit default-law instance
+    instead of only the default ``"normal"`` string.
+    """
+    optic = CookeTriplet()
+    screen = BuildabilityScreen(optic)
+    screen.add_tolerance(
+        "radius",
+        limit=0.1,
+        surface_number=1,
+        distribution=TruncatedNormal(num_sigma=2.0),
+    )
+    record = screen.run()
+    assert record["pack"].K == 1
+    assert record["restoration"]["bit_identical"] is True
+
+
+def test_run_refusal_does_not_mutate_optic_or_registry(set_test_backend):
+    """A refused ``run()`` leaves the optic fingerprint and registries unchanged.
+
+    Mutation that makes it red: mutating the optic, panel, or registries during
+    the refused validation.
+    """
+    from optiland.tolerancing._buildability_pack_producer import _fingerprint
+
+    optic = CookeTriplet()
+    screen = BuildabilityScreen(optic)
+    screen.add_tolerance(
+        "radius", limit=0.1, surface_number=1, distribution="uniform"
+    )
+    before_fp = _fingerprint(optic)
+    before_operands = set(operand_registry)
+    before_tolerances = set(tolerance_registry.names())
+    _expect_refusal(screen.run, "sampling-mismatch")
+    assert _fingerprint(optic) == before_fp
+    assert set(operand_registry) == before_operands
+    assert set(tolerance_registry.names()) == before_tolerances
+    # The screen instance state is also untouched: no pack was acquired.
+    assert screen._pack is None
+    assert screen._production is None

@@ -32,7 +32,10 @@ Modifications from the source:
   ``distribution_mismatch`` is ``None`` and spread collapse is neither passed
   nor certified.
 - Refusals raise ``AnalyticTolerancingError`` with the ``code: message``
-  convention. Numeric paths use ``optiland.backend as be`` only.
+  convention. The ordered panel is validated at the producer door before any
+  acquisition or write: a legacy ``Perturbation`` or other unsupported entry
+  refuses with code ``gauge-input``, and a non-default sampling law refuses with
+  code ``sampling-mismatch``. Numeric paths use ``optiland.backend as be`` only.
 
 Out of scope for F4: F5 benchmark drivers, Monte Carlo alignment,
 ``compare()``, exports, and package registration.
@@ -227,8 +230,11 @@ class BuildabilityScreen(Tolerancing):
             dictionary, not a bare ``ProductionResult``.
 
         Raises:
-            AnalyticTolerancingError: On any producer refusal (code
-                ``gauge-input``).
+            AnalyticTolerancingError: On any producer refusal. The ordered
+                panel is validated before any acquisition or write: a legacy
+                ``Perturbation`` or other unsupported entry refuses with code
+                ``gauge-input``, and a non-default sampling law refuses with
+                code ``sampling-mismatch``.
         """
         tolerances: list[Tolerance] = list(self.perturbations)
         production = produce_pack(
