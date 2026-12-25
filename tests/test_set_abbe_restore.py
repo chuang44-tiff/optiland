@@ -595,3 +595,57 @@ def test_non_dispersive_material_set_abbe_raises(set_test_backend):
     with pytest.raises(ValueError, match="non-dispersive"):
         lens.updater.set_abbe(57.0, 1)
     assert lens.surfaces[1].material_post is material
+
+
+def test_failed_set_index_preserves_abbe_stash(set_test_backend):
+    lens = build_model(materials.Material("N-BK7"))
+    original = lens.surfaces[1].material_post
+    v0 = measured_vd(lens, 1)
+    snapshot = dispersion_snapshot(lens, 1)
+    f2_before = lens.paraxial.f2()
+
+    lens.updater.set_abbe(v0 + 2.0, 1)
+    converted = lens.surfaces[1].material_post
+    assert isinstance(converted, materials.ModelMaterial)
+
+    # nd=5.0 is out of range, so the ModelMaterial is never installed and
+    # set_index must leave the material, vd, and stash untouched.
+    with pytest.raises(ValueError, match="Refractive index is out of typical range"):
+        lens.updater.set_index(5.0, 1)
+    assert lens.surfaces[1].material_post is converted
+    assert_allclose(converted.vd, v0 + 2.0, rtol=0, atol=1e-12)
+
+    lens.updater.set_abbe(v0, 1)
+    assert lens.surfaces[1].material_post is original
+    assert_snapshot_and_criterion(lens, 1, snapshot, f2_before)
+
+
+def test_deepcopy_restore_round_trip(set_test_backend):
+    import copy
+
+    lens = build_model(materials.Material("N-BK7"))
+    original = lens.surfaces[1].material_post
+    v0 = measured_vd(lens, 1)
+    snapshot = dispersion_snapshot(lens, 1)
+
+    lens.updater.set_abbe(v0 + 2.0, 1)
+    converted = lens.surfaces[1].material_post
+    assert isinstance(converted, materials.ModelMaterial)
+
+    clone = copy.deepcopy(lens)
+    assert clone.surfaces[1].material_post is not converted
+    assert isinstance(clone.surfaces[1].material_post, materials.ModelMaterial)
+    # The copy's own stashed original: distinct from the source's original,
+    # and the object set_abbe(v0) must reinstall.
+    clone_original = clone.updater._abbe_stashes[0][1]
+    assert clone_original is not original
+
+    clone.updater.set_abbe(v0, 1)
+    assert clone.surfaces[1].material_post is clone_original
+    for wavelength, before in zip(WAVELENGTHS, snapshot, strict=False):
+        assert_allclose(
+            clone.surfaces[1].material_post.n(wavelength), before, rtol=0, atol=0
+        )
+    # The source lens stays converted.
+    assert lens.surfaces[1].material_post is converted
+    assert_allclose(converted.vd, v0 + 2.0, rtol=0, atol=1e-12)

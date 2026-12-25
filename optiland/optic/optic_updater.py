@@ -343,7 +343,7 @@ class OpticUpdater:
             ``docs/references/IR_Routing.ipynb``,
             ``docs/references/Visible_Routing.ipynb``.
         """
-        self._forget_abbe_original(self.optic.surfaces[surface_number].material_post)
+        current = self.optic.surfaces[surface_number].material_post
         params = self._get_material_params(surface_number)
         # IdealMaterial can not be converted to ModelMaterial
         if wavelength is None and params["vd"] is not None:
@@ -354,11 +354,10 @@ class OpticUpdater:
                 P_ref=params.get("P_ref", None),
                 lambda_ref=params.get("lambda_ref", None),
             )
-            self.set_material(new_material, surface_number)
-            return
         else:
             new_material = IdealMaterial(n=_scalar_keeping_grad(value))
-            self.set_material(new_material, surface_number)
+        self.set_material(new_material, surface_number)
+        self._forget_abbe_original(current)
 
     def set_abbe(self, value: float, surface_number: int) -> None:
         """Set the Abbe number (Vd) of a surface by updating its material.
