@@ -588,6 +588,49 @@ def test_canonical_digest_matches_lists_with_float32_arrays(set_test_backend):
         be.set_precision(f"float{previous}")
 
 
+def test_canonical_digest_uses_validated_float32_values(set_test_backend):
+    """List and array inputs hash identically after validated float32 normalization.
+
+    Mutation that makes it red: hashing raw list values or raw array values
+    gives different digests when both inputs normalize to the same float32 array.
+    """
+    previous = be.get_precision()
+    try:
+        be.set_precision("float32")
+        doc = _valid_doc()
+        doc["z0"][0][0][0] = 1 / 3
+        array_doc = copy.deepcopy(doc)
+        array_doc["z0"] = be.asarray(array_doc["z0"])
+        list_pack = load_pack(doc)
+        array_pack = load_pack(array_doc)
+        assert be.array_equal(list_pack.z0, array_pack.z0)
+        assert list_pack.sha256 == array_pack.sha256
+    finally:
+        be.set_precision(f"float{previous}")
+
+
+def test_canonical_digest_matches_exact_float32_value_list(set_test_backend):
+    """Exact float32-widened Python floats match float32 arrays in the digest.
+
+    Mutation that makes it red: backend-dependent scalar string formatting maps
+    the same numeric float32 value to different canonical values on NumPy/Torch.
+    """
+    previous = be.get_precision()
+    try:
+        be.set_precision("float32")
+        array = be.asarray(_valid_doc()["z0"], dtype=be.float32)
+        list_doc = _valid_doc()
+        list_doc["z0"] = be.to_numpy(array).tolist()
+        array_doc = _valid_doc()
+        array_doc["z0"] = array
+        list_pack = load_pack(list_doc)
+        array_pack = load_pack(array_doc)
+        assert be.array_equal(list_pack.z0, array_pack.z0)
+        assert list_pack.sha256 == array_pack.sha256
+    finally:
+        be.set_precision(f"float{previous}")
+
+
 def test_canonical_digest_normalizes_container_and_signed_zero(set_test_backend):
     """Equivalent tuple/list containers and signed zero have one digest.
 

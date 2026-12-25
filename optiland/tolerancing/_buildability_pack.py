@@ -13,9 +13,13 @@ Modifications from the source:
   ``gauge-input`` (``compensation-unvalidated`` for push/tilt columns).
 - Backend conversion: numeric paths use ``optiland.backend as be``; arrays are
   converted explicitly to NumPy when hashing or validating.
-- Pack digest: SHA-256 covers canonical validated content only. Raw metadata,
-  key order, list-versus-array representation, and unused capture sides do not
-  affect it; validated semantic values do.
+- Pack digest: SHA-256 covers canonical validated content only: schema, terms,
+  validated field/wave geometry and normalized weights, validated captures,
+  ordered semantic rows, nominal criterion, lens digest values, bfl0, and focus
+  step/limits. Raw metadata, key order, list-versus-array representation, and
+  unused capture sides do not affect it. Captures are normalized through the
+  backend before hashing, and every numeric leaf uses the same Python-float
+  conversion; unused row sides are JSON null rather than NaN placeholders.
 - No engine coupling, no result store, no prior-vendor identifiers.
 
 The validated result holds backend arrays and scalar metadata needed by the
@@ -126,7 +130,9 @@ def _read_capture(value: Any, shape: tuple[int, ...], what: str) -> list:
     if actual != shape:
         _refuse(f"{what} has shape {actual}, expected {shape}")
     _check_finite_nested(nested, what)
-    return nested
+    # Normalize after rectangularity and finiteness checks so ragged input is
+    # refused above rather than leaking a backend conversion error.
+    return be.to_numpy(be.asarray(nested)).tolist()
 
 
 def _as_finite_float_pair(value: Any, what: str) -> tuple[float, float]:
@@ -142,17 +148,13 @@ def _as_finite_float_pair(value: Any, what: str) -> tuple[float, float]:
 
 
 def _canonical_scalar(value: Any) -> float:
-    """Return a finite Python float without backend dtype representation."""
-    is_bool = isinstance(value, bool) or type(value).__name__ == "bool"
-    if not is_bool and not isinstance(value, numbers.Real):
-        _refuse("value is not a numeric array")
-    try:
-        number = (
-            float(value)
-            if is_bool or isinstance(value, (int, float))
-            else float(str(value))
-        )
-    except (TypeError, ValueError, OverflowError):
+    """Return one finite Python float for every supported numeric scalar."""
+    if isinstance(value, bool) or type(value).__name__ == "bool":
+        number = float(value)
+    elif isinstance(value, numbers.Real):
+        # Convert by numeric value, never by backend-dependent str formatting.
+        number = float(value)
+    else:
         _refuse("value is not a numeric array")
     if not math.isfinite(number):
         _refuse("value is not a numeric array")
@@ -390,8 +392,8 @@ def _validate_rows(
                 "hi": _canonical_scalar(row["hi"]),
                 "width": width,
                 "mode": mode,
-                "z_lo": _canonical_nested(row.get("z_lo")) if "z_lo" in need else None,
-                "z_hi": _canonical_nested(row.get("z_hi")) if "z_hi" in need else None,
+                "z_lo": _canonical_nested(z_lo) if "z_lo" in need else None,
+                "z_hi": _canonical_nested(z_hi) if "z_hi" in need else None,
             }
         )
         if width == "fixed":
@@ -411,7 +413,7 @@ def _validate_rows(
 
 def _validate_focus_column(
     columns: Any, shape: tuple[int, ...]
-) -> tuple[float, Any, Any]:
+) -> tuple[float, Any, Any, Any, Any]:
     """Validate the single ``focus`` compensator column.
 
     Returns:
@@ -443,9 +445,15 @@ def _validate_focus_column(
     step = doc_col.get("h")
     if not _is_finite_number(step) or step <= 0:
         _refuse("columns.focus step is missing or not positive")
-    z_lo = be.asarray(_read_capture(doc_col.get("z_lo"), shape, "focus.z_lo"))
-    z_hi = be.asarray(_read_capture(doc_col.get("z_hi"), shape, "focus.z_hi"))
-    return float(step), z_lo, z_hi
+    z_lo_nested = _read_capture(doc_col.get("z_lo"), shape, "focus.z_lo")
+    z_hi_nested = _read_capture(doc_col.get("z_hi"), shape, "focus.z_hi")
+    return (
+        float(step),
+        be.asarray(z_lo_nested),
+        be.asarray(z_hi_nested),
+        _canonical_nested(z_lo_nested),
+        _canonical_nested(z_hi_nested),
+    )
 
 
 def load_pack(
@@ -480,7 +488,8 @@ def load_pack(
     )
     F, W = len(fields), len(waves)
     shape = (F, W, terms)
-    z0 = be.asarray(_read_capture(doc.get("z0"), shape, "z0"))
+    z0_nested = _read_capture(doc.get("z0"), shape, "z0")
+    z0 = be.asarray(z0_nested)
     lens = doc.get("lens") or {}
     if expect_lens_sha is not None and lens.get("sha256") != expect_lens_sha:
         _refuse("the pack lens digest does not match the loaded lens")
@@ -500,11 +509,16 @@ def load_pack(
         row_modes,
         canonical_rows,
     ) = _validate_rows(doc.get("rows"), shape)
-    focus_h, focus_z_lo, focus_z_hi = _validate_focus_column(doc.get("columns"), shape)
+    (
+        focus_h,
+        focus_z_lo,
+        focus_z_hi,
+        canonical_focus_z_lo,
+        canonical_focus_z_hi,
+    ) = _validate_focus_column(doc.get("columns"), shape)
     limits = doc.get("limits") or {}
     focus_limits = _as_finite_float_pair(limits.get("focus"), "limits.focus")
     bfl0 = float(doc["bfl0"]) if _is_finite_number(doc.get("bfl0")) else 0.0
-    focus_column = doc["columns"]["focus"]
     field_weight_sum = sum(float(field["weight"]) for field in fields_t)
     wave_weight_sum = sum(float(wave["weight"]) for wave in waves_t)
     canonical_content = {
@@ -525,7 +539,7 @@ def load_pack(
             }
             for wave in waves_t
         ],
-        "z0": _canonical_nested(doc.get("z0")),
+        "z0": _canonical_nested(z0_nested),
         "rows": canonical_rows,
         "native": {"nominal_criterion": _canonical_scalar(nominal)},
         "lens": {
@@ -536,8 +550,8 @@ def load_pack(
         "columns": {
             "focus": {
                 "h": _canonical_scalar(focus_h),
-                "z_lo": _canonical_nested(focus_column.get("z_lo")),
-                "z_hi": _canonical_nested(focus_column.get("z_hi")),
+                "z_lo": canonical_focus_z_lo,
+                "z_hi": canonical_focus_z_hi,
             }
         },
         "limits": {"focus": [_canonical_scalar(value) for value in focus_limits]},
