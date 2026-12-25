@@ -387,7 +387,13 @@ class OpticUpdater:
                 and self._detached_float(value) == stashed[1]
             ):
                 self.set_material(stashed[0], surface_number)
-                self._forget_abbe_original(material)
+                # Keep the stash while another surface still holds the same
+                # converted object, so that surface can restore too; forget
+                # it only once no surface holds it.
+                if not any(
+                    surface.material_post is material for surface in self.optic.surfaces
+                ):
+                    self._forget_abbe_original(material)
                 return
             # Step 5 (in-place): the range check guards the assignment too, so
             # a rejected write leaves the object untouched.

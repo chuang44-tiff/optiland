@@ -127,7 +127,10 @@ def test_catalog_round_trip_other_glass(set_test_backend):
 def test_model_material_round_trip_in_place(set_test_backend):
     material = materials.ModelMaterial(1.5168, 64.17, 0.0)
     lens = build_model(material)
-    v0 = measured_vd(lens, 1)
+    # Restore with the stored vd, not the computed one: surfaces.abbe() lands
+    # 1 ULP off on torch float64, and the in-place path has no stash, so only
+    # the stored vd restores bit-exactly.
+    stored_vd = material.vd
     snapshot = dispersion_snapshot(lens, 1)
     f2_before = lens.paraxial.f2()
 
@@ -140,7 +143,7 @@ def test_model_material_round_trip_in_place(set_test_backend):
     assert material.p_ref is None
     assert material.lambda_ref is None
 
-    lens.updater.set_abbe(v0, 1)
+    lens.updater.set_abbe(stored_vd, 1)
     assert lens.surfaces[1].material_post is material
     assert_snapshot_and_criterion(lens, 1, snapshot, f2_before)
 
@@ -304,6 +307,37 @@ def test_two_surfaces_restore_independently(set_test_backend):
     lens.updater.set_abbe(v0_5, 5)
     assert lens.surfaces[5].material_post is original_5
     assert_allclose(lens.paraxial.f2(), f2_before, **criterion_tolerances())
+
+
+def test_shared_converted_material_restores_on_both_surfaces(set_test_backend):
+    lens = CookeTriplet()
+    original = lens.surfaces[1].material_post
+    v0 = measured_vd(lens, 1)
+    snapshot = dispersion_snapshot(lens, 1)
+
+    lens.updater.set_abbe(v0 + 2.0, 1)
+    converted = lens.surfaces[1].material_post
+    assert isinstance(converted, materials.ModelMaterial)
+    # Install the same converted object on a second surface.
+    lens.updater.set_material(converted, 3)
+    assert lens.surfaces[3].material_post is converted
+
+    lens.updater.set_abbe(v0, 1)
+    assert lens.surfaces[1].material_post is original
+    # The second surface still holds the converted object.
+    assert lens.surfaces[3].material_post is converted
+
+    lens.updater.set_abbe(v0, 3)
+    assert lens.surfaces[3].material_post is original
+    # Dispersion bit-exact against the pre-write snapshot. f2() is not
+    # compared: surface 3 intentionally ends up with surface 1's glass.
+    for wavelength, before in zip(WAVELENGTHS, snapshot, strict=False):
+        assert_allclose(
+            lens.surfaces[3].material_post.n(wavelength),
+            before,
+            rtol=0,
+            atol=0,
+        )
 
 
 def test_set_index_after_set_abbe_invalidates_stash(set_test_backend):
