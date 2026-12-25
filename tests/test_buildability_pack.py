@@ -460,7 +460,9 @@ def test_rows_not_list_refusal(set_test_backend):
 
     Mutation that makes it red: iterating a non-list rows value.
     """
-    _expect_refusal(_mutate(_valid_doc(), ("rows",), "nope"), match="rows is not a list")
+    _expect_refusal(
+        _mutate(_valid_doc(), ("rows",), "nope"), match="rows is not a list"
+    )
 
 
 def test_row_missing_string_key_refusal(set_test_backend):
@@ -471,6 +473,152 @@ def test_row_missing_string_key_refusal(set_test_backend):
     doc = _valid_doc()
     doc["rows"][0]["key"] = 42
     _expect_refusal(doc, match="no string key")
+
+
+def test_ragged_later_capture_elements_refuse_on_both_backends(set_test_backend):
+    """Ragged later siblings in z0, row captures, and focus captures refuse.
+
+    Mutation that makes it red: checking only ``value[0]`` lets a later ragged
+    sibling reach ``be.asarray`` and leak a raw backend ``ValueError``.
+    """
+    paths = (
+        ("z0",),
+        ("rows", 0, "z_lo"),
+        ("rows", 0, "z_hi"),
+        ("columns", "focus", "z_lo"),
+        ("columns", "focus", "z_hi"),
+    )
+    for path in paths:
+        doc = _valid_doc()
+        target = doc
+        for key in path[:-1]:
+            target = target[key]
+        capture = target[path[-1]]
+        capture[1][0] = capture[1][0][:-1]
+        target[path[-1]] = capture
+        _expect_refusal(doc, match="ragged shape")
+
+
+def test_ragged_later_backend_array_capture_refuses(set_test_backend):
+    """A later backend-array sibling with a different shape refuses.
+
+    Mutation that makes it red: checking only the first sibling lets this
+    later backend array reach conversion and leak a raw backend error.
+    """
+    paths = (
+        ("z0",),
+        ("rows", 0, "z_lo"),
+        ("rows", 0, "z_hi"),
+        ("columns", "focus", "z_lo"),
+        ("columns", "focus", "z_hi"),
+    )
+    for path in paths:
+        doc = _valid_doc()
+        target = doc
+        for key in path[:-1]:
+            target = target[key]
+        capture = target[path[-1]]
+        capture[1][0] = be.asarray(capture[1][0][:-1])
+        target[path[-1]] = capture
+        _expect_refusal(doc, match="ragged shape")
+
+
+def test_canonical_digest_ignores_raw_metadata_and_uses_validated_capture(
+    set_test_backend,
+):
+    """Raw metadata is excluded, while a semantic capture changes the digest.
+
+    Mutation that makes it red: hashing the raw document or stringifying extra
+    objects means metadata changes move the digest; omitting captures means a
+    semantic capture mutation does not.
+    """
+    doc = _valid_doc()
+    baseline = load_pack(doc).sha256
+    with_metadata = copy.deepcopy(doc)
+    with_metadata["acquisition"] = {"operator": "reviewer", "note": object()}
+    with_metadata["rows"][0]["note"] = "ignored row metadata"
+    with_metadata["columns"]["focus"]["note"] = {"ignored": True}
+    assert load_pack(with_metadata).sha256 == baseline
+
+    changed = _valid_doc()
+    changed["rows"][0]["z_lo"][0][0][0] = -0.25
+    assert load_pack(changed).sha256 != baseline
+
+
+def test_canonical_digest_is_independent_of_backend_array_representation(
+    set_test_backend,
+):
+    """Equivalent list and backend-array docs have the same digest on both backends.
+
+    Mutation that makes it red: hashing backend ``tolist`` output widens torch
+    float32 values and produces a different digest from equivalent lists.
+    """
+    doc = _valid_doc()
+    array_doc = copy.deepcopy(doc)
+    array_doc["z0"] = be.asarray(array_doc["z0"])
+    array_doc["rows"][0]["z_lo"] = be.asarray(array_doc["rows"][0]["z_lo"])
+    array_doc["columns"]["focus"]["z_hi"] = be.asarray(
+        array_doc["columns"]["focus"]["z_hi"]
+    )
+    assert load_pack(array_doc).sha256 == load_pack(doc).sha256
+
+
+def test_canonical_digest_matches_lists_with_float32_arrays(set_test_backend):
+    """Float32 backend arrays hash like equivalent decimal lists on both backends.
+
+    Mutation that makes it red: hashing raw ``tolist`` output widens float32
+    values and makes the array document digest differ from the list document.
+    """
+    previous = be.get_precision()
+    try:
+        be.set_precision("float32")
+        doc = _valid_doc()
+        array_doc = copy.deepcopy(doc)
+        array_doc["z0"] = be.asarray(array_doc["z0"])
+        for row in array_doc["rows"]:
+            for side in ("z_lo", "z_hi"):
+                if side in row:
+                    row[side] = be.asarray(row[side])
+        for side in ("z_lo", "z_hi"):
+            array_doc["columns"]["focus"][side] = be.asarray(
+                array_doc["columns"]["focus"][side]
+            )
+        assert load_pack(array_doc).sha256 == load_pack(doc).sha256
+    finally:
+        be.set_precision(f"float{previous}")
+
+
+def test_canonical_digest_normalizes_container_and_signed_zero(set_test_backend):
+    """Equivalent tuple/list containers and signed zero have one digest.
+
+    Mutation that makes it red: hashing container types or signed-zero text
+    makes equivalent validated numeric content produce different digests.
+    """
+    doc = _valid_doc()
+    doc["z0"][0][0][0] = -0.0
+    doc["fields"][0]["hx"] = -0.0
+    tuple_doc = copy.deepcopy(doc)
+    tuple_doc["z0"] = tuple(
+        tuple(tuple(row) for row in field) for field in tuple_doc["z0"]
+    )
+    zero_doc = copy.deepcopy(doc)
+    zero_doc["z0"][0][0][0] = 0.0
+    zero_doc["fields"][0]["hx"] = 0.0
+    assert load_pack(tuple_doc).sha256 == load_pack(zero_doc).sha256
+
+
+def test_canonical_digest_ignores_unused_capture_sides(set_test_backend):
+    """Unused row sides are deterministic nulls, not semantic NaN captures.
+
+    Mutation that makes it red: hashing NaN-filled unused sides or raw extra
+    capture values makes irrelevant side representations alter the digest.
+    """
+    doc = _valid_doc()
+    baseline = load_pack(doc).sha256
+    changed = copy.deepcopy(doc)
+    changed["rows"][1]["z_lo"] = _cube(9.9)
+    changed["rows"][3]["z_lo"] = _cube(8.8)
+    assert load_pack(changed).sha256 == baseline
 
 
 def test_pack_result_is_immutable_dataclass(set_test_backend):

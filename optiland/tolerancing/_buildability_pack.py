@@ -13,6 +13,9 @@ Modifications from the source:
   ``gauge-input`` (``compensation-unvalidated`` for push/tilt columns).
 - Backend conversion: numeric paths use ``optiland.backend as be``; arrays are
   converted explicitly to NumPy when hashing or validating.
+- Pack digest: SHA-256 covers canonical validated content only. Raw metadata,
+  key order, list-versus-array representation, and unused capture sides do not
+  affect it; validated semantic values do.
 - No engine coupling, no result store, no prior-vendor identifiers.
 
 The validated result holds backend arrays and scalar metadata needed by the
@@ -24,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import numbers
 from dataclasses import dataclass
 from typing import Any
 
@@ -84,13 +88,17 @@ def _to_nested_list(value: Any) -> Any:
     _refuse("value is not a numeric array")
 
 
-def _nested_shape(value: Any) -> tuple[int, ...]:
-    """Return the shape of a nested list, or an empty tuple for a scalar."""
-    if isinstance(value, list):
-        if not value:
-            return (0,)
-        return (len(value),) + _nested_shape(value[0])
-    return ()
+def _nested_shape(value: Any) -> tuple[int, ...] | None:
+    """Return a rectangular nested-list shape, or ``None`` when ragged."""
+    if not isinstance(value, list):
+        return ()
+    if not value:
+        return (0,)
+    child_shapes = [_nested_shape(item) for item in value]
+    first = child_shapes[0]
+    if first is None or any(shape != first for shape in child_shapes[1:]):
+        return None
+    return (len(value),) + first
 
 
 def _check_finite_nested(value: Any, what: str) -> None:
@@ -113,6 +121,8 @@ def _read_capture(value: Any, shape: tuple[int, ...], what: str) -> list:
     except AnalyticTolerancingError:
         _refuse(f"{what} is not a numeric array")
     actual = _nested_shape(nested)
+    if actual is None:
+        _refuse(f"{what} has ragged shape, expected {shape}")
     if actual != shape:
         _refuse(f"{what} has shape {actual}, expected {shape}")
     _check_finite_nested(nested, what)
@@ -131,19 +141,56 @@ def _as_finite_float_pair(value: Any, what: str) -> tuple[float, float]:
     return float(value[0]), float(value[1])
 
 
-def _pack_sha256(doc: dict[str, Any]) -> str:
-    """Return the deterministic SHA-256 of a JSON-like pack document.
+def _canonical_scalar(value: Any) -> float:
+    """Return a finite Python float without backend dtype representation."""
+    is_bool = isinstance(value, bool) or type(value).__name__ == "bool"
+    if not is_bool and not isinstance(value, numbers.Real):
+        _refuse("value is not a numeric array")
+    try:
+        number = (
+            float(value)
+            if is_bool or isinstance(value, (int, float))
+            else float(str(value))
+        )
+    except (TypeError, ValueError, OverflowError):
+        _refuse("value is not a numeric array")
+    if not math.isfinite(number):
+        _refuse("value is not a numeric array")
+    return 0.0 if number == 0.0 else number
 
-    Backend arrays are converted explicitly to NumPy lists so the hash is
-    backend-independent.
+
+def _canonical_nested(value: Any) -> Any:
+    """Convert validated numeric content to canonical plain Python lists."""
+    if isinstance(value, (list, tuple)):
+        return [_canonical_nested(item) for item in value]
+    if be.is_array_like(value):
+        array = be.to_numpy(value)
+        if array.ndim == 0:
+            return _canonical_scalar(array[()])
+        return [_canonical_nested(array[index]) for index in range(array.shape[0])]
+    return _canonical_scalar(value)
+
+
+def _canonical_metadata(value: Any) -> Any:
+    """Return a JSON-safe digest value without stringifying raw objects."""
+    if value is None or isinstance(value, (str, bool)):
+        return value
+    if isinstance(value, numbers.Real):
+        try:
+            if math.isfinite(float(value)):
+                return _canonical_scalar(value)
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return None
+
+
+def _pack_sha256(content: dict[str, Any]) -> str:
+    """Hash canonical validated content, excluding raw metadata and arrays.
+
+    Unused row sides are JSON ``null`` rather than NaN placeholders. Numeric
+    leaves are finite plain Python floats; signed zero is normalized.
     """
-
-    def _default(obj: Any) -> Any:
-        if be.is_array_like(obj):
-            return be.to_numpy(obj).tolist()
-        return str(obj)
-
-    blob = json.dumps(doc, sort_keys=True, separators=(",", ":"), default=_default)
+    blob = json.dumps(content, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
@@ -305,6 +352,7 @@ def _validate_rows(
     Any,
     tuple[str, ...],
     tuple[str, ...],
+    list[dict[str, Any]],
 ]:
     """Validate the ordered row list and build per-row capture arrays.
 
@@ -322,6 +370,7 @@ def _validate_rows(
     ]
     z_lo_list: list[list] = []
     z_hi_list: list[list] = []
+    canonical: list[dict[str, Any]] = []
     keys: list[str] = []
     seen: set[str] = set()
     widths: list[str] = []
@@ -333,6 +382,20 @@ def _validate_rows(
         modes.append(mode)
         z_lo_list.append(nan_cube if z_lo is None else z_lo)
         z_hi_list.append(nan_cube if z_hi is None else z_hi)
+        need = _required_captures(width, row["lo"])
+        canonical.append(
+            {
+                "key": key,
+                "lo": _canonical_scalar(row["lo"]),
+                "hi": _canonical_scalar(row["hi"]),
+                "width": width,
+                "mode": mode,
+                "z_lo": _canonical_nested(row.get("z_lo")) if "z_lo" in need else None,
+                "z_hi": _canonical_nested(row.get("z_hi")) if "z_hi" in need else None,
+            }
+        )
+        if width == "fixed":
+            canonical[-1]["z_hi"] = canonical[-1]["z_lo"]
     return (
         tuple(keys),
         tuple(rows),
@@ -342,6 +405,7 @@ def _validate_rows(
         be.asarray([float(r["hi"]) for r in rows]),
         tuple(widths),
         tuple(modes),
+        canonical,
     )
 
 
@@ -434,10 +498,50 @@ def load_pack(
         row_hi,
         row_widths,
         row_modes,
+        canonical_rows,
     ) = _validate_rows(doc.get("rows"), shape)
     focus_h, focus_z_lo, focus_z_hi = _validate_focus_column(doc.get("columns"), shape)
     limits = doc.get("limits") or {}
+    focus_limits = _as_finite_float_pair(limits.get("focus"), "limits.focus")
     bfl0 = float(doc["bfl0"]) if _is_finite_number(doc.get("bfl0")) else 0.0
+    focus_column = doc["columns"]["focus"]
+    field_weight_sum = sum(float(field["weight"]) for field in fields_t)
+    wave_weight_sum = sum(float(wave["weight"]) for wave in waves_t)
+    canonical_content = {
+        "schema": SCHEMA,
+        "terms": terms,
+        "fields": [
+            {
+                "hx": _canonical_scalar(field["hx"]),
+                "hy": _canonical_scalar(field["hy"]),
+                "weight": _canonical_scalar(float(field["weight"]) / field_weight_sum),
+            }
+            for field in fields_t
+        ],
+        "waves": [
+            {
+                "um": _canonical_scalar(wave["um"]),
+                "weight": _canonical_scalar(float(wave["weight"]) / wave_weight_sum),
+            }
+            for wave in waves_t
+        ],
+        "z0": _canonical_nested(doc.get("z0")),
+        "rows": canonical_rows,
+        "native": {"nominal_criterion": _canonical_scalar(nominal)},
+        "lens": {
+            "sha256": _canonical_metadata(lens.get("sha256")),
+            "topology_digest": _canonical_metadata(lens.get("topology_digest")),
+        },
+        "bfl0": _canonical_scalar(bfl0),
+        "columns": {
+            "focus": {
+                "h": _canonical_scalar(focus_h),
+                "z_lo": _canonical_nested(focus_column.get("z_lo")),
+                "z_hi": _canonical_nested(focus_column.get("z_hi")),
+            }
+        },
+        "limits": {"focus": [_canonical_scalar(value) for value in focus_limits]},
+    }
     return BuildabilityPack(
         doc=doc,
         keys=keys,
@@ -462,8 +566,8 @@ def load_pack(
         focus_h=focus_h,
         focus_z_lo=focus_z_lo,
         focus_z_hi=focus_z_hi,
-        focus_limits=_as_finite_float_pair(limits.get("focus"), "limits.focus"),
+        focus_limits=focus_limits,
         lens_sha256=lens.get("sha256"),
         topology_digest=lens.get("topology_digest"),
-        sha256=_pack_sha256(doc),
+        sha256=_pack_sha256(canonical_content),
     )
