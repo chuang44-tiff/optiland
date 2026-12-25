@@ -103,9 +103,11 @@ def _guardrails(low, high, d_minus, d_plus):
 class AnalyticTolerancing(Tolerancing):
     """Analytic tolerancing via per-term quadratic surrogates (closed form, M0).
 
-    run() costs exactly 2K+2 evaluator calls; simulate() traces nothing, and
-    every exit path restores the run()-time snapshot and re-syncs
-    Perturbation.value (REQ-036). M0 hazard (REQ-046): vignetting is
+    On a successful run() costs exactly 2K+2 evaluator calls; simulate()
+    traces nothing, and exits from inside the sweep's try: restore the
+    run()-time snapshot and re-sync Perturbation.value (REQ-036). Pre-sweep
+    refusals fire before any write, so no restore is owed there. M0 hazard
+    (REQ-046): vignetting is
     invisible — vignetted rays keep finite coordinates at zero intensity —
     so in-window kinks never reach the stencil; decenter/tilt-heavy panels
     are the at-risk class. cross must stay empty (cross-unsupported).
@@ -130,8 +132,12 @@ class AnalyticTolerancing(Tolerancing):
     def run(self):
         """Fit the quadratic surrogates with exactly 2K+2 evaluator calls.
 
-        Every exit path restores the run()-time snapshot and re-syncs
-        Perturbation.value (REQ-036); writes never go through the updater.
+        The 2K+2 count holds on a successful run. Exits from inside the
+        sweep's try: restore the run()-time snapshot and re-sync
+        Perturbation.value (REQ-036); pre-sweep refusals fire before any
+        write, so no restore is owed there. Stencil writes go through
+        ``Variable.update``, which dispatches to the variable's
+        ``update_value``.
         """
         terms = build_terms(self.perturbations, stencil_sigmas=self.stencil_sigmas)
         ids = [term.id for term in terms]

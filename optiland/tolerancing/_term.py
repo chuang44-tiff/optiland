@@ -94,7 +94,12 @@ class AnalysisTerm(ABC):
     @property
     @abstractmethod
     def window(self) -> tuple[float, float]:
-        """Stencil bounds ``(low, high)`` in offset space, low < high."""
+        """Stencil bounds ``(low, high)`` in offset space, as computed.
+
+        Bounds are returned as computed from the sampler; reversed
+        bounds (``high < low``, e.g. a descending ``uniform`` or
+        ``RangeSampler``) are possible and pass through unchanged.
+        """
 
     @property
     @abstractmethod
@@ -118,15 +123,27 @@ class AnalysisTerm(ABC):
 
     @abstractmethod
     def surface_indices(self) -> tuple[int, ...]:
-        """Return the tuple of surfaces the term writes, in write order."""
+        """Return the tuple of surfaces the term writes, in write order.
+
+        ``()`` when no ``surface_number`` is bound in the term's kwargs.
+        """
 
     @abstractmethod
     def write_offset(self, u: float) -> None:
-        """Perturb by offset ``u`` from nominal and sync ``source.value``."""
+        """Perturb by offset ``u`` from the cached ``x0`` snapshot.
+
+        Offsets are from the cached ``x0`` snapshot (first-access capture,
+        spec §5), not from any live "nominal" value; sync ``source.value``.
+        """
 
     @abstractmethod
     def restore(self) -> None:
-        """Restore the nominal state and re-sync ``source.value``."""
+        """Write the cached ``x0`` snapshot back and re-sync ``source.value``.
+
+        Calling ``restore()`` before any ``x0`` access captures the
+        then-live value as the snapshot; unreachable via ``run()``, which
+        snapshots first.
+        """
 
     @abstractmethod
     def draw(self, n: int, seed: int | None) -> np.ndarray:
@@ -302,6 +319,11 @@ def build_terms(
     perturbations: list[BasePerturbation], *, stencil_sigmas: float = 3.0
 ) -> list[AnalysisTerm]:
     """Wrap the whole panel in registration order, never reordering.
+
+    Precondition: ``Perturbation`` entries only. A ``Tolerance`` entry is
+    wrapped as a ``LegacyTerm`` like any other and crashes with a bare
+    ``AttributeError`` at first ``id`` access — pinned behaviour, S1b
+    territory.
 
     Args:
         perturbations: The registered panel entries, in registration order.
