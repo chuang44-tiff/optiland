@@ -29,6 +29,36 @@
    "metric": "lines",
    "limit": 718,
    "reason": "S0's set_abbe restore mechanism (identity-keyed stash, in-place ModelMaterial path, set_conic leaf probe) lands in this one class because OpticUpdater is the single writer for materials and geometry writes. The file was already over its cap at baseline (619 lines; 567 for the class). Splitting the stash into a private module was rejected because the stash must live on the updater instance (fresh on Optic.reset(), never serialized) and lint-imports keeps the layering there. The shared-converted-material guard adds the lines that let one stash entry restore every surface holding the same converted object."
+  },
+  {
+   "path": "optiland/tolerancing/_term.py",
+   "metric": "BLE001",
+   "limit": 1,
+   "reason": "Moved verbatim from AnalyticTolerancing._moments (analytic.py:417-421): the blind except converts any sampler moments() failure into the distribution refusal, and narrowing it would change refusal semantics for third-party samplers."
+  },
+  {
+   "path": "optiland/tolerancing/_term.py",
+   "metric": "C901",
+   "limit": 1,
+   "reason": "Moved verbatim from AnalyticTolerancing._window (analytic.py:373-415): the REQ-017 window table's per-family bounds gates are a single dispatch whose check order is pinned; splitting it would risk reordering refusals."
+  },
+  {
+   "path": "optiland/tolerancing/analytic.py",
+   "metric": "BLE001",
+   "limit": 1,
+   "reason": "Pre-existing AnalyticTolerancing._pickup_drives (analytic.py:362-364) blind except: an unresolvable pickup attr path is a conservative driven refusal; narrowing the except would change the refusal."
+  },
+  {
+   "path": "optiland/tolerancing/analytic.py",
+   "metric": "C901",
+   "limit": 1,
+   "reason": "Pre-existing AnalyticTolerancing.run complexity: the 2K+2 sweep's refusal order (no-terms, duplicate, criterion-count, driven, nonfinite, window/moments) is pinned by the frozen suite; the seam move only rewired its call sites."
+  },
+  {
+   "path": "optiland/tolerancing/analytic.py",
+   "metric": "PLR0915",
+   "limit": 1,
+   "reason": "Pre-existing AnalyticTolerancing.run statement count: row assembly, guardrails and share/summary publish stay in one sweep; splitting them would move the success-path-only _terms/_result publish out of its pinned position."
   }
  ],
  "counts": {

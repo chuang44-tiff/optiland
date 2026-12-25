@@ -18,16 +18,15 @@ import warnings
 import numpy as np
 import pandas as pd
 
-import optiland.backend as be
 from optiland.distribution import BaseDistribution
 from optiland.solves import CurvatureSolve, QuickFocusSolve, ThicknessSolve
+from optiland.tolerancing._term import (
+    AnalysisTerm,
+    AnalyticTolerancingError,
+    build_terms,
+)
 from optiland.tolerancing.core import Tolerancing
 from optiland.tolerancing.monte_carlo import MonteCarlo
-from optiland.tolerancing.perturbation import (
-    DistributionSampler,
-    RangeSampler,
-    ScalarSampler,
-)
 from optiland.utils import get_attr_by_path
 
 # REQ-049 rev4 pinned constants (the ONLY hardcoded guardrail numbers).
@@ -46,15 +45,6 @@ _TERM_ATTRS = {
     "tilt": ("tilt", "rx", "ry"),
 }
 _TAILS = set().union(*_TERM_ATTRS.values())
-
-
-class AnalyticTolerancingError(ValueError):
-    """Refusal carrying the REQ-042 code and an optional offending term id."""
-
-    def __init__(self, message, code, term_id=None):
-        super().__init__(message)
-        self.code = code
-        self.term_id = term_id
 
 
 def yield_clt(m, s, limit):
@@ -133,6 +123,7 @@ class AnalyticTolerancing(Tolerancing):
             self._refuse("cross-unsupported", "no cross terms are published in M0")
         self.stencil_sigmas = stencil_sigmas
         self._result = None
+        self._terms: list[AnalysisTerm] = []
         self._unfit = []
         self._frame = pd.DataFrame()
 
@@ -142,8 +133,8 @@ class AnalyticTolerancing(Tolerancing):
         Every exit path restores the run()-time snapshot and re-syncs
         Perturbation.value (REQ-036); writes never go through the updater.
         """
-        terms = self.perturbations
-        ids = [str(p.variable) for p in terms]
+        terms = build_terms(self.perturbations, stencil_sigmas=self.stencil_sigmas)
+        ids = [term.id for term in terms]
         if not terms:
             self._refuse("no-terms", "no perturbations are registered")
         dupes = [term_id for term_id in ids if ids.count(term_id) > 1]
@@ -156,26 +147,26 @@ class AnalyticTolerancing(Tolerancing):
         self._check_criterion(self.operands[0])
         if self.compensator.has_variables:
             self._refuse("driven-compensator", "compensators make the panel driven")
-        snapshot = [float(p.variable.variable.get_value()) for p in terms]
+        snapshot = [term.x0 for term in terms]
         windows = []
-        for index, perturbation in enumerate(terms):
-            if self._driven(perturbation):
+        for index, term in enumerate(terms):
+            if self._driven(term.driven_probe):
                 self._refuse("driven", "driven by a solve or pickup", ids[index])
             if not math.isfinite(snapshot[index]):
                 self._refuse(
                     "nonfinite", "non-finite value; use reciprocal_radius", ids[index]
                 )
-            windows.append(self._window(perturbation, snapshot[index], ids[index]))
+            windows.append((term.window, term.moments))
         rows, unfit = [], []
         try:
             c_nom = self._read("nominal", ids[0])
             repeat = self._read("nominal echo re-read", ids[0])
             if abs(repeat - c_nom) > _ECHO_TOL:
                 self._refuse("echo", f"echo mismatch {c_nom!r} vs {repeat!r}", ids[0])
-            for index, perturbation in enumerate(terms):
+            for index, term in enumerate(terms):
                 low, high = windows[index][0]
-                minus = self._stencil(perturbation, snapshot[index], low, ids[index])
-                plus = self._stencil(perturbation, snapshot[index], high, ids[index])
+                minus = self._stencil(term, low, ids[index])
+                plus = self._stencil(term, high, ids[index])
                 ok, flags, coeffs = _guardrails(low, high, minus - c_nom, plus - c_nom)
                 if not ok:
                     unfit.append(ids[index])
@@ -203,8 +194,8 @@ class AnalyticTolerancing(Tolerancing):
                     }
                 )
         finally:
-            for index, perturbation in enumerate(terms):
-                self._write(perturbation, snapshot[index])
+            for term in terms:
+                term.restore()
         if unfit:
             joined = ", ".join(unfit)
             self._unfit = unfit
@@ -219,6 +210,7 @@ class AnalyticTolerancing(Tolerancing):
         crit_name = f"0: {self.operands[0]}"
         report = {"C_nom": c_nom, "M": total_m, "S": math.sqrt(total_v), "V": total_v}
         summary = {crit_name: report}
+        self._terms = terms
         self._result = {"crit_name": crit_name, "rows": rows, "summary": summary}
         self._unfit = []
         return rows
@@ -260,21 +252,21 @@ class AnalyticTolerancing(Tolerancing):
         """
         self._require_results()
         result = self._result
-        terms, draws, term_seeds = self.perturbations, [], []
-        for index, perturbation in enumerate(terms):
+        terms, draws, term_seeds = self._terms, [], []
+        for index, term in enumerate(terms):
             term_id = result["rows"][index]["term_id"]
             term_seed = None if seed is None else seed + index
             term_seeds.append((term_id, term_seed))
-            draws.append(self._draw(perturbation.sampler, n, term_seed, term_id))
+            draws.append(term.draw(n, term_seed))
         columns = {result["rows"][i]["term_id"]: draws[i] for i in range(len(terms))}
         digest = _values_hash(columns)
         report = result["summary"][result["crit_name"]]
         delta = np.zeros(n, dtype=float)
         outside = np.zeros(n, dtype=bool)
-        for index in range(len(terms)):
+        for index, term in enumerate(terms):
             row = result["rows"][index]
             # offsets center on the run()-time G1 snapshot x0, not the live value
-            u = draws[index] - row["x0"]
+            u = term.offsets(draws[index])
             delta += row["A2"] * u * u + row["B1"] * u + row["C0"]
             low, high = row["window"]
             outside |= (u < low) | (u > high)
@@ -339,10 +331,10 @@ class AnalyticTolerancing(Tolerancing):
         if data.get("wavelength") == "all":
             self._refuse("criterion-setup", "wavelength must be numeric, not 'all'")
 
-    def _driven(self, perturbation):
-        variable = perturbation.variable
-        term_type = variable.type.replace("reciprocal_", "")
-        surface = variable.kwargs.get("surface_number")
+    def _driven(self, probe):
+        if probe is None:
+            return False
+        term_type, surface = probe
         solves = self.optic.solves.solves
         picks = self.optic.pickups.pickups
         if term_type == "radius" and any(
@@ -370,87 +362,15 @@ class AnalyticTolerancing(Tolerancing):
         tail = probe.rsplit(".", 1)[-1].split("[", 1)[0].lower()
         return tail in names or tail not in _TAILS
 
-    def _window(self, perturbation, x0, term_id):
-        # ((lo, hi), moments(center=x0)) from the REQ-017 window table; every
-        # zero-width window refuses BEFORE any moments() call (the uniform
-        # closed form divides by the width).
-        sampler = perturbation.sampler
-        if isinstance(sampler, ScalarSampler):
-            self._refuse("zero-window", "scalar sampler has no sweep width", term_id)
-        if isinstance(sampler, RangeSampler):
-            if int(sampler.steps) < 2:
-                self._refuse(
-                    "zero-window", f"{sampler.steps}-point grid is zero-window", term_id
-                )
-            start, end = float(sampler.start), float(sampler.end)
-            if not (math.isfinite(start) and math.isfinite(end)):
-                self._refuse("nonfinite", "non-finite grid endpoints", term_id)
-            if start == end:
-                self._refuse("zero-window", "degenerate grid endpoints", term_id)
-            return (start - x0, end - x0), self._moments(sampler, x0, term_id)
-        if isinstance(sampler, DistributionSampler):
-            kind = sampler.distribution
-            params = sampler.params
-            if kind == "uniform" and "low" in params and "high" in params:
-                low, high = float(params["low"]), float(params["high"])
-                if not (math.isfinite(low) and math.isfinite(high)):
-                    self._refuse("nonfinite", "non-finite window parameter", term_id)
-                if high == low:
-                    self._refuse("zero-window", "uniform high == low", term_id)
-                return (low - x0, high - x0), self._moments(sampler, x0, term_id)
-            if kind == "normal" and "loc" in params and "scale" in params:
-                loc, scale = float(params["loc"]), float(params["scale"])
-                if not (math.isfinite(loc) and math.isfinite(scale)):
-                    self._refuse("nonfinite", "non-finite window parameter", term_id)
-                half = self.stencil_sigmas * abs(scale)
-                if half == 0.0:
-                    self._refuse("zero-window", "normal half-width is zero", term_id)
-                mid = loc - x0
-                return (mid - half, mid + half), self._moments(sampler, x0, term_id)
-        # Unknown family: only moments() can classify it; one whose moments
-        # succeed still has no window table entry here.
-        self._moments(sampler, x0, term_id)
-        self._refuse(
-            "distribution", f"unsupported family {type(sampler).__name__}", term_id
-        )
-
-    def _moments(self, sampler, x0, term_id):
-        try:
-            return sampler.moments(center=x0)
-        except Exception:
-            self._refuse("distribution", "moments() refused for this sampler", term_id)
-
     def _read(self, site, term_id):
         value = float(self.evaluate()[0])
         if not math.isfinite(value):
             self._refuse("nonfinite", f"criterion not finite at {site}", term_id)
         return value
 
-    def _stencil(self, perturbation, nominal, offset, term_id):
-        self._write(perturbation, nominal + offset)
+    def _stencil(self, term, offset, term_id):
+        term.write_offset(offset)
         try:
             return self._read(f"stencil {offset!r} of {term_id}", term_id)
         finally:
-            self._write(perturbation, nominal)
-
-    def _write(self, perturbation, value):
-        perturbation.variable.update(value)
-        perturbation.value = value
-
-    def _draw(self, sampler, n, term_seed, term_id):
-        if isinstance(sampler, RangeSampler):
-            clone = RangeSampler(sampler.start, sampler.end, sampler.steps)
-            grid = np.asarray(clone.values, dtype=float)
-            return np.tile(grid, -(-n // len(grid)))[:n]
-        if isinstance(sampler, DistributionSampler):
-            gen = sampler.generator if term_seed is None else be.default_rng(term_seed)
-            params = sampler.params
-            # backend-faithful draws, landed on numpy so simulate() arithmetic
-            # and the values-hash are backend-independent (identity on numpy)
-            if sampler.distribution == "uniform":
-                low, high = float(params["low"]), float(params["high"])
-                return be.to_numpy(be.random_uniform(low, high, n, gen)).astype(float)
-            if sampler.distribution == "normal":
-                loc, scale = float(params["loc"]), float(params["scale"])
-                return be.to_numpy(be.random_normal(loc, scale, n, gen)).astype(float)
-        self._refuse("distribution", f"{term_id}: cannot draw", term_id)
+            term.restore()
