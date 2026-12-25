@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 import optiland.backend as be
 from optiland._suggest import options_hint
 from optiland.apodization import BaseApodization
-from optiland.geometries import StandardGeometry
+from optiland.geometries import Plane, StandardGeometry
 from optiland.materials import IdealMaterial
 from optiland.materials.model_material import ModelMaterial
 from optiland.surfaces.factories.geometry_configs import descriptor_for_type
@@ -64,6 +64,59 @@ class OpticUpdater:
 
     def __init__(self, optic):
         self.optic = optic
+        # (converted, original, original_vd) for set_abbe conversions, keyed by
+        # the identity of the installed ModelMaterial. In-memory only: a
+        # serialized or reset optic starts with an empty stash.
+        self._abbe_stashes: list[tuple[BaseMaterial, BaseMaterial, float]] = []
+
+    @staticmethod
+    def _is_trainable(value: ScalarOrArray) -> bool:
+        """A grad-requiring torch tensor; only non-trainable values may take
+        the no-op and restore shortcuts, so trainable values fall through to
+        the graph-preserving path."""
+        return be.is_torch_tensor(value) and value.requires_grad
+
+    def _abbe_stash_for(
+        self, material: BaseMaterial
+    ) -> tuple[BaseMaterial, float] | None:
+        """``(original, original_vd)`` for a stashed conversion of ``material``
+        (identity match), else None."""
+        for converted, original, original_vd in self._abbe_stashes:
+            if converted is material:
+                return original, original_vd
+        return None
+
+    def _remember_abbe_original(
+        self, converted: BaseMaterial, original: BaseMaterial, original_vd: float
+    ) -> None:
+        """Record a conversion so writing back ``original_vd`` restores it."""
+        self._abbe_stashes.append((converted, original, original_vd))
+
+    def _forget_abbe_original(self, material: BaseMaterial) -> None:
+        """Drop any stash whose converted material is ``material``."""
+        self._abbe_stashes = [
+            entry for entry in self._abbe_stashes if entry[0] is not material
+        ]
+
+    def _prune_abbe_stashes(self) -> None:
+        """Drop stashes whose converted material is on no surface any more
+        (direct user ``set_material`` replacements)."""
+        current = {
+            id(surface.material_post)
+            for surface in self.optic.surfaces
+            if surface.material_post is not None
+        }
+        self._abbe_stashes = [
+            entry for entry in self._abbe_stashes if id(entry[0]) in current
+        ]
+
+    @staticmethod
+    def _detached_float(value: ScalarOrArray) -> float:
+        """``value`` as a Python float, detached from any autograd graph.
+        Raises ``TypeError`` for non-scalar input, as ``float()`` does."""
+        if hasattr(value, "detach"):
+            value = value.detach()
+        return float(be.to_numpy(value).reshape(-1)[0])
 
     def set_radius(self, value, surface_number):
         """Set the radius of curvature of a surface.
@@ -84,13 +137,36 @@ class OpticUpdater:
     def set_conic(self, value, surface_number):
         """Set the conic constant of a surface.
 
+        The probe walks to the leaf (a wrapper's ``k`` getter can mask a
+        k-less base). A real ``k`` assigns through the outer geometry; a
+        ``Plane`` is promoted to a ``StandardGeometry`` with infinite radius
+        (still optically flat) and the given conic; anything else without a
+        real ``k`` raises ``AttributeError`` instead of creating an inert
+        ``k`` attribute.
+
         Args:
             value (float): The new conic constant.
             surface_number (int): The index of the surface to modify.
 
+        Raises:
+            AttributeError: If the geometry has no real ``k`` and is not a
+                ``Plane``.
         """
         surface = self.optic.surfaces[surface_number]
-        surface.geometry.k = value
+        geometry = surface.geometry
+        leaf = geometry
+        while hasattr(leaf, "base"):
+            leaf = leaf.base
+        if hasattr(leaf, "k"):
+            geometry.k = value
+            return
+        if isinstance(geometry, Plane):
+            surface.geometry = StandardGeometry(geometry.cs, radius=be.inf, conic=value)
+            return
+        raise AttributeError(
+            f"Surface {surface_number} with geometry type "
+            f"'{geometry.__class__.__name__}' has no 'k' attribute."
+        )
 
     def set_thickness(self, value, surface_number):
         """Set the thickness of a surface.
@@ -267,6 +343,7 @@ class OpticUpdater:
             ``docs/references/IR_Routing.ipynb``,
             ``docs/references/Visible_Routing.ipynb``.
         """
+        self._forget_abbe_original(self.optic.surfaces[surface_number].material_post)
         params = self._get_material_params(surface_number)
         # IdealMaterial can not be converted to ModelMaterial
         if wavelength is None and params["vd"] is not None:
@@ -293,14 +370,74 @@ class OpticUpdater:
                 the *pre-material* of the subsequent surface.
 
         """
+        # Step 0: finite check first, on every path. The range check runs at
+        # step 5, after the restore and no-op matches, so writing back an
+        # out-of-range original restores it instead of raising.
+        if not bool(be.all(be.isfinite(_scalar_keeping_grad(value)))):
+            raise ValueError(f"Abbe number must be finite, got {value!r}.")
+        self._prune_abbe_stashes()
+        material = self.optic.surfaces[surface_number].material_post
+
+        if isinstance(material, ModelMaterial):
+            # Step 1: a non-trainable write back to the stashed original vd
+            # reinstalls the original object; no range check runs here.
+            stashed = self._abbe_stash_for(material)
+            if (
+                stashed is not None
+                and not self._is_trainable(value)
+                and self._detached_float(value) == stashed[1]
+            ):
+                self.set_material(stashed[0], surface_number)
+                self._forget_abbe_original(material)
+                return
+            # Step 5 (in-place): the range check guards the assignment too, so
+            # a rejected write leaves the object untouched.
+            self._check_abbe_range(value)
+            # Promote the IR anchor computed from the pre-write state first,
+            # then assign vd.
+            params = self._get_material_params(surface_number)
+            if material.p_ref is None and params["P_ref"] is not None:
+                material.p_ref = params["P_ref"]
+                material.lambda_ref = params["lambda_ref"]
+            material.vd = _scalar_keeping_grad(value)
+            return
+
         params = self._get_material_params(surface_number)
 
+        # Step 2: IdealMaterial (and any material without a vd).
         if params["vd"] is None:
             raise ValueError(
                 f"Surface {surface_number} does not have a defined vd to update. "
                 "Ensure the material is not an IdealMaterial first."
             )
 
+        # Step 3: non-dispersive (n_F == n_C within atol=1e-12, the
+        # BaseMaterial.abbe predicate) has no dispersion to re-parameterise;
+        # converting would silently destroy e.g. a GradientMaterial.
+        if be.isclose(
+            material.n(0.4861327),
+            material.n(0.6562725),
+            rtol=0.0,
+            atol=1e-12,
+        ):
+            raise ValueError(
+                f"Surface {surface_number} has a non-dispersive material "
+                "(n_F == n_C); it has no Abbe number to update."
+            )
+
+        # Step 4: same-value write on a non-trainable value is a no-op, and
+        # precedes the range check for the same out-of-range reason.
+        if (
+            not self._is_trainable(value)
+            and self._detached_float(value) == params["vd"]
+        ):
+            return
+
+        # Step 5: range check, guarding the installing conversion.
+        self._check_abbe_range(value)
+
+        # Step 6: convert once, exactly as before, and stash the original
+        # only after the new material is installed.
         new_material = ModelMaterial(
             nd=params["nd"],
             vd=_scalar_keeping_grad(value),
@@ -309,6 +446,14 @@ class OpticUpdater:
             lambda_ref=params.get("lambda_ref", None),
         )
         self.set_material(new_material, surface_number)
+        self._remember_abbe_original(new_material, material, params["vd"])
+
+    def _check_abbe_range(self, value: ScalarOrArray) -> None:
+        """Raise ``ValueError`` unless ``value`` is in [10, 100] (detached)."""
+        if not 10 <= self._detached_float(value) <= 100:
+            raise ValueError(
+                f"Abbe number is out of typical range for optical glasses: {value}"
+            )
 
     def set_material(self, material: BaseMaterial, surface_number: int) -> None:
         """Set the material of a surface.
